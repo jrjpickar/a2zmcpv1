@@ -1402,9 +1402,10 @@ mountIntel(intelPanel, authHeaders);
 
 const behaviorPanel = document.createElement('details');
 behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
-  <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option></select></label>
+  <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option><option>users</option></select></label>
     <label>JSON <textarea name="value" rows="8" required></textarea></label>
     <button type="submit">Save</button>
+    <button name="newUser" type="button" hidden>Add user</button>
     <label>History <select name="version"></select></label>
     <button name="rollback" type="submit" formnovalidate disabled>Restore version</button></form>
   <p role="status"></p>`;

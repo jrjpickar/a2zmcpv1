@@ -1,7 +1,9 @@
-import { issueAdminLink, slackAdminUsers } from './admin-session.mjs';
+import { issueAdminLink } from './admin-session.mjs';
+import { loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
 // JARVIS in Slack: one bot user ("JARVIS") you can DM or @mention. Everything runs through the same JARVIS
 // handlers as the dashboard, so lessons, company memory, bots, delegation, Gemini and plans are shared.
-// Env: SLACK_BOT_TOKEN (xoxb-), SLACK_SIGNING_SECRET, SLACK_ALLOWED_USERS (comma list of Slack member IDs, required),
+// Env: SLACK_BOT_TOKEN (xoxb-), SLACK_SIGNING_SECRET, SLACK_ALLOWED_USERS (comma list of Slack member IDs; optional once the
+// user directory in lib/users.mjs lists Slack IDs, then env-only users are read only and unlinked),
 // SLACK_BRIEFING_CHANNEL (optional channel ID for the weekday briefing). DASHBOARD_KEY must be set (internal calls use it).
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createJarvisHandler } from '../jarvis.mjs';
@@ -76,9 +78,11 @@ export function parseMessage(text, bots = []) {
 }
 
 // Internal calls into the JARVIS handlers, authenticated with the dashboard key like the dashboard itself.
-function internal(env, path, body, method = 'POST') {
+// slackUser names the sender so JARVIS resolves them to their universal user ID.
+function internal(env, path, body, method = 'POST', slackUser = '') {
   const origin = 'https://jarvis.internal';
-  return new Request(origin + path, { method, headers: { origin, 'content-type': 'application/json', 'x-a2z-key': env.DASHBOARD_KEY || '' }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
+  const headers = { origin, 'content-type': 'application/json', 'x-a2z-key': env.DASHBOARD_KEY || '', ...(slackUser ? { 'x-a2z-slack-user': slackUser } : {}) };
+  return new Request(origin + path, { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
 }
 async function callHandler(handler, request) {
   const response = await handler(request);
@@ -89,7 +93,7 @@ async function callHandler(handler, request) {
 
 export function createSlackWorker({ env = process.env, fetchImpl = fetch, openStore = () => openJarvisStore(env),
   jarvis = createJarvisHandler({ env, fetchImpl, openStore }), memory = createJarvisMemoryHandler({ env, fetchImpl, openStore }), execute = createExecuteHandler({ env, openStore }) } = {}) {
-  const { token, allowed } = slackSettings(env);
+  const { token } = slackSettings(env);
   const api = (method, payload) => slackApi(token, method, payload, fetchImpl);
   const keyFor = (...parts) => 'slack/' + createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32);
   const readJSON = async (store, key, fallback) => (await store.getWithMetadata(key))?.data ?? fallback;
@@ -103,12 +107,12 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false, unfurl_media: false });
     if (parseMessage(event.text).command === 'admin-link') {
       if (!dm) return say('Request the admin link in a DM.');
-      if (!slackAdminUsers(env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
+      if (!slackAdmins(await loadDirectory({ env, openStore }), env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
       const { link, error } = await issueAdminLink(store, env, event.user);
       return say(error || '<' + link + '|Open JARVIS Admin> · One use, expires in five minutes.');
     }
     let bots = [];
-    try { bots = (await callHandler(memory, internal(env, '/api/jarvis-memory?role=main', null, 'GET'))).bots || []; } catch { /* bots are optional */ }
+    try { bots = (await callHandler(memory, internal(env, '/api/jarvis-memory?role=main', null, 'GET', event.user))).bots || []; } catch { /* bots are optional */ }
     const parsed = parseMessage(event.text, bots);
     if (parsed.command === 'help' || (!parsed.command && !parsed.prompt)) return say(HELP);
     if (parsed.command === 'new') { await store.setJSON(convKey, { threads: {}, plan: null }); return say('Fresh start. Ask me anything.'); }
@@ -125,11 +129,11 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     if (threadId) body.threadId = threadId; else body.newThread = true;
     let data;
     try {
-      try { data = await callHandler(jarvis, internal(env, '/api/jarvis', body)); }
+      try { data = await callHandler(jarvis, internal(env, '/api/jarvis', body, 'POST', event.user)); }
       catch (error) {
         if (!threadId || !/Chat not found/.test(error.message)) throw error;
         delete body.threadId; body.newThread = true;
-        data = await callHandler(jarvis, internal(env, '/api/jarvis', body));
+        data = await callHandler(jarvis, internal(env, '/api/jarvis', body, 'POST', event.user));
       }
     } catch (error) {
       await api('reactions.remove', { channel: event.channel, timestamp: event.ts, name: 'eyes' }).catch(() => {});
@@ -155,13 +159,14 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     const store = await openStore();
     const link = await readJSON(store, keyFor('msg', event.item.channel, event.item.ts), null);
     if (!link) return;
-    await callHandler(memory, internal(env, '/api/jarvis-memory', { role: link.role, action: 'feedback', threadId: link.threadId, messageId: link.messageId, rating }));
+    await callHandler(memory, internal(env, '/api/jarvis-memory', { role: link.role, action: 'feedback', threadId: link.threadId, messageId: link.messageId, rating }, 'POST', event.user));
     await api('reactions.add', { channel: event.item.channel, timestamp: event.item.ts, name: rating > 0 ? 'brain' : 'memo' }).catch(() => {});
   }
 
   return async function work(event) {
     if (!token || !event) return;
-    if (!allowed.includes(event.user)) return; // Only the people listed in SLACK_ALLOWED_USERS can use JARVIS.
+    // Only directory users with a Slack ID, or people in SLACK_ALLOWED_USERS, can use JARVIS.
+    if (!slackAllowed(await loadDirectory({ env, openStore }), env).includes(event.user)) return;
     if (event.type === 'reaction_added') return handleReaction(event);
     if (event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im' && !event.subtype && !event.bot_id)) return handleMessage(event);
   };

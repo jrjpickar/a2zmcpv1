@@ -67,7 +67,11 @@ export function marketplaceSession(request, env = process.env, now = Date.now())
 export function dashboardAccess(request, env = process.env) {
   if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env);
   const adminCookie = env.DASHBOARD_KEY?.length >= 24 && adminSessionAuthorized(request, env.DASHBOARD_KEY);
-  return adminCookie || authorized(request, env.DASHBOARD_KEY, 'x-a2z-key') ? { admin: true, mailbox: true } : null;
+  const keyed = authorized(request, env.DASHBOARD_KEY, 'x-a2z-key');
+  if (!adminCookie && !keyed) return null;
+  // The Slack worker calls JARVIS with the dashboard key and names the sender. Only a keyed call may name one.
+  const slackUserId = keyed && request.headers.get('x-a2z-slack-user');
+  return { admin: true, mailbox: true, ...(/^[UW][A-Z0-9]{2,20}$/.test(slackUserId || '') ? { slackUserId } : {}) };
 }
 
 

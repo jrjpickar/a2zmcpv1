@@ -1,6 +1,7 @@
 import { update } from './jarvis-memory.mjs';
+import { clearUsersCache, parseUsers } from './users.mjs';
 
-export const configKeys = ['prompts', 'routing', 'agents', 'flags'];
+export const configKeys = ['prompts', 'routing', 'agents', 'flags', 'users'];
 const cache = new WeakMap();
 const empty = () => ({ version: 0, versions: [] });
 
@@ -8,7 +9,7 @@ export async function readBehavior(store, now = Date.now(), scope = store) {
   if (!store) return {};
   const previous = cache.get(scope);
   if (previous?.until > now) return previous.value;
-  const value = Object.fromEntries(await Promise.all(configKeys.map(async key => {
+  const value = Object.fromEntries(await Promise.all(configKeys.filter(key => key !== 'users').map(async key => {
     const entry = await store.getWithMetadata('config:' + key);
     return [key, entry?.data?.versions[0]?.value];
   })));
@@ -32,7 +33,8 @@ export async function saveBehavior(store, key, value, rollback, scope = store) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(value).length > 12000) {
       throw new RangeError('Enter a JSON object under 12 KB.');
     }
-    for (const [name, setting] of Object.entries(value)) {
+    if (key === 'users') parseUsers(value); // Universal user IDs: validated by lib/users.mjs.
+    else for (const [name, setting] of Object.entries(value)) {
       const valid = key === 'flags' ? typeof setting === 'boolean'
         : key === 'prompts' ? typeof setting === 'string'
         : key === 'routing' ? typeof setting === 'string'
@@ -47,5 +49,6 @@ export async function saveBehavior(store, key, value, rollback, scope = store) {
     state.versions.length = Math.min(20, state.versions.length);
   });
   cache.delete(scope);
+  if (key === 'users') clearUsersCache();
   return data;
 }

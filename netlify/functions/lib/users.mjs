@@ -1,0 +1,130 @@
+// One universal user ID (uid) per person for every A2Z MCP surface except email.
+// HighLevel and Slack IDs map to the uid. Chat history, memory scope, pending Desk previews and logs use the uid.
+// Email is out of scope: no email field, no email lookup, and no email module imports this file.
+// Sources: config:users in a2z_jarvis_kv (versioned, edited in the dashboard "Jarvis behavior" panel),
+// then A2Z_USERS (JSON array or object keyed by uid) as a fallback. Cached for 60 s.
+import { randomBytes } from 'node:crypto';
+
+export const UID_PATTERN = /^u_[a-z2-7]{10}$/;
+export const UNLINKED_SLACK = 'Your Slack account is not linked to an A2Z user. Ask an admin to add you.';
+const SLACK_ID = /^[UW][A-Z0-9]{2,20}$/;
+const GHL_ID = /^[\w-]{1,100}$/;
+const ROLE = /^[a-z][a-z0-9-]{0,30}$/;
+const FIELDS = new Set(['uid', 'name', 'ghlUserId', 'slackUserId', 'deskAdmin', 'roles', 'active']);
+const TTL = 60000;
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+
+export function newUid(bytes = randomBytes(10)) {
+  return 'u_' + [...bytes.subarray(0, 10)].map(byte => BASE32[byte & 31]).join('');
+}
+
+// Accepts an array of entries or an object keyed by uid. Returns a clean array. Throws RangeError when invalid.
+export function parseUsers(input) {
+  const raw = Array.isArray(input) ? input
+    : input && typeof input === 'object' ? Object.entries(input).map(([uid, entry]) => ({ ...entry, uid: entry?.uid ?? uid }))
+    : null;
+  if (!raw) throw new RangeError('Users must be a JSON array or an object keyed by uid.');
+  if (raw.length > 200) throw new RangeError('At most 200 users.');
+  const seen = { uid: new Set(), ghlUserId: new Set(), slackUserId: new Set() };
+  return raw.map((entry, index) => {
+    const where = 'User ' + (index + 1) + ': ';
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new RangeError(where + 'expected an object.');
+    for (const field of Object.keys(entry)) if (!FIELDS.has(field)) throw new RangeError(where + 'unknown field ' + field + '.');
+    const { uid, name, ghlUserId = null, slackUserId = null, deskAdmin = false, roles = [], active = true } = entry;
+    if (typeof uid !== 'string' || !UID_PATTERN.test(uid)) throw new RangeError(where + 'uid must be u_ plus 10 lowercase base32 characters.');
+    if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new RangeError(where + 'name is required (80 characters max).');
+    if (ghlUserId !== null && (typeof ghlUserId !== 'string' || !GHL_ID.test(ghlUserId))) throw new RangeError(where + 'invalid ghlUserId.');
+    if (slackUserId !== null && (typeof slackUserId !== 'string' || !SLACK_ID.test(slackUserId))) throw new RangeError(where + 'invalid slackUserId.');
+    if (typeof deskAdmin !== 'boolean' || typeof active !== 'boolean') throw new RangeError(where + 'deskAdmin and active must be true or false.');
+    if (!Array.isArray(roles) || roles.length > 10 || !roles.every(role => typeof role === 'string' && ROLE.test(role))) throw new RangeError(where + 'roles must be a list of short lowercase names.');
+    const user = { uid, name: name.trim(), ghlUserId, slackUserId, deskAdmin, roles: [...new Set(roles)], active };
+    for (const field of Object.keys(seen)) {
+      if (user[field] === null) continue;
+      if (seen[field].has(user[field])) throw new RangeError(where + 'duplicate ' + field + '.');
+      seen[field].add(user[field]);
+    }
+    return user;
+  });
+}
+
+export function createDirectory(users = []) {
+  const index = field => new Map(users.filter(user => user[field]).map(user => [user[field], user]));
+  const byUid = index('uid'), bySlack = index('slackUserId'), byGhl = index('ghlUserId');
+  const live = user => (user?.active ? user : null);
+  return {
+    users,
+    empty: users.length === 0,
+    userByUid: id => live(byUid.get(id)),
+    userBySlack: id => live(bySlack.get(id)),
+    userByGhl: id => live(byGhl.get(id)),
+    slackUsers: () => users.filter(user => user.active && user.slackUserId).map(user => user.slackUserId),
+    slackAdmins: () => users.filter(user => user.active && user.slackUserId && user.roles.includes('admin')).map(user => user.slackUserId),
+  };
+}
+
+let cache = null;
+export const clearUsersCache = () => { cache = null; };
+
+function fromEnv(env) {
+  const text = env.A2Z_USERS?.trim();
+  if (!text) return [];
+  try { return parseUsers(JSON.parse(text)); }
+  catch { console.error('A2Z_USERS is invalid. Using no env users.'); return []; }
+}
+
+export async function loadDirectory({ env = process.env, openStore, now = Date.now() } = {}) {
+  const signature = env.A2Z_USERS || '';
+  if (cache && cache.until > now && cache.signature === signature) return cache.directory;
+  let users = null;
+  if (openStore) {
+    try {
+      const value = (await (await openStore()).getWithMetadata('config:users'))?.data?.versions?.[0]?.value;
+      if (value && Object.keys(value).length) users = parseUsers(value);
+    } catch (error) {
+      console.error(error instanceof RangeError ? 'config:users is invalid. Using A2Z_USERS.' : 'config:users is unavailable. Using A2Z_USERS.');
+    }
+  }
+  const directory = createDirectory(users || fromEnv(env));
+  cache = { until: now + TTL, signature, directory };
+  return directory;
+}
+
+const envIds = value => (value || '').split(/[\s,]+/).filter(id => SLACK_ID.test(id));
+
+// Slack users who may talk to JARVIS: directory users with a Slack ID, plus SLACK_ALLOWED_USERS (unlinked, read only).
+export const slackAllowed = (directory, env) => [...new Set([...directory.slackUsers(), ...envIds(env.SLACK_ALLOWED_USERS)])];
+
+// Slack users who may request an admin link. The directory decides once it has users; until then the env lists do.
+export function slackAdmins(directory, env) {
+  if (!directory.empty) return directory.slackAdmins();
+  const allowed = envIds(env.SLACK_ALLOWED_USERS);
+  return envIds(env.A2Z_SLACK_ADMIN_USERS).filter(id => allowed.includes(id));
+}
+
+// Resolves who is acting. Order: HighLevel sign-in, then the Slack sender, then ESTIMATING_DASHBOARD_USER_ID.
+// Returns { uid, deskActor, chatIdentity, deskAccess, unlinked, logKey }.
+// deskActor: the HighLevel user ID sent to the Desk. chatIdentity: the memory namespace.
+// deskAccess: access with admin narrowed to deskAdmin for mapped users (Desk writes need it).
+// When the directory has no match the result is exactly the legacy behavior, so existing setups keep working.
+export function resolveActor(access, env, directory = createDirectory()) {
+  const configured = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
+  const dashboardId = GHL_ID.test(configured || '') ? configured : null;
+  const mapped = (user, deskActor) => ({ uid: user.uid, deskActor, chatIdentity: user.uid, unlinked: false, logKey: user.uid,
+    deskAccess: { ...access, admin: Boolean(access?.admin && user.deskAdmin) } });
+  const legacy = (deskActor, chatIdentity) => ({ uid: null, deskActor, chatIdentity, deskAccess: access, unlinked: false,
+    logKey: chatIdentity ? (chatIdentity.startsWith('dashboard:') ? 'dashboard' : 'highlevel') : 'anonymous' });
+
+  if (access?.userId) {
+    const user = directory.userByGhl(access.userId);
+    return user ? mapped(user, access.userId) : legacy(access.userId, access.userId);
+  }
+  if (access?.slackUserId && !directory.empty) {
+    const user = directory.userBySlack(access.slackUserId);
+    if (user) return mapped(user, user.ghlUserId);
+    return { uid: null, deskActor: null, chatIdentity: 'slack:' + access.slackUserId, unlinked: true, logKey: 'slack-unlinked',
+      deskAccess: { ...access, admin: false } };
+  }
+  const deskActor = access?.admin && dashboardId ? dashboardId : null;
+  const user = deskActor && directory.userByGhl(deskActor);
+  return user ? mapped(user, deskActor) : legacy(deskActor, deskActor && 'dashboard:' + deskActor);
+}

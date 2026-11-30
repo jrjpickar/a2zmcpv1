@@ -1,6 +1,6 @@
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
-import { deskActor } from './lib/dashboard-auth.mjs';
+import { loadDirectory, resolveActor, UNLINKED_SLACK } from './lib/users.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
 import { modelLogger } from './lib/model-log.mjs';
@@ -64,8 +64,9 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     if (role === 'email' && !access.mailbox) return json({ error: 'Mailbox access is not enabled for this sign-in.' }, 403);
 
     const requestStarted = performance.now();
-    const operator = deskActor(access, env);
-    const chatIdentity = operator && (access.userId ? operator : "dashboard:" + operator);
+    const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+    const operator = who.deskActor;
+    const chatIdentity = who.chatIdentity;
     // Chat mode loads the thread, learned memory, company memory and bots. Custom bots always need storage.
     const requestedRole = role;
     const chat = Boolean(threadId || newThread);
@@ -88,14 +89,15 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       ? deskRequest(prompt, previousUser, deskState) : null;
     if (deskInput) {
       const lookupStarted = performance.now();
-      const result = await deskRead(deskInput, { env, fetchImpl, actor: operator, signal: request.signal });
+      const result = who.unlinked ? { answer: UNLINKED_SLACK, links: [], state: null }
+        : await deskRead(deskInput, { env, fetchImpl, actor: operator, signal: request.signal });
       const lookupFinished = performance.now();
       const payload = { answer: result.answer, trace: ['main', 'estimating'], agent: 'main', deskLinks: result.links,
         deskContext: result.state, deskOwner: owner };
       try {
         return await reply(payload);
       } finally {
-        console.info('Jose Desk timing', { lookupMs: Math.round(lookupFinished - lookupStarted), modelMs: 0,
+        console.info('Jose Desk timing', { user: who.logKey, lookupMs: Math.round(lookupFinished - lookupStarted), modelMs: 0,
           chatStorageMs: Math.round(lookupStarted - requestStarted + performance.now() - lookupFinished) });
       }
     }
@@ -199,8 +201,8 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         let pendingStore = store;
         try { pendingStore ||= await openStore(); } catch { pendingStore = null; }
         const saved = pendingStore ? await pendingStore.getWithMetadata(pendingKey, { type: 'json' }).catch(() => null) : null;
-        const desk = await joseDesk(prompt.trim(), saved?.data || null, {
-          env, fetchImpl, actor, actorName: 'Jose chat', access, scoped: Boolean(operator),
+        const desk = who.unlinked ? (detectIntent(prompt) ? { answer: UNLINKED_SLACK, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
+          env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator),
           resolveJob: operator ? (text, job) => {
             const query = addressIn(text) || job || projectIn(text);
             const target = query ? { query } : deskState?.jobId ? { jobId: deskState.jobId } : {};

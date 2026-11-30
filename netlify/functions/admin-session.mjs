@@ -1,6 +1,7 @@
 import { authorized, json } from './lib/http.mjs';
 import { readBody } from './lib/jarvis-http.mjs';
-import { adminOrigin, adminSessionAuthorized, clearAdminSession, newAdminSession, redeemAdminLink, slackAdminUsers } from './lib/admin-session.mjs';
+import { adminOrigin, adminSessionAuthorized, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
+import { loadDirectory, slackAdmins } from './lib/users.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 
 export function createAdminSessionHandler({ env = process.env, openStore = () => openJarvisStore(env) } = {}) {
@@ -20,7 +21,8 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     }
     if (body?.action !== 'redeem' || !key || key.length < 24) return json({ error: 'Invalid admin request.' }, 400);
     try {
-      const session = await redeemAdminLink(await openStore(), key, body.token, slackAdminUsers(env));
+      const admins = slackAdmins(await loadDirectory({ env, openStore }), env);
+      const session = await redeemAdminLink(await openStore(), key, body.token, admins);
       if (session) return json({ active: true }, 200, { 'set-cookie': session });
       return json({ error: 'This link expired or was already used. Ask JARVIS for a new admin link in Slack.' }, 403);
     } catch {

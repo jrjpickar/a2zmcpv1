@@ -1,4 +1,4 @@
-import { deskActor } from './lib/dashboard-auth.mjs';
+import { loadDirectory, resolveActor } from './lib/users.mjs';
 import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
@@ -128,14 +128,15 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
     if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
     await currentTurn();
     const access = voiceAccess(session, env);
-    const operator = deskActor(access, env);
+    const who = resolveActor(access, env, await loadDirectory({ env, openStore: ctx.openStore }));
+    const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
     const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
     const deskStarted = performance.now();
     const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
     const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
       env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
-      access, extract: voiceExtract(ctx), scoped: Boolean(operator),
+      access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator),
       resolveJob: operator ? (text, job) => {
         const query = addressIn(text) || job || projectIn(text);
         return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });

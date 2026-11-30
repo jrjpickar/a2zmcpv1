@@ -1,4 +1,4 @@
-import { deskActor } from './lib/dashboard-auth.mjs';
+import { loadDirectory, resolveActor } from './lib/users.mjs';
 // Chat history, learned memory, company memory and custom bots for the A2Z JARVIS agents. Admin dashboard access required.
 // GET  ?role=build                  -> chats, learned memory, company memory and bots
 // GET  ?role=build&thread=<id>      -> one chat with its messages
@@ -58,8 +58,8 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
     if (typeof role !== 'string' || !rolePattern.test(role)) return json({ error: 'Select a JARVIS agent.' }, 400);
     let memory;
     try {
-      const operator = deskActor(access, env);
-      memory = createMemory(await openStore(), operator && (access.userId ? operator : "dashboard:" + operator));
+      const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+      memory = createMemory(await openStore(), who.chatIdentity);
     } catch {
       return json({ error: 'JARVIS memory storage is unavailable.' }, 503);
     }
