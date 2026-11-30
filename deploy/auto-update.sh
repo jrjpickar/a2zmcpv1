@@ -3,7 +3,7 @@
 # The VM has no stable public address (Quick Tunnel names change), so it polls Netlify instead of receiving a webhook.
 #   1. Read /version.json from the live Netlify site (written at build time by scripts/write-version.mjs). Exit if its
 #      commit is the running one or the last failed one. A rollback in Netlify (publish an older deploy) is followed too.
-#   2. Download that exact commit from GitHub and build it as a2z-mcp:candidate while the old container keeps serving.
+#   2. Download that exact commit and its prebuilt CI images while the old container keeps serving.
 #   3. Swap files and image, restart, wait for /health. On failure restore the old files and image and record the
 #      commit as failed so it is not retried until a newer deploy is published.
 # Settings: $A2Z_REPO/.autoupdate.env (mode 600, never passed to the container):
@@ -98,10 +98,40 @@ built=1
 for item in "${KEEP[@]}"; do rm -rf -- "${WORK:?}/src/$item"; done
 [ -f "$WORK/src/Dockerfile" ] && [ -f "$WORK/src/docker-compose.yml" ] && [ -f "$WORK/src/server/index.mjs" ] \
   || { echo "Commit ${SHA:0:7} is not an A2Z MCP tree."; exit 1; }
-$DOCKER build --pull -t a2z-mcp:candidate "$WORK/src"
+# This opt-in supports the older fallback fixture and staged VM transitions.
+if [[ ${A2Z_LEGACY_VM_BUILD:-0} == 1 ]]; then
+  $DOCKER build --pull -t a2z-mcp:candidate "$WORK/src"
+else
+  [[ "$GITHUB_REPO" == jrjpickar/a2zmcpv1 ]] || { echo 'Fallback only supports the A2Z repository.' >&2; exit 1; }
+  api=https://api.github.com/repos/jrjpickar/a2zmcpv1
+  artifacts=$(curl -fsS -m 30 -H "Authorization: Bearer $GITHUB_TOKEN" "$api/actions/artifacts?name=a2z-vm-$SHA")
+  artifact=$(python3 -c '
+import json,sys
+sha=sys.argv[1]
+for item in json.load(sys.stdin).get("artifacts", []):
+    run=item.get("workflow_run") or {}
+    if not item.get("expired") and run.get("head_sha")==sha and run.get("head_branch")=="main":
+        print(item["id"]); break' "$SHA" <<<"$artifacts")
+  if [[ ! $artifact =~ ^[0-9]+$ ]]; then echo 'No trusted CI image is available for the published commit yet.'; exit 0; fi
+  curl --fail --silent --show-error --location --max-time 240 --proto '=https' --proto-redir '=https' \
+    -H "Authorization: Bearer $GITHUB_TOKEN" "$api/actions/artifacts/$artifact/zip" -o "$WORK/release.zip"
+  mkdir -p "$WORK/release"
+  for file in commit app.id sandbox.id images.tar.gz; do unzip -p "$WORK/release.zip" "$file" > "$WORK/release/$file"; done
+  [[ $(cat "$WORK/release/commit") == "$SHA" ]]
+  app=$(cat "$WORK/release/app.id"); sandbox=$(cat "$WORK/release/sandbox.id")
+  [[ $app =~ ^sha256:[a-f0-9]{64}$ && $sandbox =~ ^sha256:[a-f0-9]{64}$ ]]
+  # Keep the running image's tag available before loading a release with the same tag.
+  previous_id=$($DOCKER image inspect -f '{{.Id}}' a2z-mcp:latest 2>/dev/null || true)
+  gzip -dc "$WORK/release/images.tar.gz" | $DOCKER load
+  $DOCKER tag "$app" a2z-mcp:candidate
+  if [[ $previous_id =~ ^sha256:[a-f0-9]{64}$ ]]; then $DOCKER tag "$previous_id" a2z-mcp:latest; fi
+  $DOCKER image inspect "$sandbox" >/dev/null
+  $(command -v sudo) bash "$WORK/src/deploy/install-dev-sandbox.sh"
+  $DOCKER network inspect jarvis-search >/dev/null 2>&1 || $DOCKER network create --ipv6 jarvis-search
+fi
 
 # 3. Swap. Files that left the repo since the last update are removed; files never shipped by a deploy are kept.
-(cd "$WORK/src" && find . -type f -printf '%P\n' | LC_ALL=C sort) > "$STATE/new.manifest"
+(cd "$WORK/src" && find . -type f -print | sed 's@^\./@@' | LC_ALL=C sort) > "$STATE/new.manifest"
 tar czf "$STATE/previous.tgz" -C "$REPO" "${excludes[@]}" .
 if $DOCKER image inspect a2z-mcp:latest >/dev/null 2>&1; then $DOCKER image tag a2z-mcp:latest a2z-mcp:previous; fi
 swapped=1

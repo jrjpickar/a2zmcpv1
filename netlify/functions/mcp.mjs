@@ -60,6 +60,7 @@ export default async (request, { env = process.env, fetchImpl = fetch } = {}) =>
       } catch (error) {
         const message = entry.name === 'a2z_operating_report'
           ? (error instanceof RangeError ? error.message : 'Report unavailable')
+          : entry.name === 'metric_history' ? (error instanceof RangeError ? error.message : 'Metric history unavailable')
           : (error.mailError ? error.message : error.retryAfter ? 'The mailbox rate limit was reached. Try again shortly.' : 'Mailbox request failed. Check the arguments and try again.');
         return respond({ content: [{ type: 'text', text: message }], isError: true });
       }

@@ -1,3 +1,5 @@
+import { mountBehavior } from './behavior.mjs';
+import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
 import { setupMap, stations } from './map.js';
 import { instructionsForm } from './instructions.mjs';
@@ -1018,6 +1020,11 @@ async function refresh() {
     });
     if (current.signal.aborted) return;
     if (response.status === 401) {
+      const preview = response.headers.get('X-A2Z-Preview');
+      $('preview-access').hidden = !preview;
+      $('preview-access').textContent = preview === 'fixture'
+        ? 'Deploy preview sandbox. Enter a2z-local-sandbox-key to unlock sample data.'
+        : 'Deploy preview sandbox. Enter your preview access key.';
       if (response.headers.get('X-A2Z-Login') === 'required') { location.replace('/'); return; }
       stopLiveMail();
       report = null;
@@ -1376,3 +1383,30 @@ $('health-fresh').addEventListener('click', () => loadHealth(true));
 setInterval(() => { if (!$('health').hidden && !document.hidden) loadHealth(); }, 60000);
 window.addEventListener('hashchange', route);
 refresh().then(route);
+
+const intelPanel = document.createElement('details');
+intelPanel.innerHTML = `<summary>Intel</summary>
+  <button type="button" data-intel-refresh>Check sources</button>
+  <form><label>Research question <input name="objective" maxlength="1200" required></label>
+    <button type="submit">Research</button></form>
+  <form data-intel-tools>
+    <label>Tool <select name="tool" required></select></label>
+    <label>Arguments <textarea name="arguments" rows="3" required>{}</textarea></label>
+    <button type="button" data-intel-discover>Load tools</button>
+    <button type="submit">Run</button>
+    <button type="button" data-intel-approve disabled>Approve once</button>
+  </form>
+  <p role="status"></p><pre></pre>`;
+$('settings').append(intelPanel);
+mountIntel(intelPanel, authHeaders);
+
+const behaviorPanel = document.createElement('details');
+behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
+  <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option></select></label>
+    <label>JSON <textarea name="value" rows="8" required></textarea></label>
+    <button type="submit">Save</button>
+    <label>History <select name="version"></select></label>
+    <button name="rollback" type="submit" formnovalidate disabled>Restore version</button></form>
+  <p role="status"></p>`;
+$('settings').append(behaviorPanel);
+mountBehavior(behaviorPanel, authHeaders);

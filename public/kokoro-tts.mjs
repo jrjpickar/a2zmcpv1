@@ -1,0 +1,125 @@
+// Kokoro-82M text to speech in the browser (kokoro-js in a module worker, so the page and mic stay responsive).
+// Enabled by VOICE_KOKORO_VOICE on the server (for example am_michael). The first call downloads the model from
+// Hugging Face (fp32 about 325 MB on WebGPU, q8 about 90 MB on CPU); the browser caches it. Audio plays piece by piece.
+// Speakable text: no markdown symbols, then short pieces. The first piece is kept to a few words so audio starts fast.
+export function speechChunks(text) {
+  const plain = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>|]+/g, '')
+    .replace(/^\s*[-•]\s+/gm, '')
+    .replace(/\s[-•]\s/g, ', ')
+    .replace(/([,;:]),/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Split only where punctuation is followed by a space, so 0.1226 stays one number.
+  const sentences = plain.split(/(?<=[.!?]["')\]]*)\s+/).map(part => part.trim()).filter(Boolean);
+  const chunks = [];
+  for (const sentence of sentences) {
+    const words = sentence.split(' ');
+    if (!chunks.length && words.length > 10) {
+      const comma = words.findIndex((word, i) => i >= 3 && i < 10 && /[,;:]$/.test(word));
+      const cut = comma >= 0 ? comma + 1 : 6;
+      chunks.push(words.slice(0, cut).join(' '), words.slice(cut).join(' '));
+    } else if (words.length > 40) {
+      for (let i = 0; i < words.length; i += 30) chunks.push(words.slice(i, i + 30).join(' '));
+    } else {
+      chunks.push(sentence);
+    }
+  }
+  return chunks.filter(chunk => /[a-z0-9]/i.test(chunk));
+}
+
+export function createKokoro({ voice, dtype = '', device = 'auto' }) {
+  let worker = null, loaded = null, context = null, next = 0;
+  const jobs = new Map();
+
+  async function preload() {
+    if (loaded) return loaded;
+    worker = new Worker(new URL('./kokoro-worker.mjs', import.meta.url), { type: 'module' });
+    loaded = new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'ready') return resolve();
+        if (data.type === 'load-error') return reject(new Error(data.message));
+        jobs.get(data.id)?.(data);
+      };
+      worker.onerror = event => {
+        const error = new Error(event.message || 'Kokoro worker failed.');
+        reject(error);
+        for (const job of jobs.values()) job({ type: 'error', message: error.message });
+      };
+    });
+    worker.postMessage({ type: 'load', dtype, device, voice });
+    return loaded;
+  }
+
+  // Call from a click so the browser allows playback.
+  async function unlock() {
+    const AudioEngine = window.AudioContext || window.webkitAudioContext;
+    if (!AudioEngine) throw new Error('Browser audio is unavailable.');
+    context ??= new AudioEngine();
+    await context.resume();
+  }
+
+  function dispose() {
+    worker?.terminate();
+    worker = null;
+    loaded = null;
+    void context?.close().catch(() => {});
+    context = null;
+  }
+
+  function speak(text, { onStart } = {}) {
+    const id = ++next;
+
+    const sources = new Set();
+    let at = 0, started = false, streamDone = false, settled = false, stopped = false, resolve, reject;
+    const done = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    const settle = (error) => {
+      if (settled) return;
+      settled = true;
+      jobs.delete(id);
+      if (error) reject(error); else resolve();
+    };
+    const check = () => { if (streamDone && !sources.size) settle(); };
+    jobs.set(id, data => {
+      if (stopped) return;
+      if (data.type === 'chunk') {
+        const buffer = context.createBuffer(1, data.samples.length, data.rate);
+        buffer.copyToChannel(data.samples, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        at = Math.max(at, context.currentTime + 0.05);
+        source.start(at);
+        at += buffer.duration;
+        sources.add(source);
+        source.onended = () => { sources.delete(source); check(); };
+        if (!started) { started = true; onStart?.(); }
+      } else if (data.type === 'done') {
+        streamDone = true;
+        check();
+      } else if (data.type === 'error') {
+        for (const source of sources) { try { source.stop(); } catch { /* already ended */ } }
+        sources.clear();
+        settle(new Error(data.message));
+      }
+    });
+    Promise.all([unlock(), preload()]).then(() => {
+      if (!stopped) worker.postMessage({ type: 'speak', id, chunks: speechChunks(text), voice, dtype, device });
+    }).catch(error => settle(error));
+    return {
+      done,
+      stop() {
+        if (stopped) return;
+        stopped = true;
+        worker?.postMessage({ type: 'cancel', id });
+        for (const source of sources) { try { source.stop(); } catch { /* already ended */ } }
+        sources.clear();
+        settle();
+      },
+    };
+  }
+
+  return { preload, unlock, speak, dispose };
+}

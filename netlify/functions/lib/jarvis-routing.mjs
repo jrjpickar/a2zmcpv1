@@ -8,6 +8,7 @@ const intents = {
   systems: /\b(?:kpis?|metrics?|runway|cash|burn|pipelines?|wins?|leads|proposals?|crews?|workers?|workforce|labor|containers?|twilio|make credits|netlify|deploys?|feeds?|sources?|diagnostics?|health|coverage)\b/i,
 };
 export function routeIntent(prompt, bots = []) {
+  if (/\b(?:research|look up|what did we decide|trend|last week|compare to)\b/i.test(prompt)) return 'research';
   if (/\b(?:draft|compose|write|search|find|read)\b[^.!?]{0,60}\b(?:e-?mail|inbox|mailbox|thread|reply|sender|subject)\b/i.test(prompt)) return 'email';
   const hits = Object.entries(intents)
     .filter(([id, pattern]) => pattern.test(id === 'systems' ? prompt.replace(/\bworkers ai\b/gi, '') : prompt))

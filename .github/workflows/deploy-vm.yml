@@ -1,0 +1,92 @@
+# Test every draft and main commit. Deploy only this repository's trusted main branch.
+name: Deploy to VM
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Test
+        run: npm ci --ignore-scripts && npm test && npm run build
+      - name: Exercise the development sandbox
+        run: |
+          docker build --target sandbox -t a2z-dev-sandbox:trusted .
+          python3 test/dev-sandbox.integration.py
+
+      - name: Test the credential-free dashboard sandbox
+        run: node scripts/smoke-sandbox.mjs
+
+      - name: Boot the production runtime locally
+        run: |
+          docker build -t a2z-mcp:ci .
+          docker run -d --name a2z-mcp-ci --network none --read-only --tmpfs /tmp --tmpfs /data:mode=0700,uid=1000,gid=1000 -e MCP_AUTH_TOKEN=ci-fixture-key-no-live-access -e DATA_MODE=sample a2z-mcp:ci
+          trap 'docker rm -f a2z-mcp-ci >/dev/null' EXIT
+          for i in {1..30}; do
+            if docker exec a2z-mcp-ci node -e 'fetch("http://127.0.0.1:8080/health").then(r=>r.json()).then(x=>process.exit(x.status==="ok"?0:1)).catch(()=>process.exit(1))'; then exit 0; fi
+            sleep 1
+          done
+          docker logs a2z-mcp-ci
+          exit 1
+
+      - name: Prepare the VM fallback release
+        if: github.repository == 'jrjpickar/a2zmcpv1' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/a2z-release
+          docker image tag a2z-mcp:ci a2z-mcp:latest
+          docker save a2z-mcp:latest a2z-dev-sandbox:trusted | gzip -1 > /tmp/a2z-release/images.tar.gz
+          docker image inspect -f '{{.Id}}' a2z-mcp:latest > /tmp/a2z-release/app.id
+          docker image inspect -f '{{.Id}}' a2z-dev-sandbox:trusted > /tmp/a2z-release/sandbox.id
+          printf '%s\n' "$GITHUB_SHA" > /tmp/a2z-release/commit
+      - name: Upload the VM fallback release
+        if: github.repository == 'jrjpickar/a2zmcpv1' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: a2z-vm-${{ github.sha }}
+          path: /tmp/a2z-release/
+          retention-days: 14
+          compression-level: 0
+
+  deploy:
+    needs: test
+    if: github.repository == 'jrjpickar/a2zmcpv1' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.A2Z_VM_CREDENTIALS_VERIFIED == '1'
+    concurrency:
+      group: deploy-vm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Deploy
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT }}
+          A2Z_VM_SSH_HOST_KEY: ${{ vars.A2Z_VM_SSH_HOST_KEY }}
+          SSH_EXTRA: --ssh-key-expire-after=1h
+        run: bash deploy/cloudshell-deploy.sh

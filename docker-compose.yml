@@ -10,11 +10,16 @@ services:
     environment:
       # The VM has IPv6 egress only. Try IPv6 first so Node does not wait on unreachable IPv4 addresses.
       HOST: 0.0.0.0
+      REQUIRE_SHARED_MEMORY: "1"
+      SEARXNG_URL: http://searxng:8080
+      INTEL_WORKER_ON: vm
       NODE_OPTIONS: --max-old-space-size=320 --dns-result-order=ipv6first
     ports:
       - "127.0.0.1:8080:8080"
+    networks: [default, shared-search]
     volumes:
       - a2z-data:/data
+      - /run/a2z-dev:/run/a2z-dev:ro
     # Fits a 1 GB box next to the OS and Docker. Swap covers short peaks.
     mem_limit: 512m
     memswap_limit: 768m
@@ -31,7 +36,28 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  searxng:
+    image: searxng/searxng@sha256:7d1e975e820c560e7779ed6b6e60d813027211b43114f2cc2b41ce4b065f5f23
+    container_name: searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      SEARXNG_BASE_URL: http://searxng:8080/
+      GRANIAN_WORKERS: "1"
+      UWSGI_WORKERS: "1"
+      UWSGI_THREADS: "2"
+    volumes:
+      - ./deploy/searxng:/etc/searxng
+    networks: [shared-search]
+    mem_limit: 160m
+    memswap_limit: 320m
+    security_opt:
+      - no-new-privileges:true
+
 networks:
+  shared-search:
+    name: jarvis-search
+    external: true
   default:
     enable_ipv6: true
     ipam:

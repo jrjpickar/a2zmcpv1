@@ -25,6 +25,7 @@ const dataDir = env.DATA_DIR || '/data';
 env.A2Z_STORE_DIR ||= join(dataDir, 'operations');
 
 const { openJarvisStore } = await import('../netlify/functions/lib/jarvis-store.mjs');
+const { withMemoryOutbox } = await import('../netlify/functions/lib/memory-outbox.mjs');
 const { localKeyedStore } = await import('../netlify/functions/lib/local-store.mjs');
 const { memoryStore: voiceMemory } = await import('../netlify/functions/lib/voice/state.mjs');
 const voiceStore = voiceMemory();
@@ -35,11 +36,21 @@ const { createExecuteHandler } = await import('../netlify/functions/jarvis-execu
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
 const { dashboardAccess } = await import('../netlify/functions/lib/dashboard-auth.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
+const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
+const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
+const { createIntelHandler } = await import('../netlify/functions/intel.mjs');
+const { createIntelWorker } = await import('../netlify/functions/intel-worker-background.mjs');
+const { runMetricRollup } = await import('../netlify/functions/metric-rollup-scheduled.mjs');
+const { createDevRunner } = await import('./dev-runner.mjs');
 const { mailSettings, syncMailbox } = await import('../netlify/functions/lib/jarvis-mail.mjs');
 
 const supabase = Boolean(env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim());
 const localJarvis = supabase ? null : localKeyedStore(join(dataDir, 'jarvis'));
-const openStore = async () => (supabase ? openJarvisStore(env) : localJarvis);
+const sharedJarvis = supabase
+  ? withMemoryOutbox(await openJarvisStore(env), localKeyedStore(join(dataDir, 'jarvis-outbox'))) : null;
+const openStore = async () => sharedJarvis || localJarvis;
+const requiredSharedMemory = env.REQUIRE_SHARED_MEMORY === '1';
+if (requiredSharedMemory && !sharedJarvis) console.error('Required Supabase memory is unconfigured.');
 
 // Every Netlify function with a path becomes a route. JARVIS handlers get the server's store.
 const functionsDir = new URL('../netlify/functions/', import.meta.url);
@@ -50,22 +61,28 @@ for (const file of (await readdir(functionsDir)).filter(name => name.endsWith('.
   if (mod.config?.path) routes[mod.config.path] = mod.default;
   if (mod.config?.schedule) scheduled[file] = mod.default;
 }
+routes['/api/admin-session'] = createAdminSessionHandler({ env, openStore });
 routes['/api/jarvis'] = createJarvisHandler({ openStore, classifier: classifyTopic });
 routes['/api/jarvis-memory'] = createJarvisMemoryHandler({ openStore, classifier: classifyTopic });
 routes['/api/jarvis-execute'] = createExecuteHandler({ openStore });
 routes['/api/jarvis-instructions'] = createInstructionsHandler({ openStore });
-const bodyLimits = { '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384 };
+const intelWorker = createIntelWorker({ env, openStore });
+routes['/api/intel'] = createIntelHandler({ env, openStore, dispatch: async body => {
+  void intelWorker(JSON.parse(body)).catch(() => console.error('Intel background job failed.'));
+} });
+const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384 };
 
 // Same response headers as netlify.toml.
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'; media-src 'self' blob:; style-src 'self'; frame-ancestors 'self' https://app.gohighlevel.com https://app.leadconnectorhq.com",
+  'Content-Security-Policy': "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; worker-src 'self' blob:; connect-src 'self' https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://*.xethub.hf.co https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; style-src 'self'; media-src 'self' blob:; frame-ancestors 'self' https://app.gohighlevel.com https://app.leadconnectorhq.com",
 };
 const types = { html: 'text/html; charset=utf-8', js: 'application/javascript', mjs: 'application/javascript', css: 'text/css' };
 // Every top-level file in public/ with a known type, read once at startup, so new modules are never left out.
 const staticFiles = new Set((await readdir(new URL('../public/', import.meta.url), { withFileTypes: true }))
   .filter(entry => entry.isFile() && /^[\w.-]+$/.test(entry.name) && Object.hasOwn(types, entry.name.split('.').pop())).map(entry => entry.name));
+staticFiles.add('vendor/kokoro.web.js');
 const started = Date.now();
 const digest = value => createHash('sha256').update(value).digest();
 const tokenMatches = value => timingSafeEqual(digest(value), digest(token));
@@ -124,8 +141,9 @@ async function handle(req, res) {
 
   if (path === '/health') {
     if (!['GET', 'HEAD'].includes(req.method)) return send(res, 405, '', { Allow: 'GET, HEAD' });
-    return send(res, 200, req.method === 'HEAD' ? '' : JSON.stringify({
-      status: 'ok', service: 'a2z-mcp', uptimeSeconds: Math.round((Date.now() - started) / 1000),
+    const degraded = requiredSharedMemory && (!sharedJarvis || sharedJarvis.degraded);
+    return send(res, degraded ? 503 : 200, req.method === 'HEAD' ? '' : JSON.stringify({
+      status: degraded ? 'degraded' : 'ok', memory: supabase ? 'supabase' : 'local', service: 'a2z-mcp', uptimeSeconds: Math.round((Date.now() - started) / 1000),
       storage: supabase ? 'supabase' : 'local', time: new Date().toISOString(),
     }), { 'Content-Type': 'application/json' });
   }
@@ -151,7 +169,8 @@ async function handle(req, res) {
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const protocolRoute = path === '/mcp' || path.startsWith('/mcp/') ||
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-noise\.mjs|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const protocolRoute = voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
     ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));
   if (session) {
@@ -275,6 +294,17 @@ server.on('upgrade', (request, socket, head) => {
 
 // The two Netlify scheduled jobs, run in process.
 const timers = [];
+if (env.RUN_SCHEDULES_ON === 'vm' && env.SCHEDULER !== 'off') {
+  let rollupDay = '';
+  timers.push(setInterval(async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    if (day === rollupDay) return;
+    rollupDay = day;
+    try { await runMetricRollup({ env, openStore: () => openJarvisStore(env), by: 'vm' }); }
+    catch { rollupDay = ''; console.error('Metric rollup failed.'); }
+  }, 60000));
+}
+if (sharedJarvis) timers.push(setInterval(() => void sharedJarvis.flush(), 30000));
 if (env.SCHEDULER !== 'off') {
   const every = (minutes, job, label) => {
     let running = false;
@@ -294,6 +324,30 @@ if (env.SCHEDULER !== 'off') {
   }, 'JARVIS mail sync');
 }
 
+if (env.INTEL_WORKER_ON === 'vm') {
+  let working = false;
+  let lastSync = '';
+  const pollIntel = async () => {
+    if (working) return;
+    working = true;
+    try {
+      await intelWorker({ queued: true });
+      const day = new Date().toISOString().slice(0, 10);
+      if (lastSync !== day) {
+        lastSync = day;
+        await reindexIntel({ env, openStore: sharedJarvis ? () => openJarvisStore(env) : openStore, by: 'vm' });
+      }
+    } catch { console.error('Intel queue poll failed.'); }
+    finally { working = false; }
+  };
+  timers.push(setInterval(pollIntel, 30000));
+}
+const devRunner = createDevRunner({ env, openStore });
+if (env.DEV_RUNNER === '1') {
+  timers.push(setInterval(() => {
+    void devRunner.tick().catch(() => console.error('Development queue poll failed.'));
+  }, 15000));
+}
 const stopSlack = startSlackSocket({
   env, openStore, jarvis: routes['/api/jarvis'], memory: routes['/api/jarvis-memory'], execute: routes['/api/jarvis-execute'],
 });

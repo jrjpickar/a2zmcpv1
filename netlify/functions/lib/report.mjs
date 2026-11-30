@@ -1,3 +1,4 @@
+import { recordMetrics } from './metric-history.mjs';
 import { number } from './http.mjs';
 import { cashBalance, containerPipelineId, exportFeed, makeAccount, wonSales, netlifyDeploy, siteKeys, source, twilioBalance } from './sources.mjs';
 import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace } from './metrics.mjs';
@@ -167,6 +168,9 @@ export async function report(input = {}, env = process.env, now = new Date()) {
     },
   };
   result.signals = signals(result.kpis, result.system);
+  const timestamps = Object.fromEntries(Object.entries(sources).map(([source, state]) => [source,
+    state?.data?.asOf || state?.data?.generatedAt || state?.data?.updatedAt || null]));
+  await recordMetrics(result, { env, sourceTimes: timestamps, preset: input.from && input.to ? null : input.preset || 'mtd' }).catch(() => console.warn('Metric snapshot unavailable.'));
   return result;
 }
 
@@ -197,7 +201,7 @@ function records(name, data, today) {
 }
 
 // What the Diagnostics tab shows. fresh=true skips the 90 second cache for one full re-read.
-export async function diagnostics({ env = process.env, now = new Date(), fresh = false, fetchImpl = fetch } = {}) {
+export async function diagnostics({ env = process.env, now = new Date(), fresh = false, fetchImpl = fetch, historyStore } = {}) {
   const today = day(now);
   if (fresh) cache.delete(env);
   const started = Date.now();
@@ -207,7 +211,7 @@ export async function diagnostics({ env = process.env, now = new Date(), fresh =
   const checks = Object.entries(feeds).map(([name, r]) => ({ id: 'source:' + name, group: 'Data sources', label: labels[name] || name,
     status: r.status, detail: r.detail || null, ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: records(name, r.data, today) }));
   // Uptime and state per source from the alert check samples (Diagnostics only, best effort).
-  const history = env.DATA_MODE === 'test' ? null : await appStore().get(HISTORY_KEY, { type: 'json' }).catch(() => null);
+  const history = env.DATA_MODE === 'test' ? null : await (historyStore || appStore()).get(HISTORY_KEY, { type: 'json' }).catch(() => null);
   for (const check of checks) {
     const state = sourceState(history?.[check.id.slice('source:'.length)], Number(env.SOURCE_DOWN_AFTER) || 1);
     if (state) check.records = { ...check.records, state: state.state, uptime24h: state.uptime24h == null ? null : state.uptime24h + '%', checks24h: state.checks24h };

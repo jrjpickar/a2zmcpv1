@@ -55,3 +55,9 @@ GHL_SESSION_SECRET=
 GHL_MARKETPLACE_COMPANY_ID=
 GHL_LOCATION_ID=
 GHL_MARKETPLACE_ALLOWED_USERS=
+
+# Optional in-browser Kokoro TTS. Empty voice leaves it disabled.
+VOICE_KOKORO_VOICE=
+# Empty selects fp32 on WebGPU or q8 on CPU.
+VOICE_KOKORO_DTYPE=
+VOICE_KOKORO_DEVICE=auto

@@ -1,3 +1,5 @@
+import { readBehavior } from './lib/behavior.mjs';
+import { createIntel } from './lib/intel/orchestrator.mjs';
 import { deskActor } from './lib/dashboard-auth.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
@@ -226,21 +228,35 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       const sharedText = [custom, sharedFor(shared)].filter(Boolean).join('\n\n');
       const learnedCache = new Map([[requestedRole, learned]]);
       let systems;
+      const behavior = await readBehavior(store || await Promise.resolve().then(openStore).catch(() => null), Date.now(), env).catch(() => ({}));
       const deps = {
+        behavior,
+        modelFor: id => {
+          const override = behavior.agents?.[id]?.model;
+          return key && override ? groqModel(key, modelFetch, { model: override, usage }) : model;
+        },
+
         bots,
+        research: access.admin && behavior.flags?.research !== false ? async objective => createIntel({
+          env, fetchImpl: modelFetch, store: store || await openStore(),
+          readLive: () => readSystems(preset), readTools: behavior.agents?.research?.tools,
+        }).run(objective) : null,
         mailAction: access.mailbox ? mailActions({ env, fetchImpl }) : null,
-        cloudflare: cfAccount && cfToken ? cloudflareModel(cfAccount, cfToken, modelFetch, { model: env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL, usage }) : null,
-        gemini: geminiKey ? geminiModel(geminiKey, modelFetch, { model: env.GEMINI_MODEL?.trim() || GEMINI_MODEL, usage }) : null,
+        cloudflare: cfAccount && cfToken ? cloudflareModel(cfAccount, cfToken, modelFetch, { model: behavior.agents?.cloudflare?.model || env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL, usage }) : null,
+        gemini: geminiKey ? geminiModel(geminiKey, modelFetch, { model: behavior.agents?.gemini?.model || env.GEMINI_MODEL?.trim() || GEMINI_MODEL, usage }) : null,
         systems: () => (systems ??= readSystems(preset).catch(() => { throw failure('A2Z metrics are unavailable right now.', 502); })),
         mail: async () => {
           if (!access.mailbox) throw failure('Mailbox access is not enabled for this sign-in.', 403);
           return readMail ? readMail() : mailboxContext({ env, fetchImpl, store });
         },
         guidance: async id => {
-          if (!memory) return custom ? { shared: custom, history } : null;
+          if (!memory) {
+            const instructions = [custom, behavior.prompts?.[id]].filter(Boolean).join('\n\n');
+            return instructions ? { shared: instructions, history } : null;
+          }
           if (id === 'shared') return { shared: sharedText, history };
           if (!learnedCache.has(id)) learnedCache.set(id, await memory.getMemory(id));
-          return { shared: sharedText, memory: guidanceFor(id, learnedCache.get(id), prompt), history };
+          return { shared: [sharedText, behavior.prompts?.[id]].filter(Boolean).join('\n\n'), memory: guidanceFor(id, learnedCache.get(id), prompt), history };
         },
       };
       const graph = compileAgents(model, deps);

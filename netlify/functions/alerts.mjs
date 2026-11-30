@@ -3,8 +3,7 @@ import { json } from './lib/http.mjs';
 import { alertStore, evaluate, loadSettings, payload, post, runCheck, saveSettings } from './lib/alerts.mjs';
 
 // GET: settings, metric catalog and what is triggered now. PUT: save settings. POST: { action: 'test' | 'check' }.
-export default async (request, { store = alertStore(), fetchImpl = fetch } = {}) => {
-  const env = process.env;
+export default async (request, { env = process.env, store = alertStore(), fetchImpl = fetch } = {}) => {
   const access = dashboardAccess(request, env);
   if (access && !access.admin) return json({ error: 'Administrator access required' }, 403);
   const keyed = Boolean(access);

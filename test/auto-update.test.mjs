@@ -33,6 +33,7 @@ function setup() {
   const bin = join(root, 'bin'), repo = join(root, 'repo');
   mkdirSync(bin); mkdirSync(join(repo, 'server'), { recursive: true }); mkdirSync(join(repo, 'netlify'), { recursive: true });
   writeFileSync(join(bin, 'curl'), curl); writeFileSync(join(bin, 'docker'), docker);
+  writeFileSync(join(bin, 'flock'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   chmodSync(join(bin, 'curl'), 0o755); chmodSync(join(bin, 'docker'), 0o755);
   writeFileSync(join(repo, '.env'), 'SECRET=keep\n');
   writeFileSync(join(repo, '.autoupdate.env'), 'NETLIFY_SITE_URL=https://a2zmcp.netlify.app\nGITHUB_REPO=jesse/a2zmcpv1\nGITHUB_TOKEN=g\n');
@@ -51,7 +52,7 @@ function setup() {
   const log = join(root, 'docker.log');
   const run = env => spawnSync('bash', [script], { encoding: 'utf8', env: {
     PATH: bin + ':' + process.env.PATH, A2Z_REPO: repo, A2Z_HEALTH_TRIES: '2', A2Z_HEALTH_SLEEP: '0', A2Z_INSTALL_PATH: '',
-    FAKE_LOG: log, FAKE_DOWNLOAD: 'ok', FAKE_HEALTH: 'ok', ...env } });
+    A2Z_LEGACY_VM_BUILD: '1', FAKE_LOG: log, FAKE_DOWNLOAD: 'ok', FAKE_HEALTH: 'ok', ...env } });
   const read = file => (existsSync(join(repo, file)) ? readFileSync(join(repo, file), 'utf8') : null);
   const dockerLog = () => (existsSync(log) ? readFileSync(log, 'utf8') : '');
   return { run, read, dockerLog, tgz1, tgz2 };

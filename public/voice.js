@@ -1,3 +1,6 @@
+import { createKokoro } from './kokoro-tts.mjs';
+import { isNoiseTranscript } from './voice-noise.mjs';
+
 const panel = `
   <h1 id="voice-title">Call Brain</h1>
   <p data-status role="status">Ready to connect</p>
@@ -43,7 +46,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const form = root.querySelector('form');
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false;
-  let modes = [], history = [], preset = getPreset();
+  let modes = [], history = [], preset = getPreset(), kokoro = null;
 
   const status = text => { get('status').textContent = text; };
   function controls() {
@@ -102,6 +105,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       void request('cancel', { id }, { keepalive: true }).catch(() => {});
     }
     stopPlayback();
+    window.speechSynthesis?.cancel();
     if (showStatus && ready) idle();
     controls();
   }
@@ -120,6 +124,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     interrupt(false);
     stopMic();
     if (clearToken) {
+      kokoro?.dispose();
+      kokoro = null;
       token = null;
       history = [];
       get('log').replaceChildren();
@@ -147,6 +153,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     try {
       // Populate and unlock the local speech engine during the user gesture when available.
       window.speechSynthesis?.getVoices();
+      void kokoro?.unlock().catch(() => {});
       const response = token ? await request('resume', {}, { signal: controller.signal })
         : await request('start', launch ? { launch } : {}, { headers: launch ? {} : await getHeaders(), signal: controller.signal });
       if (connection !== controller) return;
@@ -158,6 +165,15 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       }
       expires = response.expires;
       modes = response.stt;
+      if (response.tts?.engine === 'kokoro' && !kokoro) {
+        const engine = kokoro = createKokoro(response.tts);
+        void engine.unlock().catch(() => {});
+        engine.preload().catch(() => {
+          if (kokoro !== engine) return;
+          engine.dispose();
+          kokoro = null;
+        });
+      }
       ready = true;
       idle();
     } catch (error) {
@@ -207,6 +223,24 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       engine.speak(utterance);
       controls();
     }
+    function kokoroSpeech() {
+      const engine = kokoro;
+      const job = engine.speak(result.answer, { onStart: () => { if (playback === owner) startTime(); } });
+      const owner = { stop: () => job.stop() };
+      playback = owner;
+      status('Preparing voice…');
+      job.done.then(() => finished(owner), () => {
+        if (kokoro === engine) {
+          engine.dispose();
+          kokoro = null;
+        }
+        if (playback !== owner) return;
+        playback = null;
+        browserSpeech();
+      });
+      controls();
+    }
+    if (kokoro) return kokoroSpeech();
     if (!result.audio) return browserSpeech();
     const samples = Uint8Array.from(atob(result.audio.base64), byte => byte.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([samples], { type: result.audio.type }));
@@ -236,7 +270,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('timings').textContent = '';
     controls();
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked }, { signal: current.controller.signal });
+      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro }, { signal: current.controller.signal });
       if (pending !== current) return;
       pending = null;
       if (!result.answer) return idle();
@@ -282,7 +316,6 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         recognition.continuous = true;
         recognition.interimResults = true;
         const current = { type: 'browser', stop: () => { recognition.onend = null; recognition.abort(); } };
-        recognition.onspeechstart = () => { if (mic === current) interrupt(); };
         recognition.onresult = event => {
           if (mic !== current) return;
           const final = [];
@@ -293,7 +326,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           }
           get('partial').textContent = partial.join(' ');
           const text = final.join(' ').trim().slice(0, 1000);
-          if (text) void send({ text });
+          if (!pending && !playback && !isNoiseTranscript(text)) void send({ text });
         };
         recognition.onerror = event => {
           if (mic !== current || event.error === 'no-speech') return;
@@ -345,9 +378,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         processor.port.onmessage = ({ data }) => {
           if (mic !== current) return;
           if (data.type === 'onset') {
-            interrupt(false);
-            status('Hearing you…');
+            if (!pending && !playback) status('Hearing you…');
+          } else if (data.type === 'noise') {
+            if (!pending && !playback) idle();
           } else if (data.type === 'utterance') {
+            if (pending || playback) return;
             const endedAt = performance.now() - Math.max(0, context.currentTime - data.endedAt) * 1000;
             void send({ audio: wavBase64(data.samples) }, endedAt);
           }
