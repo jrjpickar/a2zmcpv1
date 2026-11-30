@@ -31,6 +31,18 @@ export function speechModes(env) {
   return stt;
 }
 
+export { isNoiseTranscript } from '../../../../public/voice-noise.mjs';
+
+// In-browser Kokoro voice (public/kokoro-tts.mjs). VOICE_KOKORO_VOICE, for example am_michael. Optional VOICE_KOKORO_DTYPE, VOICE_KOKORO_DEVICE.
+export function kokoroConfig(env) {
+  const voice = env.VOICE_KOKORO_VOICE?.trim();
+  if (!voice || !/^[a-z]{2}_[a-z]+$/.test(voice)) return null;
+  // Empty dtype lets the browser pick: fp32 on WebGPU, q8 on CPU. VOICE_KOKORO_DEVICE=wasm forces CPU.
+  const dtype = ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
+  const device = env.VOICE_KOKORO_DEVICE === 'wasm' ? 'wasm' : 'auto';
+  return { engine: 'kokoro', voice, dtype, device };
+}
+
 export function reasoningProviders(env) {
   const groq = env.GROQ_MODEL || DEFAULT_MODEL;
   return [

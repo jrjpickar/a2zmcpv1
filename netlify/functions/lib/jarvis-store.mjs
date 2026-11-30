@@ -6,7 +6,14 @@ import { randomUUID } from 'node:crypto';
 export const STORE_NAME = 'a2z-jarvis';
 const TABLE = 'a2z_jarvis_kv';
 
-export function supabaseStore({ url, key, fetchImpl = fetch }) {
+export function assertJarvisKey(key) {
+  if (typeof key !== 'string' || !key.length || key.length > 1024 || /(?:^|[/:])(?:lcp(?:[-_]jarvis(?:_kv)?)?)(?:$|[/:])/i.test(key)) {
+    throw new TypeError('Invalid A2Z memory key.');
+  }
+}
+
+export function supabaseStore({ url, key, fetchImpl = fetch, table = TABLE }) {
+  if (table !== TABLE) throw new TypeError('Invalid A2Z memory table.');
   const base = new URL('/rest/v1/' + TABLE, url);
   if (base.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(base.hostname)) throw new Error('SUPABASE_URL must use HTTPS.');
   const headers = (extra = {}) => ({ apikey: key, authorization: 'Bearer ' + key, 'content-type': 'application/json', accept: 'application/json', ...extra });
@@ -26,12 +33,13 @@ export function supabaseStore({ url, key, fetchImpl = fetch }) {
   }
   return {
     async getWithMetadata(key) {
+      assertJarvisKey(key);
       const response = await send(at({ key: 'eq.' + key, select: 'data,etag' }), { headers: headers() });
       const [row] = await response.json();
       return row ? { data: row.data, etag: row.etag } : null;
     },
-    async setJSON(key, data, condition = {}) {
-      const etag = randomUUID();
+    async setJSON(key, data, condition = {}, etag = randomUUID()) {
+      assertJarvisKey(key);
       const row = { key, data, etag, updated_at: new Date().toISOString() };
       if (condition.onlyIfNew) {
         const response = await send(at(), { method: 'POST', headers: headers({ prefer: 'return=minimal' }), body: JSON.stringify(row) });
@@ -46,8 +54,9 @@ export function supabaseStore({ url, key, fetchImpl = fetch }) {
       await send(at({ on_conflict: 'key' }), { method: 'POST', headers: headers({ prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify(row) });
       return { modified: true, etag };
     },
-    async delete(key) {
-      await send(at({ key: 'eq.' + key }), { method: 'DELETE', headers: headers({ prefer: 'return=minimal' }) });
+    async delete(key, etag) {
+      assertJarvisKey(key);
+      await send(at({ key: 'eq.' + key, ...(etag ? { etag: 'eq.' + etag } : {}) }), { method: 'DELETE', headers: headers({ prefer: 'return=minimal' }) });
     },
   };
 }
@@ -57,5 +66,11 @@ export async function openJarvisStore(env = process.env) {
   const key = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (url && key) return supabaseStore({ url, key });
   const { getStore } = await import('@netlify/blobs');
-  return getStore({ name: STORE_NAME, consistency: 'strong' });
+  const store = getStore({ name: STORE_NAME, consistency: 'strong' });
+  return {
+    getWithMetadata(key, options) { assertJarvisKey(key); return store.getWithMetadata(key, { type: 'json', ...options }); },
+    setJSON(key, value, options) { assertJarvisKey(key); return store.setJSON(key, value, options); },
+    delete(key) { assertJarvisKey(key); return store.delete(key); },
+    list(options) { return store.list(options); },
+  };
 }

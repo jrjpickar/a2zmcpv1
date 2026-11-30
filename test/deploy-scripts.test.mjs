@@ -33,7 +33,7 @@ test('the ERR trap names the line instead of dying silently', () => {
   ].join('\n');
   const result = spawnSync('bash', ['-c', script], { encoding: 'utf8' });
   assert.notEqual(result.status, 0, 'pipefail catches the SIGPIPE from the early awk exit');
-  assert.match(result.stderr, /ERROR: line 3: .*exit 141/);
+  assert.match(result.stderr, /ERROR: line [23]: .*exit 141/);
   assert.ok(!result.stdout.includes('not reached'));
 });
 

@@ -4,14 +4,14 @@ import { diagnostics } from './lib/report.mjs';
 import { alertStore, lastRun, loadSettings } from './lib/alerts.mjs';
 
 // GET /api/diagnostics[?fresh=1]. Needs the dashboard key. Shows status, timing and record counts, never secret values.
-export default async (request, { store = alertStore(), fetchImpl = fetch } = {}) => {
+export default async (request, { env = process.env, store = alertStore(), fetchImpl = fetch, historyStore } = {}) => {
   if (request.method !== 'GET') return json({ error: 'GET required' }, 405, { Allow: 'GET' });
-  const access = dashboardAccess(request);
+  const access = dashboardAccess(request, env);
   if (!access) return json({ error: 'Dashboard key required' }, 401);
   if (!access.admin) return json({ error: 'Administrator access required' }, 403);
   try {
     const fresh = new URL(request.url).searchParams.get('fresh') === '1';
-    const result = await diagnostics({ fresh, fetchImpl });
+    const result = await diagnostics({ env, fresh, fetchImpl, historyStore });
     const t0 = Date.now();
     let blobs, settings = null, run = null;
     try {

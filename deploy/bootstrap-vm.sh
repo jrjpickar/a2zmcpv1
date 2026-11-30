@@ -29,12 +29,13 @@ fi
 grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-a2z-swap.conf >/dev/null
 sudo sysctl -q -p /etc/sysctl.d/99-a2z-swap.conf
+deploy/setup-zram.sh
 swapon --show; cat /proc/sys/vm/swappiness
 
 step "System update, unattended upgrades, packages"
 "${APT[@]}" update
 "${APT[@]}" upgrade
-"${APT[@]}" install ca-certificates curl gnupg git ufw rsync openssl python3 unattended-upgrades >/dev/null
+"${APT[@]}" install ca-certificates curl gnupg git ufw rsync openssl python3 unzip unattended-upgrades >/dev/null
 sudo tee /etc/apt/apt.conf.d/20auto-upgrades >/dev/null <<'CONF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -127,6 +128,7 @@ esac
 if git check-ignore -q .env 2>/dev/null || grep -qx '.env' .gitignore; then echo ".env is gitignored"; else echo "WARNING: .env is not gitignored"; fi
 
 step "Start the stack"
+sudo docker network inspect jarvis-search >/dev/null 2>&1 || sudo docker network create --ipv6 jarvis-search
 sudo docker compose up -d --build
 for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1 && break; sleep 2; done
 curl -fsS http://127.0.0.1:8080/health; echo

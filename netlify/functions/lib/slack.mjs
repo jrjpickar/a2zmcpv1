@@ -1,3 +1,4 @@
+import { issueAdminLink, slackAdminUsers } from './admin-session.mjs';
 // JARVIS in Slack: one bot user ("JARVIS") you can DM or @mention. Everything runs through the same JARVIS
 // handlers as the dashboard, so lessons, company memory, bots, delegation, Gemini and plans are shared.
 // Env: SLACK_BOT_TOKEN (xoxb-), SLACK_SIGNING_SECRET, SLACK_ALLOWED_USERS (comma list of Slack member IDs, required),
@@ -43,7 +44,7 @@ export function toSlack(text) {
   return String(text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^#{1,6}\s+(.+)$/gm, '*$1*').replace(/^\s*[-*]\s+/gm, '• ').slice(0, 3900);
 }
 
-const AGENT_PREFIX = { jarvis: 'main', main: 'main', email: 'email', mail: 'email', systems: 'systems', kpi: 'systems', kpis: 'systems',
+const AGENT_PREFIX = { research: 'research', jarvis: 'main', main: 'main', email: 'email', mail: 'email', systems: 'systems', kpi: 'systems', kpis: 'systems',
   dev: 'build', development: 'build', build: 'build', qc: 'qc', gemini: 'gemini', cloudflare: 'cloudflare', workers: 'cloudflare', 'workers ai': 'cloudflare', llama: 'cloudflare' };
 export const HELP = [
   '*JARVIS in Slack*',
@@ -52,6 +53,7 @@ export const HELP = [
   '• Teach: `remember: ...` (this agent) or `remember for all agents: ...` (company memory).',
   '• React :+1: or :-1: on a reply to rate it. JARVIS learns from it.',
   '• `run plan` runs the last Development plan in the sandbox. Nothing touches production.',
+  '• DM `admin link` for a temporary A2Z dashboard session if enabled for your Slack account.',
   '• `new chat` starts fresh. `help` shows this.',
 ].join('\n');
 
@@ -59,6 +61,7 @@ export const HELP = [
 export function parseMessage(text, bots = []) {
   const clean = String(text || '').replace(/<@[A-Z0-9]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
   const lower = clean.toLowerCase();
+  if (/^(?:admin link|(?:send me |give me )?(?:an? |the )?(?:full perms|full permissions|admin|connections) link)[.!?]*$/.test(lower)) return { command: 'admin-link' };
   if (/^(help|\?)$/.test(lower)) return { command: 'help' };
   if (/^(new chat|reset|start over)$/.test(lower)) return { command: 'new' };
   if (/^run (the )?plan$/.test(lower)) return { command: 'run' };
@@ -97,7 +100,13 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     const thread = dm ? null : event.thread_ts || event.ts;
     const convKey = keyFor('conv', event.channel, thread || 'dm');
     const conv = await readJSON(store, convKey, { threads: {}, plan: null });
-    const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false });
+    const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false, unfurl_media: false });
+    if (parseMessage(event.text).command === 'admin-link') {
+      if (!dm) return say('Request the admin link in a DM.');
+      if (!slackAdminUsers(env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
+      const { link, error } = await issueAdminLink(store, env, event.user);
+      return say(error || '<' + link + '|Open JARVIS Admin> · One use, expires in five minutes.');
+    }
     let bots = [];
     try { bots = (await callHandler(memory, internal(env, '/api/jarvis-memory?role=main', null, 'GET'))).bots || []; } catch { /* bots are optional */ }
     const parsed = parseMessage(event.text, bots);

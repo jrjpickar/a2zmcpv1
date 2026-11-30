@@ -1,3 +1,4 @@
+import { metricHistory, metricHistorySchema } from './metric-history.mjs';
 // A2Z action list (pattern from Activepieces createAction and the MCP SDK registerTool).
 // One entry per tool: the MCP definition (name, description, annotations, inputSchema, unchanged), a scope,
 // a risk level (read, draft, write), whether MCP lists it, and run(). MCP and JARVIS read the same list.
@@ -30,6 +31,12 @@ export const actions = [
     } },
     scope: 'report:read', risk: 'read', mcp: true, enabled: () => true,
     run: (args, { env }) => report(args, env),
+  },
+  {
+    name: 'metric_history', description: 'Read historical A2Z KPI samples and the trend over a date range.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    scope: 'report:read', risk: 'read', mcp: true, enabled: () => true,
+    inputSchema: metricHistorySchema, run: metricHistory,
   },
   mailRead('a2z_mail_folders', 'List available mailbox folders.', schema({}), (args, o) => mailFeed('folders', o)),
   mailRead('a2z_mail_list', 'List recent email headers. For the next page pass next as before, along with uidValidity.',

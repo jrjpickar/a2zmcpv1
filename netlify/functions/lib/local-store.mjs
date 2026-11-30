@@ -7,8 +7,8 @@ import { randomUUID } from 'node:crypto';
 export function localKeyedStore(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = key => {
-    if (!/^[a-z0-9/-]+$/i.test(key)) throw new TypeError('Invalid key.');
-    return join(directory, key.replaceAll('/', '__') + '.json');
+    if (!/^[a-z0-9/:-]+$/i.test(key)) throw new TypeError('Invalid key.');
+    return join(directory, key.replaceAll('/', '__').replaceAll(':', '%3A') + '.json');
   };
   const read = key => {
     try {

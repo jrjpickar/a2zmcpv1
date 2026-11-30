@@ -7,7 +7,11 @@ import { openJarvisStore } from '../jarvis-store.mjs';
 
 // JARVIS custom instructions, cached for a minute so voice turns stay fast.
 let cached = { at: 0, text: '' };
-async function customInstructions(env) {
+async function customInstructions(env, openStore) {
+  if (openStore) {
+    try { return instructionsText((await (await openStore()).getWithMetadata(INSTRUCTIONS_KEY))?.data); }
+    catch { return ''; }
+  }
   if (Date.now() - cached.at < 60000) return cached.text;
   let text = '';
   try { text = instructionsText((await (await openJarvisStore(env)).getWithMetadata(INSTRUCTIONS_KEY))?.data); } catch { /* optional */ }
@@ -53,7 +57,7 @@ export async function askVoice(ctx, question, history, priorPreset) {
   }
   const reasoningStart = performance.now();
   await ctx.beforeReasoning();
-  const custom = await customInstructions(ctx.env);
+  const custom = await customInstructions(ctx.env, ctx.openStore);
   const answer = await reason(ctx, [{ role: 'system', content: custom ? system + '\n\n' + custom + '\nKeep spoken answers short.' : system }, ...history, {
     role: 'user', content: JSON.stringify({ operatingReport: metrics, question }),
   }]);

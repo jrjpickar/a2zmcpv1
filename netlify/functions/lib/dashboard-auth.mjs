@@ -1,3 +1,4 @@
+import { adminSessionAuthorized } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { authorized } from './http.mjs';
 
@@ -65,7 +66,8 @@ export function marketplaceSession(request, env = process.env, now = Date.now())
 
 export function dashboardAccess(request, env = process.env) {
   if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env);
-  return authorized(request, env.DASHBOARD_KEY, 'x-a2z-key') ? { admin: true, mailbox: true } : null;
+  const adminCookie = env.DASHBOARD_KEY?.length >= 24 && adminSessionAuthorized(request, env.DASHBOARD_KEY);
+  return adminCookie || authorized(request, env.DASHBOARD_KEY, 'x-a2z-key') ? { admin: true, mailbox: true } : null;
 }
 
 

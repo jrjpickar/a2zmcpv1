@@ -20,10 +20,10 @@ test('MCP mail tool discovery and calls use separate server-side read and draft 
   };
   const { result } = await rpc('tools/list');
   assert.deepEqual(result.tools.map(tool => tool.name), [
-    'a2z_operating_report', 'a2z_mail_folders', 'a2z_mail_list', 'a2z_mail_read',
+    'a2z_operating_report', 'metric_history', 'a2z_mail_folders', 'a2z_mail_list', 'a2z_mail_read',
     'a2z_mail_command_center', 'a2z_mail_create_draft',
   ]);
-  assert.equal((await rpc('tools/list', {}, { env: { MCP_KEY: key } })).result.tools.length, 1);
+  assert.equal((await rpc('tools/list', {}, { env: { MCP_KEY: key } })).result.tools.length, 2);
   const read = await rpc('tools/call', { name: 'a2z_mail_read', arguments: { id: 'INBOX:42:10' } });
   assert.equal(read.result.structuredContent.body, 'Message text');
   assert.equal(seen[0].headers.Authorization, 'Bearer read-only-token');

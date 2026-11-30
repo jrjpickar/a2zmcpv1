@@ -21,6 +21,44 @@ case "${HC_PING_URL:-}" in
   *) echo "health HTTP $code. HC_PING_URL must start with https://hc-ping.com/"; exit 1;;
 esac
 URL="${HC_PING_URL%/}"
+meminfo="${MEMINFO_PATH:-/proc/meminfo}"
+threshold="${MEM_ALERT_PCT:-85}"
+state="${MEM_ALERT_STATE_DIR:-.deploy-state}"
+if [[ ! $threshold =~ ^([1-9][0-9]?|100)$ ]]; then echo 'Invalid MEM_ALERT_PCT.' >&2; exit 1; fi
+
+if [[ -r $meminfo ]]; then
+  read -r used swap < <(awk '
+    /^MemTotal:/ { total=$2 }
+    /^MemAvailable:/ { available=$2; measured=1 }
+    /^SwapTotal:/ { swap=$2 }
+    /^SwapFree:/ { free=$2 }
+    END { if (total && measured) printf "%d %d\n", 100*(total-available)/total, swap-free; else print "-1 0" }
+  ' "$meminfo")
+  if (( used >= 0 )); then
+    mkdir -p -- "$state"
+    count=0
+    if [[ -f $state/mem-high ]]; then read -r count < "$state/mem-high" || count=0; fi
+    [[ $count =~ ^[0-3]$ ]] || count=0
+    if (( used >= threshold )); then
+      if (( count < 3 )); then
+        next=$((count + 1))
+        if (( next == 3 )); then
+          containers=$(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | sort -hr -k2,2 | sed -n '1,5p' || true)
+          curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$(printf 'VM memory %s%%, swap used %s KiB\n%s' "$used" "$swap" "$containers")" "$URL/fail"
+        fi
+        printf '%d\n' "$next" > "$state/mem-high"
+      fi
+      if [[ $code == 200 ]] && (( count >= 2 )); then exit 0; fi
+    elif (( count > 0 )); then
+      if (( count == 3 )) && [[ $code == 200 ]]; then
+        curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "VM memory recovered to $used%" "$URL"
+        printf '0\n' > "$state/mem-high"
+        exit 0
+      fi
+      printf '0\n' > "$state/mem-high"
+    fi
+  fi
+fi
 if [ "$code" = 200 ]; then
   curl -fsS -m 10 --retry 3 -o /dev/null "$URL" && echo "health HTTP 200, success ping sent" || { echo "health HTTP 200, success ping failed"; exit 1; }
 else

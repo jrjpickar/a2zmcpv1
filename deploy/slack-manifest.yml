@@ -12,11 +12,16 @@ features:
   bot_user:
     display_name: JARVIS
     always_online: true
+  slash_commands:
+    - command: /call-a2z
+      description: Open a private A2Z Call Brain session
+      should_escape: false
 oauth_config:
   scopes:
     bot:
       - app_mentions:read
       - chat:write
+      - commands
       - im:history
       - im:read
       - reactions:read

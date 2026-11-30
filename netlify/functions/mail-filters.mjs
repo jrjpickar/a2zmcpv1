@@ -14,11 +14,11 @@ export async function loadMailFilters(openStore = openJarvisStore, env = process
   return stored?.data ?? configDefaults(env);
 }
 
-export default async function mailFilters(request, { openStore = openJarvisStore } = {}) {
-  const { response } = guard(request, { methods: ['GET', 'PUT'] });
+export default async function mailFilters(request, { env = process.env, openStore = () => openJarvisStore(env) } = {}) {
+  const { response } = guard(request, { env, methods: ['GET', 'PUT'] });
   if (response) return response;
   if (request.method === 'GET') {
-    try { return json(await loadMailFilters(openStore)); }
+    try { return json(await loadMailFilters(openStore, env)); }
     catch { return json({ error: 'Mail filter settings are unavailable.' }, 503); }
   }
   if (request.headers.get('origin') !== new URL(request.url).origin) return json({ error: 'Origin rejected.' }, 403);

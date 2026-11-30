@@ -1,7 +1,9 @@
+import { voiceLaunchText } from '../netlify/functions/slack-voice.mjs';
+import { digest } from '../netlify/functions/lib/voice/state.mjs';
 import { WebSocket } from 'ws';
 import { createSlackWorker, slackApi } from '../netlify/functions/lib/slack.mjs';
 
-export function startSlackSocket({ env, openStore, jarvis, memory, execute }) {
+export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebSocketImpl = WebSocket, fetchImpl = fetch }) {
   const token = env.SLACK_APP_TOKEN?.trim();
   if (!token) return () => {};
   const worker = createSlackWorker({ env, openStore, jarvis, memory, execute });
@@ -16,11 +18,11 @@ export function startSlackSocket({ env, openStore, jarvis, memory, execute }) {
 
   async function connect() {
     try {
-      const { url } = await slackApi(token, 'apps.connections.open', {});
+      const { url } = await slackApi(token, 'apps.connections.open', {}, fetchImpl);
       const endpoint = new URL(url);
       if (endpoint.protocol !== 'wss:' || !endpoint.hostname.endsWith('.slack.com')) throw new Error('Invalid Slack endpoint');
       if (stopped) return;
-      const current = socket = new WebSocket(endpoint, { handshakeTimeout: 10000, maxPayload: 256 * 1024 });
+      const current = socket = new WebSocketImpl(endpoint, { handshakeTimeout: 10000, maxPayload: 256 * 1024 });
       function resetHeartbeat() {
         clearTimeout(heartbeat);
         heartbeat = setTimeout(() => current.terminate(), 90000);
@@ -34,6 +36,19 @@ export function startSlackSocket({ env, openStore, jarvis, memory, execute }) {
         if (envelope.type === 'hello') { delay = 1000; return; }
         if (envelope.type === 'disconnect') { current.close(); return; }
         if (typeof envelope.envelope_id !== 'string') return;
+        if (envelope.type === 'slash_commands') {
+          const fields = envelope.payload || {};
+          let text = 'This command is unavailable.';
+          try {
+            if (fields.command === '/call-a2z') {
+              text = voiceLaunchText(env, fields, { expires: Date.now() + 120000,
+                id: digest(fields.trigger_id || envelope.envelope_id) });
+            }
+          } catch { text = 'Call Brain is unavailable. Check VOICE_ORIGIN on the server.'; }
+          current.send(JSON.stringify({ envelope_id: envelope.envelope_id,
+            payload: { response_type: 'ephemeral', text, unfurl_links: false, unfurl_media: false } }));
+          return;
+        }
         const eventId = envelope.payload?.event_id;
         const event = envelope.payload?.event;
         if (envelope.type !== 'events_api' || !event || seen.has(eventId)) {

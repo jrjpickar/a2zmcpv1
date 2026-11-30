@@ -3,16 +3,16 @@ import { dashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { mailSample, summarizePage } from './lib/mail.mjs';
 
-export default async (request, { fetchImpl = fetch, openStore } = {}) => {
+export default async (request, { env = process.env, fetchImpl = fetch, openStore } = {}) => {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
-  if (process.env.DATA_MODE === 'sample') return json(mailSample);
-  const access = dashboardAccess(request);
+  if (env.DATA_MODE === 'sample') return json(mailSample);
+  const access = dashboardAccess(request, env);
   if (!access) {
     return json({ error: 'Dashboard key required' }, 401);
   }
   if (!access.mailbox) return json({ error: 'Mailbox access denied' }, 403);
-  const token = process.env.MCP_MAIL_TOKEN?.trim();
-  const apiKey = process.env.GROQ_API_KEY?.trim();
+  const token = env.MCP_MAIL_TOKEN?.trim();
+  const apiKey = env.GROQ_API_KEY?.trim();
   if (!token || !apiKey) return json({ error: 'Set MCP_MAIL_TOKEN and GROQ_API_KEY in Netlify Functions.' }, 503);
   let cursor;
   try {
@@ -24,8 +24,8 @@ export default async (request, { fetchImpl = fetch, openStore } = {}) => {
     return json({ error: 'Invalid mailbox cursor' }, 400);
   }
   try {
-    const filters = await loadMailFilters(openStore);
-    const page = await summarizePage({ token, cursor, apiKey, model: process.env.GROQ_MODEL, fetchImpl, filters });
+    const filters = await loadMailFilters(openStore, env);
+    const page = await summarizePage({ token, cursor, apiKey, model: env.GROQ_MODEL, fetchImpl, filters });
     return json({ status: 'ok', ...page });
   } catch (error) {
     if (error.retryAfter) return json({ error: 'Waiting for the mailbox or Groq rate limit.' }, 429, { 'Retry-After': String(error.retryAfter) });

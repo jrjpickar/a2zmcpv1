@@ -3,7 +3,7 @@ import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-rea
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice } from './lib/voice/brain.mjs';
-import { readBody, reason, reasoningProviders, speechModes, synthesize, transcribe } from './lib/voice/providers.mjs';
+import { isNoiseTranscript, kokoroConfig, readBody, reason, reasoningProviders, speechModes, synthesize, transcribe } from './lib/voice/providers.mjs';
 import { EXTRACT_INSTRUCTION, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 
@@ -73,7 +73,7 @@ async function begin(request, body, env, store) {
   const token = nonce();
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
-  return json({ token, expires, stt: speechModes(env) });
+  return json({ token, expires, stt: speechModes(env), tts: kokoroConfig(env) });
 }
 
 function turnInput(body) {
@@ -93,7 +93,7 @@ function turnInput(body) {
   return { wav, history };
 }
 
-async function turn(request, body, env, store, key, fetchImpl) {
+async function turn(request, body, env, store, key, fetchImpl, openStore) {
   const { text, wav, history } = turnInput(body);
   const modes = speechModes(env);
   if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
@@ -108,7 +108,7 @@ async function turn(request, body, env, store, key, fetchImpl) {
   running.set(runKey, controller);
   const remainingMs = Math.max(0, session.expires - Date.now());
   const signal = AbortSignal.any([controller.signal, request.signal, AbortSignal.timeout(Math.min(25000, remainingMs))]);
-  const ctx = { env, signal, fetchImpl };
+  const ctx = { env, signal, fetchImpl, openStore };
   async function currentTurn() {
     signal.throwIfAborted();
     const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
@@ -125,7 +125,7 @@ async function turn(request, body, env, store, key, fetchImpl) {
       throw fault(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
     });
     const sttMs = wav ? Math.round(performance.now() - started) : 0;
-    if (!transcript) return json({ transcript: '', answer: '', timings: { sttMs } });
+    if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
     await currentTurn();
     const access = voiceAccess(session, env);
     const operator = deskActor(access, env);
@@ -174,7 +174,7 @@ async function turn(request, body, env, store, key, fetchImpl) {
   }
 }
 
-export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin } = {}, isAsk = false) {
+export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore } = {}, isAsk = false) {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
   if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Brain is disabled.' }, 503);
   try {
@@ -190,10 +190,10 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
       const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
-      return json({ expires, stt: speechModes(env) });
+      return json({ expires, stt: speechModes(env), tts: kokoroConfig(env) });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
-    if (body.action === 'turn') return await turn(request, body, env, store, key, fetchImpl);
+    if (body.action === 'turn') return await turn(request, body, env, store, key, fetchImpl, openStore);
     await update(store, key, session => {
       assertSession(session, env);
       if (body.action === 'end') return { ...session, ended: true, active: null };

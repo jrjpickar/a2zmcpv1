@@ -14,9 +14,9 @@ const rpc = (token, method, params, over = env) => mcp(new Request('https://ops.
 }), { env: over, fetchImpl: async () => Response.json({ status: 'draft_saved' }) }).then(r => r.json().then(body => ({ status: r.status, body })));
 
 test('main key keeps every tool; a scoped token sees and calls only its scope', async () => {
-  assert.equal((await rpc(key, 'tools/list')).body.result.tools.length, 6);
+  assert.equal((await rpc(key, 'tools/list')).body.result.tools.length, 7);
   const scoped = await rpc(reportsOnly, 'tools/list');
-  assert.deepEqual(scoped.body.result.tools.map(tool => tool.name), ['a2z_operating_report']);
+  assert.deepEqual(scoped.body.result.tools.map(tool => tool.name), ['a2z_operating_report', 'metric_history']);
   const report = await rpc(reportsOnly, 'tools/call', { name: 'a2z_operating_report', arguments: { preset: 'mtd' } });
   assert.equal(report.body.result.structuredContent.mode, 'sample');
   const draft = await rpc(reportsOnly, 'tools/call', { name: 'a2z_mail_create_draft', arguments: { id: '2469fce3-ae54-4d08-bd4c-618f4828ea13', body: 'x' } });

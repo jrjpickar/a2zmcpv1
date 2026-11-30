@@ -45,7 +45,7 @@ test('server: /health, bearer auth on /mcp, Streamable HTTP JSON responses, no t
   assert.equal(init.result.serverInfo.name, 'a2z-mcp');
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', method: 'notifications/initialized' }, auth)).status, 202);
   const list = await (await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, auth)).json();
-  assert.deepEqual(list.result.tools.map(tool => tool.name), ['a2z_operating_report']);
+  assert.deepEqual(list.result.tools.map(tool => tool.name), ['a2z_operating_report', 'metric_history']);
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, {}, '/mcp/' + token)).status, 401, 'URL token is off by default');
   assert.equal((await fetch(server.base + '/')).status, 401);
   assert.ok(!server.output().includes(token));
