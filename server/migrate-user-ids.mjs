@@ -8,6 +8,8 @@ import { openJarvisStore } from '../netlify/functions/lib/jarvis-store.mjs';
 import { loadDirectory } from '../netlify/functions/lib/users.mjs';
 import { cleanupUsers, migrateUsers } from '../netlify/functions/lib/users-migrate.mjs';
 
+// The VM .env may name the key SUPABASE_KEY, as server/index.mjs allows.
+if (!process.env.SUPABASE_SERVICE_ROLE_KEY && process.env.SUPABASE_KEY) process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_KEY;
 const args = new Set(process.argv.slice(2));
 const apply = args.has('--apply'), cleanup = args.has('--cleanup');
 if (apply && cleanup) { console.error('Use --apply or --cleanup, not both.'); process.exit(2); }
