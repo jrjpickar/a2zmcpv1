@@ -1,5 +1,10 @@
 // Jose: change orders, proposals and GHL texts, for voice and the Jose chat.
 //
+// Jose runs the Desk on Demo jobs and change orders up to the document step: draft a CO
+// (no change given saves TBD), describe a CO, start the estimate, fill the Google cost sheet,
+// generate the proposal or CO, and the pre-send stage moves. Sending is refused here and in the
+// Desk (jarvis-desk-actions.js, ghl-job.js jarvisDesk).
+//
 // Intents are matched with fixed patterns. A model is used only to pull the job, the change and the
 // contact out of the sentence (extract), and its output is checked here. Writes always go through
 // the Desk preview first. The operator hears or reads the preview, then says "confirm" (or "cancel")
@@ -16,7 +21,19 @@ const confirmWords = /^\s*(?:yes|yeah|yep|confirm(?:ed)?|do it|go ahead|create i
 const cancelWords = /^\s*(?:no|nope|cancel|stop|never ?mind|don'?t)\b/i;
 // Questions about change orders or proposals go to the normal agents, not to a write.
 const question = /^\s*(?:jose[,\s]+)?(?:how|what|which|when|why|who|did|does|is|are|were|was|show|list|count)\b/i;
+const job_ = /\b(?:proposals?|bids?|change[- ]?orders?|c\.?\s?o\.?s?|estimates?|quotes?)\b/i;
 const intents = {
+  send: text => !question.test(text) && /\b(?:send|resend|submit|deliver|mark (?:it |them )?(?:as )?sent|move (?:it )?to (?:proposal |co )?sent)\b/i.test(text) && job_.test(text) &&
+    !/\b(?:texts?|sms|e-?mails?|inbox|reply|thread)\b/i.test(text),
+  generate: text => !question.test(text) && /\b(?:generate|regenerate|re-generate|build|rebuild)\b/i.test(text) && job_.test(text) &&
+    !/\b(?:views?|modules?|cards?|panels?|sql|dashboards?|reports?|charts?|kpis?)\b/i.test(text),
+  fill: text => !question.test(text) && /\b(?:fill|populate|copy|push|put|update|load)\b/i.test(text) && /\bcost ?sheets?\b/i.test(text),
+  describe: text => !question.test(text) && /\b(?:change[- ]?orders?|c\.?\s?o\.?)\b/i.test(text) &&
+    (/\b(?:the change (?:is|was)|change was|it'?s for|describe|description|scope (?:is|was)|update the (?:change|scope))\b/i.test(text) ||
+      /\b(?:change[- ]?order|c\.?\s?o\.?)\b.*\b(?:is|was)\s+(?:for\s+)?(?:the|a|an|to|\d)\b/i.test(text)) &&
+    !/\b(?:draft|create|make|open|new|add|put in)\b/i.test(text),
+  stage: text => !question.test(text) && /\b(?:move|mark|set|put|reopen|back to)\b/i.test(text) &&
+    /\b(?:contacted|proposal in progress|co in progress|in progress|reopen)\b/i.test(text) && !/\bwork in progress\b/i.test(text),
   texts: text => /\b(?:texts?|sms|text messages?)\b/i.test(text) && !/\be-?mails?\b/i.test(text),
   change: text => !question.test(text) && /\b(?:change[- ]?orders?|c\.?\s?o\.?)\b/i.test(text) &&
     (/\b(?:draft|create|make|start|write|open|new|add|put in|do)\b/i.test(text) || /\b(?:change[- ]?order|c\.?\s?o\.?)\s+(?:on|for|at)\b/i.test(text)),
@@ -31,7 +48,14 @@ const when = at => {
 };
 const day = iso => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric' }) : iso);
 
+export const WRITE_INTENTS = ['send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change'];
+
 export function detectIntent(text) {
+  if (intents.send(text)) return 'send';
+  if (intents.generate(text)) return 'generate';
+  if (intents.fill(text)) return 'fill';
+  if (intents.describe(text)) return 'describe';
+  if (intents.stage(text)) return 'stage';
   // "start the estimate on change order 1" starts an estimate, it does not draft a new change order.
   if (intents.proposal(text)) return 'proposal';
   if (intents.change(text)) return 'change';
@@ -39,6 +63,20 @@ export function detectIntent(text) {
   if (intents.lookup(text)) return 'lookup';
   return null;
 }
+
+// A short follow-up ("just create the opportunity, don't write it yet") keeps the last write intent
+// from the same thread for 10 minutes.
+const followUpWords = /^\s*(?:(?:ok(?:ay)?|yes|yeah|no|just|then|please|go ahead and|can you|could you)[,\s]+)*(?:create|make|open|draft|start|do|generate|build|fill|run)\b|\bdon'?t (?:write|price|generate|fill|describe)\b/i;
+export const FOLLOW_MS = 10 * 60000;
+export function followUpIntent(text, state, now = Date.now()) {
+  if (!state?.joseIntent || !WRITE_INTENTS.includes(state.joseIntent) || state.joseIntent === 'send') return null;
+  if (!(Number(state.joseAt) > now - FOLLOW_MS) || question.test(text) || !followUpWords.test(text)) return null;
+  return state.joseIntent;
+}
+const stageTarget = text => /\bcontacted\b/i.test(text) ? 'contacted'
+  : /\b(?:co|change[- ]?order)\b/i.test(text) && /\bin progress\b/i.test(text) ? 'in_progress'
+  : /\b(?:proposal in progress|reopen|back to (?:in progress|proposal))\b/i.test(text) ? 'proposal_in_progress'
+  : /\bin progress\b/i.test(text) ? 'in_progress_any' : '';
 
 export const EXTRACT_INSTRUCTION = 'Extract fields from one operator request to an A2Z demolition job assistant. Return JSON only: ' +
   '{"job": "the job address or job name as spoken, or empty", "change": "what changed in the field for a change order, in plain words, or empty", ' +
@@ -53,10 +91,19 @@ export function regexExtract(text) {
   return { job, change: both?.[2] || '', contact };
 }
 
-async function fields(text, extract) {
+// "the change on CO 1 for 123 Main is the extra back wall" -> job "123 Main", change "the extra back wall".
+export function describeExtract(text) {
+  const t = text.trim().replace(/[?.!]+$/, '');
+  const m = /^(.*?)\s+(?:is|was)\s+(?:for\s+)?(.+)$/i.exec(t);
+  if (!m) return regexExtract(text);
+  const job = /^.*\b(?:for|on|at)\s+(?:the\s+)?((?:\d{1,6}\s+)?.+?)(?:\s+(?:job|project))?$/i.exec(m[1].replace(/\b(?:change[- ]?order|c\.?\s?o\.?)\s*#?\d*\b/gi, ' ').replace(/\s+/g, ' '))?.[1] || '';
+  return { job: job.trim(), change: m[2], contact: '' };
+}
+
+async function fields(text, extract, intent) {
   let out = null;
   if (extract) { try { out = await extract(text); } catch { out = null; } }
-  if (!out || typeof out !== 'object') out = regexExtract(text);
+  if (!out || typeof out !== 'object') out = intent === 'describe' ? describeExtract(text) : regexExtract(text);
   return { job: clean(out.job, 120), change: clean(out.change, 2000), contact: clean(out.contact, 120) };
 }
 
@@ -70,9 +117,27 @@ const PIPELINES = { demo: 'Demo', labor: 'Labor', containers: 'Containers', chan
 const pipelineOf = job => job.pipelineName || PIPELINES[job.pipeline] || 'unknown pipeline';
 const describe = job => job.name + ', ' + pipelineOf(job) + (job.stage ? ', ' + job.stage : '') + (job.status === 'won' ? ' (won)' : job.status === 'lost' ? ' (lost)' : '');
 
+const usd = n => '$' + Math.round(Number(n) || 0).toLocaleString('en-US');
 function readback(preview, args) {
   if (preview.action === 'draft_change_order') {
-    return 'Ready: ' + preview.coName + '. Change: ' + args.description + '. Due ' + day(preview.dueDate) + '. Nothing goes to the GC. Say confirm to create it, or cancel.';
+    const tbd = !args.description || /^tbd$/i.test(args.description);
+    return 'Ready: ' + preview.coName + '. Change: ' + (tbd ? 'TBD (add it later before generating)' : args.description) + '. Due ' + day(preview.dueDate) + '. Nothing goes to the GC. Say confirm to create it, or cancel.';
+  }
+  if (preview.action === 'describe_change_order') {
+    return 'Ready to set the change on ' + preview.jobName + ' to: ' + args.description + (preview.previous ? ' (was: ' + preview.previous + ')' : '') + '. Say confirm, or cancel.';
+  }
+  if (preview.action === 'fill_cost_sheet') {
+    return 'Ready to fill the cost sheet for ' + preview.jobName + ' from the Auto Estimate: ' + preview.lines + ' line' + (preview.lines === 1 ? '' : 's') + ', bid ' + usd(preview.bid) +
+      '. Make writes it over the Job Costing input rows and markup. Say confirm, or cancel.';
+  }
+  if (preview.action === 'generate_proposal') {
+    const what = preview.isChangeOrder ? 'the CO document' : 'the proposal';
+    return 'Ready to generate ' + what + ' for ' + preview.jobName + ' (' + (preview.stage || 'unknown stage') + '), ' + usd(preview.total) + ' from the ' + preview.source +
+      (preview.estimateNumber ? ', estimate ' + preview.estimateNumber : '') + '. It moves to ' + preview.target + (preview.revision ? ' as a new revision' : '') +
+      (preview.missing?.length ? '. Missing: ' + preview.missing.join(', ').replace(/_/g, ' ') : '') + '. Nothing is sent. Say confirm, or cancel.';
+  }
+  if (preview.action === 'move_stage') {
+    return 'Ready to move ' + preview.jobName + ' from ' + (preview.stage || 'unknown stage') + ' to ' + preview.target + '. Say confirm, or cancel.';
   }
   const move = preview.isChangeOrder ? ' and moves it to CO in Progress' : ' and moves it to the job cost stage';
   return 'Ready to start the estimate for ' + preview.jobName + ' (' + (preview.stage || 'unknown stage') + '). This sends the job cost webhook' +
@@ -97,6 +162,20 @@ async function confirm(pending, ctx) {
     if (pending.action === 'draft_change_order') {
       return { answer: 'Created ' + data.changeOrderName + ' at Customer Requested, due ' + day(data.dueDate) + (data.dueDateSaved === false ? ' (the due date did not save, set it in the Desk)' : '') + '. Open the Desk to price it and generate the CO.', pending: null };
     }
+    if (pending.action === 'describe_change_order') return { answer: 'Updated the change on ' + data.jobName + '.', pending: null };
+    if (pending.action === 'fill_cost_sheet') {
+      const head = data.verified === false || data.updatedCells == null
+        ? 'Sent the Auto Estimate rows for ' + data.jobName + ' to Make (bid ' + usd(data.bid) + '). Make is filling the cost sheet; check it in a minute.'
+        : 'Filled the cost sheet for ' + data.jobName + ' (' + data.updatedCells + ' cells, bid ' + usd(data.bid) + ').';
+      return { answer: head + (data.notes?.length ? ' Notes: ' + data.notes.slice(0, 3).join('; ') + '.' : '') +
+        (data.marked === false ? ' The run was not marked as the cost sheet run.' : ''), pending: null };
+    }
+    if (pending.action === 'generate_proposal') {
+      const doc = data.isChangeOrder ? 'CO document' : 'proposal';
+      return { answer: (data.documentStarted ? 'Generating the ' + doc + ' for ' + data.jobName + ', ' + usd(data.total) + '. Make is building it now.' : 'Saved the ' + doc + ' fields for ' + data.jobName + ', but Make did not start the document. Use Edit Bid in the Desk to retry.') +
+        (data.unresolvedFields?.length ? ' GHL has no field for: ' + data.unresolvedFields.join(', ') + '.' : '') + ' Review and send it from the Desk.', pending: null };
+    }
+    if (pending.action === 'move_stage') return { answer: 'Moved ' + data.jobName + ' to ' + data.stage + '.', pending: null };
     const moved = data.isChangeOrder ? ' and the change order moved to CO in Progress.' : ' and the job moved to the job cost stage.';
     return { answer: 'Estimate started for ' + data.jobName + '. The job cost webhook was sent' + (data.stageMoved ? moved : '.') + ' The cost sheet shows in the Desk when Make finishes.', pending: null };
   }
@@ -140,11 +219,15 @@ export async function joseDesk(text, pending, input) {
     return confirm(live, ctx);
   }
   if (live && cancelWords.test(text)) return { answer: 'Canceled. Nothing was created.', pending: null };
-  const intent = detectIntent(text);
+  const intent = detectIntent(text) || followUpIntent(text, ctx.lastState, ctx.now());
   if (!intent) {
     if (pending && !live && confirmed) return { answer: 'That preview expired. Ask again and I will rebuild it.', pending: null };
     return null;
   }
+  if (intent === 'send') {
+    return { answer: 'I stop before sending. I can generate the proposal or CO; review and send it from the Desk. Nothing was sent.', pending: live };
+  }
+  const remember = state => (state ? { ...state, joseIntent: intent, joseAt: ctx.now() } : state);
   try {
     if (intent === 'texts') return { answer: await texts(text, ctx), pending: live };
     if (intent === 'lookup') {
@@ -154,22 +237,39 @@ export async function joseDesk(text, pending, input) {
       if (!jobs.length) return { answer: 'Nothing in Demo, Labor, Containers or Change Orders matches ' + query + '.', pending: live };
       return { answer: (jobs.length === 1 ? 'Found ' : 'Found ' + jobs.length + ': ') + jobs.map(describe).join('. ') + '.', pending: live };
     }
-    if (!ctx.access?.admin) return { answer: 'Administrator access is required for change orders and estimates.', pending: live };
-    const { job, change } = await fields(text, ctx.extract);
+    if (!ctx.access?.admin) return { answer: 'Administrator access is required for change orders, estimates and proposals.', pending: live };
+    const { job, change } = await fields(text, ctx.extract, intent);
+    if (intent === 'describe' && !change) return { answer: 'What changed? Say it like: the change on change order 1 for 123 Main is the extra back wall.', pending: live };
+    const target = intent === 'stage' ? stageTarget(text) : '';
+    if (intent === 'stage' && !target) return { answer: 'Which stage? I can move to Contacted, Proposal In Progress or CO in Progress.', pending: live };
+    const actionFor = (picked) => {
+      if (intent === 'change') return ['draft_change_order', { jobId: picked.id, description: change || 'TBD', requestedBy: clean(ctx.actorName || ctx.actor, 120) }];
+      if (intent === 'proposal') return ['start_proposal', { jobId: picked.id }];
+      if (intent === 'describe') return ['describe_change_order', { jobId: picked.id, description: change }];
+      if (intent === 'fill') return ['fill_cost_sheet', { jobId: picked.id }];
+      if (intent === 'generate') return ['generate_proposal', { jobId: picked.id }];
+      // "in progress" alone: the Desk reads it as CO in Progress on a change order, Proposal In Progress on a job.
+      return ['move_stage', { jobId: picked.id, stage: target === 'in_progress_any' ? 'in_progress' : target }];
+    };
     if (ctx.resolveJob) {
-      if (intent === 'change' && !change) return { answer: 'What changed on the job? Include the change when asking to draft the change order.', pending: live };
       const resolved = await ctx.resolveJob(text, job);
       const jobId = resolved.verified ? resolved.state?.jobId : null;
-      if (!jobId) return { answer: resolved.answer, pending: live, state: resolved.state };
-      const next = intent === 'change'
-        ? await previewAction('draft_change_order', { jobId, description: change, requestedBy: clean(ctx.actorName || ctx.actor, 120) }, ctx)
-        : await previewAction('start_proposal', { jobId }, ctx);
-      return { ...next, state: resolved.state };
+      if (!jobId) return { answer: resolved.answer, pending: live, state: remember(resolved.state) };
+      const [action, args] = actionFor({ id: jobId });
+      const next = await previewAction(action, args, ctx);
+      return { ...next, state: remember(resolved.state) };
     }
-    if (!job) return { answer: intent === 'change' ? 'Which job, and what changed? For example: draft a change order on 123 Main for 400 square feet of extra drywall demo.' : 'Which job should I start the estimate on?', pending: live };
-    if (intent === 'change' && !change) return { answer: 'What changed on ' + job + '? Say it in one sentence with the job, like: change order on ' + job + ' for the extra back wall.', pending: live };
+    const examples = {
+      change: 'Which job? For example: draft a change order on 123 Main for 400 square feet of extra drywall demo.',
+      proposal: 'Which job should I start the estimate on?',
+      describe: 'Which change order? Say the job address with it.',
+      fill: 'Which job or change order should I fill the cost sheet for?',
+      generate: 'Which job or change order should I generate?',
+      stage: 'Which job or change order should I move?',
+    };
+    if (!job) return { answer: examples[intent], pending: live };
     // Change orders hang off won Demo jobs (Labor and Containers are searched so Jose can say why not).
-    // Estimates start on Demo jobs and on change orders.
+    // Everything else works on Demo jobs and on change orders.
     const pipelines = intent === 'change' ? ['demo', 'labor', 'containers'] : ['demo', 'change_orders'];
     const { jobs = [] } = await findJobs(job, { won: intent === 'change', limit: 3, pipelines }, ctx);
     const choice = pick(jobs);
@@ -178,9 +278,12 @@ export async function joseDesk(text, pending, input) {
     if (intent === 'change' && choice.job.pipeline !== 'demo') {
       return { answer: choice.job.name + ' is in ' + pipelineOf(choice.job) + '. The Desk only drafts change orders on won Demo jobs. Nothing was created.', pending: live };
     }
-    return intent === 'change'
-      ? previewAction('draft_change_order', { jobId: choice.job.id, description: change, requestedBy: clean(ctx.actorName || ctx.actor, 120) }, ctx)
-      : previewAction('start_proposal', { jobId: choice.job.id }, ctx);
+    if (intent === 'describe' && choice.job.pipeline !== 'change_orders') {
+      return { answer: choice.job.name + ' is not a change order. Say the change order number with the job.', pending: live };
+    }
+    const [action, args] = actionFor(choice.job);
+    const next = await previewAction(action, args, ctx);
+    return { ...next, state: { jobId: choice.job.id, joseIntent: intent, joseAt: ctx.now() } };
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
     return { answer: (error.status && error.message ? error.message : 'That lookup failed.') + ' Nothing was created.', pending: live };

@@ -19,7 +19,7 @@ import { compact } from './lib/groq.mjs';
 import { report } from './lib/report.mjs';
 import { PRESETS } from './lib/alerts.mjs';
 import { createHash } from 'node:crypto';
-import { detectIntent, EXTRACT_INSTRUCTION, joseDesk } from './lib/jose-desk.mjs';
+import { detectIntent, EXTRACT_INSTRUCTION, joseDesk, WRITE_INTENTS } from './lib/jose-desk.mjs';
 
 const rememberAll = /^\s*(?:\/remember-all\b|remember for all(?: agents)?\s*:)\s*/i;
 const remember = /^\s*(?:\/remember\b|remember(?:\s+this)?\s*:)\s*/i;
@@ -192,7 +192,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       };
       // Jose: change orders, estimates and GHL texts. The pending preview is kept per sign-in for "confirm".
       if (role === 'main') {
-        if (operator && newThread && !thread && memory && ['change', 'proposal'].includes(detectIntent(prompt))) {
+        if (operator && newThread && !thread && memory && WRITE_INTENTS.includes(detectIntent(prompt))) {
           thread = await memory.createThread(requestedRole, prompt);
           threadId = thread.id;
         }
@@ -202,7 +202,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         try { pendingStore ||= await openStore(); } catch { pendingStore = null; }
         const saved = pendingStore ? await pendingStore.getWithMetadata(pendingKey, { type: 'json' }).catch(() => null) : null;
         const desk = who.unlinked ? (detectIntent(prompt) ? { answer: UNLINKED_SLACK, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
-          env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator),
+          env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator), lastState: deskState,
           resolveJob: operator ? (text, job) => {
             const query = addressIn(text) || job || projectIn(text);
             const target = query ? { query } : deskState?.jobId ? { jobId: deskState.jobId } : {};

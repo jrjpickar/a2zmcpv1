@@ -136,7 +136,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
     const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
     const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
       env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
-      access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator),
+      access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
       resolveJob: operator ? (text, job) => {
         const query = addressIn(text) || job || projectIn(text);
         return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });

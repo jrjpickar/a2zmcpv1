@@ -1,4 +1,4 @@
-import { detectIntent } from './jose-desk.mjs';
+import { detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
 
 const deskWords = /\b(?:estimating desk|jobs?|bids?|proposal(?:s)?|estimates?|takeoffs?|cost sheets?|change[- ]orders?|planhub)\b/i;
 const outsideDesk = /\b(?:e-?mails?|inbox|texts?|sms|calendar|slack)\b/i;
@@ -51,7 +51,8 @@ export function deskRequest(prompt, previous, state) {
   const intent = detectIntent(t);
   if (outsideDesk.test(t) || intent === 'texts' || /^(?:\/|(?:ask|delegate to)\s)/i.test(t)) return null;
   if (/^(?:confirm|confirmed|cancel|yes|no|do it|go ahead)[.!?]*$/i.test(t)) return null;
-  if (['change', 'proposal'].includes(intent) && !readOpen.test(t)) return null;
+  if (WRITE_INTENTS.includes(intent) && !readOpen.test(t)) return null;
+  if (followUpIntent(t, state)) return null;
   const address = addressIn(t);
   const prior = state?.view || (!outsideDesk.test(previous) && (deskWords.test(previous) || address) ? viewFor(previous) : null);
   const requestedView = viewFor(t);
@@ -86,7 +87,7 @@ export function deskRequest(prompt, previous, state) {
 
 export async function deskRead(args, { env, fetchImpl, actor, signal }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), offset: args.offset || 0 };
-  if (args.unsupported) return { answer: 'Use the Estimating Desk for this request. Jose can preview starting an estimate or drafting a change order.', state: null };
+  if (args.unsupported) return { answer: 'Use the Estimating Desk for this request. Jose can preview drafting a change order, starting the estimate, filling the cost sheet, generating the proposal or CO, and moving to Contacted or In Progress.', state: null };
   if (!actor) return { answer: 'Desk access is not configured for this browser sign-in.', state: null };
   if (args.choicesPending) return { answer: 'Which Desk record do you mean? Reply with its number or give me a more specific job name.', state: args.state };
   if (!args.query && !args.jobId && !args.view.startsWith('list_')) return { answer: 'Which job? Give me the name or street address.', state };

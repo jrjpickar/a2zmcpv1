@@ -29,7 +29,8 @@ export async function createOpportunity(body, { env = process.env, fetchImpl = f
 }
 
 // Jose change orders and proposals. Same bridge, key and preview/confirm contract as createOpportunity.
-const DESK_ACTIONS = new Set(['draft_change_order', 'start_proposal']);
+// Pre-send steps only. The Desk refuses anything that sends (jarvis-desk-actions.js).
+const DESK_ACTIONS = new Set(['draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage']);
 export async function deskAction(body, { env = process.env, fetchImpl = fetch, scoped = false } = {}) {
   if (!DESK_ACTIONS.has(body?.action)) return { status: 400, data: { error: 'Unknown Desk action.' } };
   let url;
