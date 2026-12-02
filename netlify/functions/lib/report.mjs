@@ -1,12 +1,39 @@
 import { recordMetrics } from './metric-history.mjs';
-import { number } from './http.mjs';
+import { ExposedError, number } from './http.mjs';
 import { cashBalance, containerPipelineId, exportFeed, makeAccount, wonSales, netlifyDeploy, siteKeys, source, twilioBalance } from './sources.mjs';
 import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace } from './metrics.mjs';
 import { appStore, SETTINGS_KEY } from './store.mjs';
 import { HISTORY_KEY, sourceState } from './source-history.mjs';
+import { coreEnabled, coreSql, wonSalesForRange } from './core-store.mjs';
 
 const cache = new WeakMap();
 const ttl = 90_000;
+
+// USE_CORE_STORAGE=true: won sales come from the shared core database (read only) instead of GoHighLevel.
+// Cached per env, Pacific day and date range for the same 90 seconds. A core failure is reported, never
+// silently replaced by the GoHighLevel pull (APP_CONTRACT.md).
+const coreCache = new WeakMap();
+const useCore = env => env.DATA_MODE !== 'sample' && coreEnabled(env);
+function coreSales(env, today, range) {
+  let entries = coreCache.get(env);
+  if (!entries) coreCache.set(env, entries = new Map());
+  const key = today + '|' + range.from + '|' + range.to;
+  const previous = entries.get(key);
+  if (previous && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) return previous.promise;
+  for (const [k, v] of entries) if (v.finishedAt && Date.now() - v.finishedAt >= ttl) entries.delete(k);
+  if (entries.size >= 20) entries.delete(entries.keys().next().value);
+  const record = { finishedAt: null };
+  record.promise = source(async () => {
+    try {
+      return await wonSalesForRange(await coreSql(env), range);
+    } catch (error) {
+      console.warn('Core won sales unavailable:', error?.code || error?.name || 'error');
+      throw new ExposedError(error instanceof RangeError ? error.message : 'Core storage unavailable');
+    }
+  }).then(result => { record.finishedAt = Date.now(); return result; });
+  entries.set(key, record);
+  return record.promise;
+}
 
 function sample(today) {
   const earlier = new Date(today + 'T00:00:00Z');
@@ -82,7 +109,8 @@ async function readSources(env, today) {
       return { status: 'setup', detail: 'Configure a bank connection on the Ledger' };
     }),
     ledger,
-    ghl: source(() => wonSales(env, signal)),
+    // Flag on: core read for the default month-to-date range. report() reads the requested range the same way.
+    ghl: useCore(env) ? coreSales(env, today, { from: today.slice(0, 7) + '-01', to: today }) : source(() => wonSales(env, signal)),
     twilio: source(() => twilioBalance(env, signal)),
     make: source(() => makeAccount(env, signal)),
     // Billing inputs saved on the Alerts page. Read with the other sources, so once per cache window.
@@ -111,7 +139,8 @@ export async function report(input = {}, env = process.env, now = new Date()) {
   const range = rangeFor(input, now);
   const today = day(now);
   const sources = await cachedSources(env, today);
-  const { estimating, dispatch, ledger, cash, ghl, twilio, make, builds } = sources;
+  const { estimating, dispatch, ledger, cash, twilio, make, builds } = sources;
+  const ghl = useCore(env) ? await coreSales(env, today, range) : sources.ghl;
   const billing = sources.billing?.data || {};
   const demonstration = env.DATA_MODE === 'sample';
   const config = demonstration ? {
@@ -191,6 +220,7 @@ function records(name, data, today) {
       laborRoster: Array.isArray(data.rosters?.labor?.data) || data.rosters?.labor?.data ? 'cached' : 'not cached yet', roster: roster ? data[roster].length : 'missing', exportKeys: t.exportKeys, jobFields: t.jobFields, crewFields: t.crewFields };
   }
   if (name === 'ledger') return { bills: count(data.bills), bankStatus: data.cashBalance?.status || 'not sent' };
+  if (name === 'ghl' && data.core) return { storage: 'core', wonInMonthToDate: data.core.wonInRange, pipelines: count(data.pipelines) };
   if (name === 'ghl') return { wonOpportunities: count(data.opportunities), pipelines: count(data.pipelines) };
   if (name === 'make') return { days: count(data.usage), credits30d: Math.round((data.usage || []).reduce((t, r) => t + r.credits, 0)),
     planAllowance: data.org?.allowance ?? 'not reported', consumed: data.org?.consumed ?? 'not reported', lastReset: data.org?.lastReset?.slice(0, 10) || 'not reported',
@@ -203,12 +233,12 @@ function records(name, data, today) {
 // What the Diagnostics tab shows. fresh=true skips the 90 second cache for one full re-read.
 export async function diagnostics({ env = process.env, now = new Date(), fresh = false, fetchImpl = fetch, historyStore } = {}) {
   const today = day(now);
-  if (fresh) cache.delete(env);
+  if (fresh) { cache.delete(env); coreCache.delete(env); }
   const started = Date.now();
   const sources = await cachedSources(env, today);
   const cached = cache.get(env);
   const { builds, billing, ...feeds } = sources;
-  const checks = Object.entries(feeds).map(([name, r]) => ({ id: 'source:' + name, group: 'Data sources', label: labels[name] || name,
+  const checks = Object.entries(feeds).map(([name, r]) => ({ id: 'source:' + name, group: 'Data sources', label: name === 'ghl' && useCore(env) ? 'Won sales (core storage)' : labels[name] || name,
     status: r.status, detail: r.detail || null, ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: records(name, r.data, today) }));
   // Uptime and state per source from the alert check samples (Diagnostics only, best effort).
   const history = env.DATA_MODE === 'test' ? null : await (historyStore || appStore()).get(HISTORY_KEY, { type: 'json' }).catch(() => null);
@@ -238,6 +268,7 @@ export async function diagnostics({ env = process.env, now = new Date(), fresh =
     Dispatch: has(env, 'DISPATCH_URL', 'DISPATCH_EXPORT_KEY'),
     Ledger: has(env, 'LEDGER_URL', 'LEDGER_EXPORT_KEY'),
     GoHighLevel: has(env, 'GHL_PIT_TOKEN', 'GHL_LOCATION_ID', 'CONTAINER_PIPELINE_ID'),
+    ...(useCore(env) && { 'Core storage (read only)': has(env, 'USE_CORE_STORAGE', 'CORE_READER_DB_URL') }),
     Twilio: has(env, 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN'),
     Make: has(env, 'MAKE_ZONE', 'MAKE_ORG_ID', 'MAKE_API_TOKEN'),
     Netlify: has(env, 'NETLIFY_ACCESS_TOKEN', 'ESTIMATING_NETLIFY_SITE_ID', 'DISPATCH_NETLIFY_SITE_ID', 'LEDGER_NETLIFY_SITE_ID'),
