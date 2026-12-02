@@ -15,6 +15,7 @@ Set runtime variables in each site's Netlify settings. Generate distinct, random
 | Each source site | `METRICS_EXPORT_KEY` | Enables its protected export |
 | Estimating Desk | Existing `GHL_PIT_TOKEN`, `GHL_LOCATION_ID`, `GHL_PIPELINE_ID`, `GHL_MULTI_GC_PIPELINE_ID` | Uses the Desk's location and pipeline setup. Set `GHL_MULTI_GC_PIPELINE_ID=off` only if that pipeline does not exist |
 | A2Z Operations | `GHL_PIT_TOKEN`, optional `GHL_LOCATION_ID`, `CONTAINER_PIPELINE_ID` | Direct container sales pull. Requires an A2Z location token with `opportunities.readonly`. The default IDs come from Dispatch |
+| A2Z Operations | Optional `USE_CORE_STORAGE`, `CORE_READER_DB_URL` | Read-only access to the shared A2Z core database. See [Core storage](#core-storage-read-only) |
 | A2Z Operations | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Live account balance. Use the account that owns the billed balance |
 | A2Z Operations | `NETLIFY_ACCESS_TOKEN`, `ESTIMATING_NETLIFY_SITE_ID`, `DISPATCH_NETLIFY_SITE_ID`, `LEDGER_NETLIFY_SITE_ID` | Published deploy state and latest production build state. Use a dedicated Netlify token with access to these sites |
 | A2Z Operations | `NETLIFY_CREDITS_REMAINING`, `NETLIFY_CREDITS_AS_OF` | Dated credit balance from the Netlify team billing page |
@@ -154,6 +155,22 @@ The JARVIS tab (admins only) runs LangGraph agents on Groq `openai/gpt-oss-20b`.
 **Execution sandbox.** Paste `/execute {plan JSON}` in any chat, or run a plan Development proposed after QC approves it. Validation runs first and returns a plan hash. **Run in sandbox** needs that exact hash and an audit record, then runs the plan on a throwaway in-memory SQLite copy of A2Z aggregates (no crew names or contacts) in a worker with a 3 second limit. Only `SELECT` and `CREATE VIEW` run. Module bindings, refresh schedules and refresh triggers are recorded as staged changes and are never applied to the live dashboard.
 
 **Local check.** `npm run sandbox` serves sample data at `http://127.0.0.1:4174`. The key is `a2z-local-sandbox-key`, and chats are saved in `.a2z-jarvis-local`. Use `node --import ./sandbox/fake-groq.mjs sandbox/server.mjs` for fixture replies with no Groq calls. `npm run validate` loads every function, runs the sandbox once and builds the static preview.
+
+## Core storage (read only)
+
+The shared A2Z core database (Supabase, `core` and `core_api` schemas, defined in the `a2z-storage` repository) can replace the GoHighLevel won-opportunity pull and adds read tools for MCP clients and JARVIS. It is off by default. With the flag off, nothing changes and the `postgres` module is not loaded.
+
+| Variable | Purpose |
+| --- | --- |
+| `USE_CORE_STORAGE` | `true` turns core reads on. Any other value, or unset, keeps the current behavior |
+| `CORE_READER_DB_URL` | Postgres URL for the read-only role `jarvis_reader` through the Supabase transaction pooler (port 6543), for example `postgres://jarvis_reader.<project-ref>:<password>@<pooler-host>:6543/postgres`. Server side only (Netlify Functions and the VM `.env`). Never use a service-role or owner URL here |
+
+With the flag on:
+
+- The operating report reads won sales (labor, containers, sales by pipeline) from `core.jobs` and `core.pipelines` instead of GoHighLevel `/opportunities/pipelines` and `/opportunities/search`. Only won jobs in the requested Pacific date range come back as rows; out-of-range won jobs come back as one aggregate row per pipeline. The report shape is unchanged. If core fails, the GoHighLevel source shows an error; there is no silent fallback.
+- MCP lists `core_jobs_search`, `core_job_detail`, `core_revenue_summary`, `core_contacts_search`, `core_recent_messages`, `core_calls_summary`, `core_bids_list` and `core_sync_health` under the scope `core:read` (the main MCP key has every scope; add `core:read` to an `MCP_TOKENS` entry to grant it to a scoped token). JARVIS research tools see the same read tools.
+- Every query runs inside a `READ ONLY` transaction with an 8 second statement timeout, as the read-only role. JARVIS never writes to core. JARVIS memory (`a2z_jarvis_kv`, `a2z_metric_snapshots`, Netlify Blobs) is separate and unchanged.
+- The Estimating, Dispatch and Ledger metrics exports, Twilio balance, Netlify deploy state and Make usage still come from their own APIs. The Cloudflare edge worker (`edge/`) keeps its direct GoHighLevel reads, because Workers cannot use this Postgres driver.
 
 ## Docker server (Google Cloud e2-micro)
 

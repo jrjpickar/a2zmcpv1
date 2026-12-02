@@ -32,7 +32,7 @@ test('broken MCP_TOKENS never locks out the main key', async () => {
 
 test('every action has a scope, a risk level and a run function; writes stay off MCP', () => {
   for (const entry of actions) {
-    assert.ok(['report:read', 'mail:read', 'mail:draft', 'desk:write'].includes(entry.scope), entry.name);
+    assert.ok(['report:read', 'mail:read', 'mail:draft', 'desk:write', 'core:read'].includes(entry.scope), entry.name);
     assert.ok(['read', 'draft', 'write'].includes(entry.risk), entry.name);
     assert.equal(typeof entry.run, 'function');
     if (entry.risk === 'write') assert.equal(entry.mcp, false, entry.name);
