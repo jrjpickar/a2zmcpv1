@@ -115,9 +115,9 @@ test('a manual Netlify deploy with no commit is ignored', () => {
   assert.match(r.stdout, /has no commit/);
 });
 
-test('the timer runs at 11 AM and 3 PM Pacific only and catches up after downtime', () => {
+test('the timer checks every 2 minutes and catches up after downtime', () => {
   const timer = readFileSync('deploy/systemd/a2z-auto-update.timer', 'utf8');
-  assert.match(timer, /^OnCalendar=\*-\*-\* 11,15:00:00 America\/Los_Angeles$/m);
+  assert.match(timer, /^OnCalendar=\*:0\/2$/m);
   assert.match(timer, /^Persistent=true$/m);
   assert.doesNotMatch(timer, /OnUnitInactiveSec|OnUnitActiveSec|OnBootSec/);
 });

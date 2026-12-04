@@ -160,3 +160,64 @@ test('Slack validates the signature and age, issues a private link, and permits 
   assert.equal((await f.call('resume', {}, { 'x-a2z-voice': session.token })).status, 401);
   assert.match((await (await signed(seconds)).json()).text, /not linked/);
 });
+
+test('acknowledgement is short, only for slow work, and never for sends or refusals', async () => {
+  const { ackFor } = await import('../netlify/functions/voice.mjs');
+  const now = Date.now();
+  assert.equal(ackFor('what is the status of 123 Main', { lookup: { address: '123 Main' } }), 'Let me check.');
+  assert.equal(ackFor('explain the flow', { lookup: { flow: true } }), '');
+  assert.equal(ackFor('confirm', { pending: { expires: now + 1000 }, now }), 'On it.');
+  assert.equal(ackFor('confirm', { pending: { expires: now - 1000 }, now }), '');
+  assert.equal(ackFor('hey make this change order for me'), 'On it.');
+  assert.equal(ackFor('good morning'), '');
+});
+
+test('streamed turn sends transcript, ack and result as newline-delimited events', async () => {
+  const f = fixture({ VOICE_WHISPER_URL: 'http://stt.test/transcriptions', VOICE_GROQ_STT_APPROVED: '1' });
+  const original = f.context.fetchImpl;
+  f.context.fetchImpl = async (url, options) => url === f.env.VOICE_WHISPER_URL ? Response.json({ text: 'What is our runway?' }) : original(url, options);
+  const auth = await f.start();
+  const request = new Request(base + '/api/ask', {
+    method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json', ...auth },
+    body: JSON.stringify({ action: 'turn', id: randomUUID(), audio: wav(), history: [], stream: true }),
+  });
+  const result = await ask(request, f.context);
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('content-type'), /^application\/x-ndjson/);
+  const events = (await result.text()).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(events[0].type, 'transcript');
+  assert.equal(events[0].text, 'What is our runway?');
+  assert.ok(events.some(event => event.type === 'ack'));
+  const last = events.at(-1);
+  assert.equal(last.type, 'result');
+  assert.ok(last.answer);
+  assert.equal(events.filter(event => event.type === 'result' || event.type === 'error').length, 1);
+});
+
+test('without stream the turn is a single JSON response as before', async () => {
+  const f = fixture();
+  const auth = await f.start();
+  const result = await f.call('turn', { id: randomUUID(), text: 'What is our runway?', history: [] }, auth);
+  assert.match(result.headers.get('content-type'), /application\/json/);
+  assert.ok((await result.json()).answer);
+});
+
+test('streamed turn reports a canceled turn as an error event', async () => {
+  const f = fixture();
+  const auth = await f.start();
+  const { promise, resolve } = Promise.withResolvers();
+  f.context.fetchImpl = async (_url, { signal }) => {
+    resolve();
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  const id = randomUUID();
+  const pending = ask(new Request(base + '/api/ask', {
+    method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json', ...auth },
+    body: JSON.stringify({ action: 'turn', id, text: 'Check Twilio balance', history: [], stream: true }),
+  }), f.context);
+  await promise;
+  await f.call('cancel', { id }, auth);
+  const events = (await (await pending).text()).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(events.at(-1).type, 'error');
+  assert.equal(events.at(-1).status, 409);
+});

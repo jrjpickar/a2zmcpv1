@@ -4,7 +4,7 @@ import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice } from './lib/voice/brain.mjs';
 import { isNoiseTranscript, kokoroConfig, readBody, reason, reasoningProviders, speechModes, synthesize, transcribe } from './lib/voice/providers.mjs';
-import { EXTRACT_INSTRUCTION, joseDesk } from './lib/jose-desk.mjs';
+import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 
 const running = new Map();
@@ -36,11 +36,25 @@ function voiceAccess(session, env) {
   if (session.dashboard) return { admin: true, mailbox: true };
   return marketplaceIdentity(session, env) || { admin: false, mailbox: false };
 }
+// Extraction only picks the job and the change out of the sentence, and Jose reads the result back before anything is written.
+// A slow provider is not worth waiting for: past this budget Jose falls back to its pattern matching.
 const voiceExtract = ctx => async text => {
-  const { answer } = await reason(ctx, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }]);
+  const quick = { ...ctx, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(limit(ctx.env, 'VOICE_EXTRACT_TIMEOUT_MS', 2500, 6000))]) };
+  const { answer } = await reason(quick, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }]);
   const raw = answer.replace(/^```(?:json)?\s*|\s*```$/g, '');
   return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
 };
+
+// While Jose works (Desk calls take a second or two), the caller hears a short acknowledgement instead of silence.
+// Only said when the work really is slow: not for a refusal, an explainer or a cancel.
+const CONFIRM = /^\s*(?:confirm|yes[, ]+confirm)[.!]?\s*$/i;
+export function ackFor(text, { lookup = null, pending = null, context = null, now = Date.now() } = {}) {
+  if (lookup) return lookup.flow || lookup.unsupported || lookup.choicesPending ? '' : 'Let me check.';
+  if (pending && pending.expires > now && CONFIRM.test(text)) return 'On it.';
+  const intent = detectIntent(text) || followUpIntent(text, context, now);
+  if (!intent || intent === 'send') return '';
+  return intent === 'lookup' || intent === 'texts' ? 'Let me check.' : 'On it.';
+}
 
 function validateWav(wav) {
   if (wav.length < 44 + 3200 || wav.length % 2 || wav.toString('ascii', 0, 4) !== 'RIFF' ||
@@ -52,7 +66,7 @@ function validateWav(wav) {
   }
 }
 
-async function begin(request, body, env, store) {
+async function begin(request, body, env, store, openStore) {
   const launch = body.launch ? launchIdentity(env, body.launch) : null;
   const identity = launch?.identity || dashboardAccess(request, env);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
@@ -73,6 +87,8 @@ async function begin(request, body, env, store) {
   const token = nonce();
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
+  // Load the user directory now, so the first spoken turn does not pay for it.
+  void loadDirectory({ env, openStore }).catch(() => {});
   return json({ token, expires, stt: speechModes(env), tts: kokoroConfig(env) });
 }
 
@@ -93,7 +109,7 @@ function turnInput(body) {
   return { wav, history };
 }
 
-async function turn(request, body, env, store, key, fetchImpl, openStore) {
+async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null) {
   const { text, wav, history } = turnInput(body);
   const modes = speechModes(env);
   if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
@@ -126,12 +142,15 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
     });
     const sttMs = wav ? Math.round(performance.now() - started) : 0;
     if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
+    if (wav) emit?.({ type: 'transcript', text: transcript });
     await currentTurn();
     const access = voiceAccess(session, env);
     const who = resolveActor(access, env, await loadDirectory({ env, openStore: ctx.openStore }));
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
     const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
+    const ack = emit ? ackFor(transcript, { lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
+    if (ack) emit({ type: 'ack', text: ack });
     const deskStarted = performance.now();
     const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
     const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
@@ -144,7 +163,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
     });
     if (desk) {
       await currentTurn();
-      const lookupMs = lookup ? Math.round(performance.now() - deskStarted) : null;
+      const deskMs = Math.round(performance.now() - deskStarted);
+      const lookupMs = lookup ? deskMs : null;
       const storageStarted = performance.now();
       await update(store, key, current => ({ ...assertSession(current, env),
         pending: lookup && session.deskActor === operator ? current.pending : desk.pending || null,
@@ -158,8 +178,9 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
       return json({ answer: desk.answer, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio,
         deskLinks: desk.links,
         timings: { sttMs, ttsMs: audio ? Math.round(performance.now() - ttsStart) : null,
-          ...(lookup ? { lookupMs, modelMs: 0, storageMs } : {}) } });
+          ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
+    emit?.({ type: 'ack', text: 'Let me pull that up.' });
     const result = await askVoice({ ...ctx, beforeReasoning: currentTurn }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
     const ttsStart = performance.now();
@@ -175,6 +196,35 @@ async function turn(request, body, env, store, key, fetchImpl, openStore) {
   }
 }
 
+const failureOf = error => ({ status: error instanceof SyntaxError ? 400 : error.status || 503,
+  error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.' });
+
+// Same turn, sent as newline-delimited JSON events as it goes: transcript, ack, then the result (or an error).
+// The caller opts in with { stream: true }. Without it nothing changes.
+function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
+  const encoder = new TextEncoder();
+  let closed = false;
+  const stream = new ReadableStream({
+    async start(controller) {
+      const emit = event => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); } catch { closed = true; }
+      };
+      try {
+        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit);
+        emit({ type: 'result', ...(await response.json()) });
+      } catch (error) {
+        emit({ type: 'error', ...failureOf(error) });
+      } finally {
+        closed = true;
+        try { controller.close(); } catch { /* the caller already left */ }
+      }
+    },
+    cancel() { closed = true; },
+  });
+  return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' } });
+}
+
 export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore } = {}, isAsk = false) {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
   if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Brain is disabled.' }, 503);
@@ -185,7 +235,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
     if (isAsk ? body.action !== 'turn' : !['start', 'resume', 'end', 'cancel'].includes(body.action)) throw fault(400, 'Invalid voice action.');
     store ||= stateStore(env);
-    if (body.action === 'start') return await begin(request, body, env, store);
+    if (body.action === 'start') return await begin(request, body, env, store, openStore);
     const token = request.headers.get('x-a2z-voice') || '';
     if (!issueKey.test(token)) throw invalidSession();
     const key = 'session/' + digest(token);
@@ -194,7 +244,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       return json({ expires, stt: speechModes(env), tts: kokoroConfig(env) });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
-    if (body.action === 'turn') return await turn(request, body, env, store, key, fetchImpl, openStore);
+    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore) : await turn(request, body, env, store, key, fetchImpl, openStore);
     await update(store, key, session => {
       assertSession(session, env);
       if (body.action === 'end') return { ...session, ended: true, active: null };
@@ -206,8 +256,8 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     }
     return json({ ok: true });
   } catch (error) {
-    const status = error instanceof SyntaxError ? 400 : error.status || 503;
-    return json({ error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.' }, status);
+    const failure = failureOf(error);
+    return json({ error: failure.error }, failure.status);
   }
 }
 

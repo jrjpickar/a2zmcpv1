@@ -205,6 +205,18 @@ async function handle(req, res) {
       ...((path === '/api/voice' || (path === '/api/ask' && headers['x-a2z-voice'])) && { store: voiceStore }),
       voiceOrigin: url.protocol === 'https:' && /^[a-z0-9-]+\.trycloudflare\.com$/.test(url.host) ? url.origin : undefined,
     });
+    // Streamed voice turns (application/x-ndjson) go out as they are produced. Everything else is sent whole.
+    if (response.body && response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+      res.writeHead(response.status, { ...securityHeaders, ...Object.fromEntries(response.headers), 'X-Accel-Buffering': 'no' });
+      const reader = response.body.getReader();
+      res.on('close', () => { void reader.cancel().catch(() => {}); });
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!res.write(value)) await new Promise(resolve => res.once('drain', resolve));
+      }
+      return res.end();
+    }
     const out = Buffer.from(await response.arrayBuffer());
     res.writeHead(response.status, {
       ...securityHeaders, ...Object.fromEntries(response.headers),

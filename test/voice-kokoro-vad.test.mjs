@@ -79,3 +79,15 @@ test('Netlify and the VM send the same Kokoro CSP', async () => {
   assert.equal(netlify, vm);
   assert.match(vm, /worker-src 'self' blob:/);
 });
+
+test('browser barge-in ignores Jose\'s own echo and one-word blips but accepts a real interruption', async () => {
+  const { isEcho, isInterruption } = await import('../public/voice-noise.mjs');
+  const said = "Okay, I'll draft Change Order 2 for 123 Main Street. Say confirm, or cancel.";
+  assert.equal(isEcho('draft change order 2 for 123 main', said), true);
+  assert.equal(isInterruption('draft change order 2 for 123 main', said), false);
+  assert.equal(isInterruption('stop', said), false);
+  assert.equal(isInterruption('um', said), false);
+  assert.equal(isInterruption('no wait, use 456 Elm instead', said), true);
+  assert.equal(isInterruption('cancel that', said), true);
+  assert.equal(isInterruption('say confirm or cancel', said), false); // repeating his own words is an echo
+});

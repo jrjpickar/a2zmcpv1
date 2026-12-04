@@ -57,13 +57,13 @@ test('change order: preview, then confirm with the same hash and key, then a rep
   const { calls, fetchImpl } = services();
   const ctx = { env: wiring, fetchImpl, actor: 'u1', access: admin, now: () => 1000 };
   const first = await joseDesk('draft a change order on 123 Main for 400 sf of extra drywall demo', null, ctx);
-  assert.match(first.answer, /^Ready: Change Order #2 - 123 Main St\. Change: 400 sf of extra drywall demo\. Due Friday, Nov 27/);
+  assert.match(first.answer, /^Okay, I'll draft Change Order #2 - 123 Main St, due Friday, Nov 27\. The change is: 400 sf of extra drywall demo\./);
   assert.equal(first.pending.expires, 1000 + PENDING_MS);
   const search = calls.find(c => c.url.endsWith('/v1/jobs/search'));
   assert.deepEqual(search.body, { query: '123 Main', won: true, limit: 3, pipelines: ['demo', 'labor', 'containers'] });
   assert.equal(search.headers.authorization, 'Bearer edge-key');
   const done = await joseDesk('confirm', first.pending, ctx);
-  assert.match(done.answer, /^Created Change Order #2 - 123 Main St at Customer Requested/);
+  assert.match(done.answer, /^Done\. I created Change Order #2 - 123 Main St at Customer Requested/);
   assert.equal(done.pending, null);
   const [preview, write] = deskCalls(calls);
   assert.equal(preview.body.dryRun, true);
@@ -77,22 +77,22 @@ test('cancel, expiry and missing permission never write', async () => {
   let clock = 0;
   const ctx = { env: wiring, fetchImpl, actor: 'u1', access: admin, now: () => clock };
   const first = await joseDesk('start the estimate on 123 Main', null, ctx);
-  assert.match(first.answer, /moves it to the job cost stage/);
+  assert.match(first.answer, /move it to the job cost stage/);
   assert.equal((await joseDesk('cancel', first.pending, ctx)).pending, null);
   clock = PENDING_MS + 1;
-  assert.match((await joseDesk('yes', first.pending, ctx)).answer, /expired/);
+  assert.match((await joseDesk('yes', first.pending, ctx)).answer, /timed out/);
   const viewer = await joseDesk('confirm', { ...first.pending, expires: clock + 1000 }, { ...ctx, access: { admin: false, mailbox: true } });
-  assert.match(viewer.answer, /Administrator access/);
+  assert.match(viewer.answer, /admins/);
   assert.equal(deskCalls(calls).filter(c => !c.body.dryRun).length, 0);
 });
 
 test('an ambiguous job asks for the address and an unknown job says so', async () => {
   const two = services({ jobs: [{ ...job, score: 2 }, { id: 'j2', name: '123 Main St Unit B', score: 2 }] });
   const ask1 = await joseDesk('change order on 123 Main for the back wall', null, { env: wiring, fetchImpl: two.fetchImpl, actor: 'u', access: admin });
-  assert.match(ask1.answer, /I found 123 Main St, 123 Main St Unit B\. Say the full address/);
+  assert.match(ask1.answer, /I found a few: 123 Main St, 123 Main St Unit B\. Which one\? Give me the full address/);
   const none = services({ jobs: [] });
   const ask2 = await joseDesk('change order on 9 Nowhere for the back wall', null, { env: wiring, fetchImpl: none.fetchImpl, actor: 'u', access: admin });
-  assert.match(ask2.answer, /could not find a won job/);
+  assert.match(ask2.answer, /couldn't find a won job/);
   assert.equal(deskCalls(two.calls).length + deskCalls(none.calls).length, 0);
 });
 
@@ -102,7 +102,7 @@ test('a changed job at confirm reads back the new preview instead of writing', a
   const ctx = { env: wiring, fetchImpl, actor: 'u1', access: admin };
   const first = await joseDesk('draft a change order on 123 Main for extra demo', null, ctx);
   const again = await joseDesk('confirm', first.pending, ctx);
-  assert.match(again.answer, /^The job changed since the preview\. Ready: Change Order #3/);
+  assert.match(again.answer, /^Heads up, the job changed since the preview\. Okay, I'll draft Change Order #3/);
   assert.equal(again.pending.hash, 'd'.repeat(64));
   assert.notEqual(again.pending.idempotencyKey, first.pending.idempotencyKey);
 });
@@ -121,7 +121,7 @@ test('texts are read back as data and need mailbox access', async () => {
 test('a missing edge worker config fails closed', async () => {
   const { fetchImpl } = services();
   const out = await joseDesk('draft a change order on 123 Main for x', null, { env: { ...wiring, EDGE_URL: 'http://edge.test' }, fetchImpl, actor: 'u', access: admin });
-  assert.match(out.answer, /not configured\. Nothing was created/);
+  assert.match(out.answer, /not configured\. I didn't create anything/);
 });
 
 test('voice: change order by voice is held in the session until "confirm"', async () => {
@@ -140,9 +140,9 @@ test('voice: change order by voice is held in the session until "confirm"', asyn
   const say = text => ask(req('turn', { id: randomUUID(), text, history: [] }, token), context).then(r => r.json());
   const first = await say('Jose, draft a change order on 123 Main for the extra back wall demo');
   assert.equal(first.provider, 'jose');
-  assert.match(first.answer, /^Ready: Change Order #2 - 123 Main St\. Change: extra back wall demo/);
+  assert.match(first.answer, /^I'll draft Change Order #2 - 123 Main St\. The change is: extra back wall demo\. Say confirm, or cancel\.$/);
   const done = await say('Confirm.');
-  assert.match(done.answer, /^Created Change Order #2/);
+  assert.match(done.answer, /^Done\. I created Change Order #2/);
   assert.equal(deskCalls(svc.calls).filter(c => !c.body.dryRun).length, 1);
   assert.equal((await say('confirm')).provider === 'jose', false);
 });
@@ -162,10 +162,10 @@ test('chat: Jose holds the preview per sign-in and "confirm" writes once', async
   const send = prompt => handler(post('/api/jarvis', { role: 'main', prompt })).then(r => r.json());
   const first = await send('start the proposal on 123 Main');
   assert.deepEqual(first.trace, ['main', 'estimating']);
-  assert.match(first.answer, /^Ready to start the estimate for 123 Main St/);
+  assert.match(first.answer, /^I'll start the estimate for 123 Main St/);
   const pendingKeys = () => [...data.keys()].filter(k => k.startsWith('jose/pending/')).length;
   assert.equal(pendingKeys(), 1);
-  assert.match((await send('confirm')).answer, /^Estimate started for 123 Main St/);
+  assert.match((await send('confirm')).answer, /^Done\. I started the estimate for 123 Main St/);
   assert.equal(pendingKeys(), 0);
   assert.equal(deskCalls(svc.calls).filter(c => !c.body.dryRun).length, 1);
 });
@@ -173,7 +173,7 @@ test('chat: Jose holds the preview per sign-in and "confirm" writes once', async
 test('change orders on a Labor or Containers job are refused with the reason', async () => {
   const { calls, fetchImpl } = services({ jobs: [{ id: 'l1', name: '123 Main St labor', pipeline: 'labor', pipelineName: 'Labor', stage: 'Scheduled', status: 'won', score: 3 }] });
   const out = await joseDesk('draft a change order on 123 Main for 2 extra laborers', null, { env: wiring, fetchImpl, actor: 'u', access: admin });
-  assert.match(out.answer, /^123 Main St labor is in Labor\. The Desk only drafts change orders on won Demo jobs/);
+  assert.match(out.answer, /^123 Main St labor is in Labor\. I can only draft change orders on won Demo jobs/);
   assert.equal(deskCalls(calls).length, 0);
 });
 
@@ -185,14 +185,14 @@ test('starting the estimate on a change order searches Demo and Change Orders an
   const ctx = { env: wiring, fetchImpl, actor: 'u', access: admin };
   const first = await joseDesk('start the estimate on change order 1 for 123 Main', null, ctx);
   assert.deepEqual(calls.find(c => c.url.endsWith('/v1/jobs/search')).body.pipelines, ['demo', 'change_orders']);
-  assert.match(first.answer, /moves it to CO in Progress/);
+  assert.match(first.answer, /move it to CO in Progress/);
   assert.match((await joseDesk('confirm', first.pending, ctx)).answer, /change order moved to CO in Progress/);
 });
 
 test('job lookup searches all four pipelines and never writes', async () => {
   const { calls, fetchImpl } = services({ jobs: [job, { id: 'k1', name: '123 Main St 40 yard', pipeline: 'containers', pipelineName: 'Containers', stage: 'Delivered', status: 'open', score: 2 }] });
   const out = await joseDesk("what's the status of 123 Main", null, { env: wiring, fetchImpl, actor: 'u', access: { admin: false, mailbox: false } });
-  assert.equal(out.answer, 'Found 2: 123 Main St, Jobs, Job Awarded. 123 Main St 40 yard, Containers, Delivered.');
+  assert.equal(out.answer, 'I found 2: 123 Main St, Jobs, Job Awarded. 123 Main St 40 yard, Containers, Delivered.');
   assert.equal(calls.find(c => c.url.endsWith('/v1/jobs/search')).body.pipelines, undefined);
   assert.equal(deskCalls(calls).length, 0);
 });

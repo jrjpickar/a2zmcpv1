@@ -43,7 +43,7 @@ test('new intents are detected and do not take over email, dashboard or question
 test('a change order with no change goes straight to a TBD preview', async () => {
   const svc = services({ preview: { coName: 'Change Order #2 - 9210 Irvine Center Dr', dueDate: '2026-12-04' } });
   const out = await joseDesk('Hey Jose, can you create a change order for this job? 9210 Irvine Center Dr, Irvine, CA', null, { env: wiring, fetchImpl: svc.fetchImpl, actor: 'u', access: admin });
-  assert.match(out.answer, /Change: TBD/);
+  assert.match(out.answer, /save it as TBD/);
   assert.equal(svc.desk()[0].body.args.description, 'TBD');
   assert.equal(out.state.joseIntent, 'change');
 });
@@ -62,7 +62,7 @@ test('a short follow-up keeps the last write intent for 10 minutes only', () => 
 test('sending is refused without calling the Desk', async () => {
   const svc = services();
   const out = await joseDesk('send the proposal on 9210 Irvine', null, { env: wiring, fetchImpl: svc.fetchImpl, actor: 'u', access: admin });
-  assert.match(out.answer, /I stop before sending\. .*Nothing was sent/);
+  assert.match(out.answer, /I won't send anything myself\. .*Nothing was sent/);
   assert.equal(svc.calls.length, 0);
 });
 
@@ -72,9 +72,9 @@ test('generate on a change order searches Demo and Change Orders, reads back, an
   const ctx = { env: wiring, fetchImpl: svc.fetchImpl, actor: 'u', access: admin };
   const first = await joseDesk('generate the change order for 9210 Irvine', null, ctx);
   assert.deepEqual(svc.calls[0].body.pipelines, ['demo', 'change_orders']);
-  assert.match(first.answer, /^Ready to generate the CO document for X \(CO in Progress\), \$2,400 from the draft\. It moves to CO Generate\. Nothing is sent/);
+  assert.match(first.answer, /^I'm ready to generate the CO document for X \(CO in Progress\), \$2,400 from the saved proposal draft\. It'll move to CO Generate, then Make builds the document and posts it in Slack for review\. I won't send anything to the GC/);
   const done = await joseDesk('confirm', first.pending, ctx);
-  assert.match(done.answer, /^Generating the CO document for X, \$2,400\. .*send it from the Desk/);
+  assert.match(done.answer, /^On it\. I'm generating the CO document for X, \$2,400\. .*show up in Slack for review\. .*send it from the Desk/);
   assert.equal(svc.desk()[1].body.action, 'generate_proposal');
 });
 
@@ -83,10 +83,10 @@ test('fill cost sheet, describe and stage moves send the right Desk actions', as
   const ctx = { env: wiring, fetchImpl: svc.fetchImpl, actor: 'u', access: admin };
   const fill = await joseDesk('fill the cost sheet for 9210 Irvine', null, ctx);
   assert.match(fill.answer, /4 lines, bid \$18,228/);
-  assert.match((await joseDesk('confirm', fill.pending, ctx)).answer, /^Filled the cost sheet for X \(33 cells/);
+  assert.match((await joseDesk('confirm', fill.pending, ctx)).answer, /^Done\. I filled the cost sheet for X \(33 cells/);
   const unverified = services({ jobs: [co], preview: { lines: 4, bid: 18228 }, result: { updatedCells: null, verified: false, bid: 18228, notes: [] } });
   const u = { ...ctx, fetchImpl: unverified.fetchImpl };
-  assert.match((await joseDesk('confirm', (await joseDesk('fill the cost sheet for 9210 Irvine', null, u)).pending, u)).answer, /^Sent the Auto Estimate rows for X to Make/);
+  assert.match((await joseDesk('confirm', (await joseDesk('fill the cost sheet for 9210 Irvine', null, u)).pending, u)).answer, /^I sent the Auto Estimate rows for X to Make/);
   await joseDesk('the change on change order 1 for 9210 Irvine is the extra back wall', null, ctx);
   await joseDesk('move change order 1 at 9210 Irvine to in progress', null, ctx);
   const previews = svc.desk().filter(c => c.body.dryRun).map(c => [c.body.action, c.body.args]);
@@ -102,9 +102,9 @@ test('signed-in path: TBD change order, then the follow-up reuses the job and in
   const resolveJob = async (text, job) => ({ verified: true, answer: '9210 Irvine Center Dr', state: { view: 'status', jobId: 'job1', query: job || '' } });
   const ctx = { env: wiring, fetchImpl: svc.fetchImpl, actor: 'u', access: admin, scoped: true, resolveJob, now: () => 5000 };
   const first = await joseDesk('Hey Jose, can you create a change order for this job? 9210 Irvine Center Dr, Irvine, CA', null, ctx);
-  assert.match(first.answer, /Change: TBD/);
+  assert.match(first.answer, /save it as TBD/);
   assert.deepEqual([first.state.jobId, first.state.joseIntent], ['job1', 'change']);
   const again = await joseDesk("Just create the opportunity don't write it yet", null, { ...ctx, lastState: first.state });
-  assert.match(again.answer, /^Ready: Change Order #2/);
+  assert.match(again.answer, /^Okay, I'll draft Change Order #2/);
   assert.equal(svc.desk().filter(c => c.body.dryRun).every(c => c.body.args.description === 'TBD'), true);
 });

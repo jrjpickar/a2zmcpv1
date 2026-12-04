@@ -1,15 +1,12 @@
-import { detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
+import { addressIn, detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
+
+export { addressIn };
 
 const deskWords = /\b(?:estimating desk|jobs?|bids?|proposal(?:s)?|estimates?|takeoffs?|cost sheets?|change[- ]orders?|planhub)\b/i;
 const outsideDesk = /\b(?:e-?mails?|inbox|texts?|sms|calendar|slack)\b/i;
-const mutation = /^(?:jose[,\s]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:send|resend|delete|cancel|submit|move|change|mark|update|edit|set|run|generate|assign|trigger|approve|reject|create|draft|start|add|upload|book|award|redo)\b/i;
+const mutation = /^(?:(?:hey|hi|hello|yo|ok(?:ay)?)[,\s]+)*(?:jose[,\s]+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:send|resend|delete|cancel|submit|move|change|mark|update|edit|set|run|generate|assign|trigger|approve|reject|create|draft|start|add|upload|book|award|redo)\b/i;
 const followUp = /^(?:(?:what|how) about |and |when |was |is |did |what |show |open |view |pull |where |can you )|\b(?:that one|this one|same job|next page|more results)\b/i;
-const readOpen = /^(?:jose[,\s]+)?(?:please\s+)?(?:open|view|show|pull up)\b/i;
-
-export function addressIn(text) {
-  const full = /\b\d{1,6}\s+(?:[\p{L}\p{N}.'#-]+\s+){1,9}(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|court|ct|place|pl|highway|hwy|way|parkway|pkwy)\b\.?(?:\s*,\s*[\p{L} .'-]+(?:\s*,\s*[A-Z]{2}\s*\d{5}(?:-\d{4})?)?)?/iu.exec(text);
-  return full?.[0].trim() || /^(?:(?:it(?:'s| is)|the address is)\s+)?(\d{1,6}\s+[\p{L}][\p{L}\p{N}.' -]{1,65})[?.!]?$/iu.exec(text)?.[1] || '';
-}
+const readOpen = /^(?:(?:hey|hi|hello|yo|ok(?:ay)?)[,\s]+)*(?:jose[,\s]+)?(?:please\s+)?(?:open|view|show|pull up)\b/i;
 
 function viewFor(text) {
   if (/\b(?:preliminary notice|prelim|sunray)\b/i.test(text)) return 'prelim';
@@ -46,11 +43,45 @@ export function projectIn(text) {
     .replace(/\s+in\s+[^,]+$/i, '').trim().slice(0, 250);
 }
 
+// The Desk's proposal flow, as Jose explains it. Stages and hand-offs are from the Desk (ghl-job.js, jarvis-desk-actions.js):
+// confirming a generate moves the job to Generate Proposal (a change order to Generate CO) and posts the Make webhook;
+// Make builds the .docx and posts it in Slack. Sending to the GC (Proposal Sent, CO Sent) stays a Desk button.
+export const FLOW_TEXT = "Here's how it goes. A new lead starts at New Lead, and once you've talked to the GC it moves to Contacted. " +
+  "Then I start the estimate, which kicks off the takeoff and the cost sheet, and I can fill the cost sheet from the Auto Estimate. " +
+  "When the scope and total are ready, tell me to generate the proposal. I'll read back what I'm about to write, and after you confirm, " +
+  "it moves to Generate Proposal and Make builds the document and posts it in Slack for review. I never send it to the GC. " +
+  "You review it, then send it from the Desk, which moves it to Proposal Sent. Change orders work the same way, ending at Generate CO.";
+const flowQuestion = /\b(?:(?:how|what)\b[^?.!]*\b(?:generat(?:e|es|ing|ed)|build(?:s|ing)?|send(?:s|ing)?)\b[^?.!]*\b(?:proposals?|cos?|change[- ]orders?)\b|(?:proposal|estimating|estimate|desk)\s+(?:flow|process|workflow)|walk me through[^?.!]*\b(?:proposals?|estimat\w*|leads?|change[- ]orders?)\b|what happens (?:after|when)[^?.!]*\b(?:generat\w*|proposals?)\b)/i;
+const nextWords = /\b(?:what(?:'s| is)? next|what now|what should (?:i|we)|what do (?:i|we) do|where do we go from here|next step)\b/i;
+
+// What comes after each Desk stage. Static, so it can never claim something the Desk did not say.
+export function nextStep(stage) {
+  const s = String(stage || '').trim().toLowerCase();
+  if (s === 'new lead') return "Next is reaching out to the GC. Tell me once you've talked to them and I'll mark it Contacted, or say start the estimate to begin the takeoff.";
+  if (s === 'contacted') return 'Next is the estimate. Say start the estimate and I will kick off the takeoff and cost sheet.';
+  if (s === 'proposal in progress') return "Once the Auto Estimate has no open questions and the cost sheet is filled, say generate the proposal. I'll read it back first.";
+  if (s === 'generate proposal') return "The proposal is with Make, and it should be posted in Slack for review. If you need a fresh one, say regenerate the proposal. Sending it is done from the Desk.";
+  if (['proposal sent', 'in negotiation', 'pending decision'].includes(s)) return "It's out with the GC. Follow up from the Desk, or say regenerate the proposal if you need a revision.";
+  if (['job awarded', 'accepted', 'work in progress'].includes(s)) return "It's won. If the scope changes, I can draft a change order.";
+  if (s === 'customer requested') return 'Tell me what changed, then say start the estimate on the change order.';
+  if (s === 'co in progress') return 'Fill the cost sheet, then say generate the CO and I will read it back first.';
+  if (s === 'generate co') return 'The CO is with Make, and it should be posted in Slack for review. Sending it is done from the Desk.';
+  if (s === 'co sent') return "It's with the customer.";
+  return '';
+}
+
 export function deskRequest(prompt, previous, state) {
+  const request = deskRequestFor(prompt, previous, state);
+  if (request?.view && nextWords.test(prompt)) request.next = true;
+  return request;
+}
+
+function deskRequestFor(prompt, previous, state) {
   const t = prompt.trim().replace(/[‘’]/g, "'");
   const intent = detectIntent(t);
   if (outsideDesk.test(t) || intent === 'texts' || /^(?:\/|(?:ask|delegate to)\s)/i.test(t)) return null;
   if (/^(?:confirm|confirmed|cancel|yes|no|do it|go ahead)[.!?]*$/i.test(t)) return null;
+  if (flowQuestion.test(t) && !addressIn(t) && !WRITE_INTENTS.includes(intent)) return { flow: true };
   if (WRITE_INTENTS.includes(intent) && !readOpen.test(t)) return null;
   if (followUpIntent(t, state)) return null;
   const address = addressIn(t);
@@ -65,7 +96,7 @@ export function deskRequest(prompt, previous, state) {
     && !/\b(?:netlify|make(?:.com)?|groq|metrics|dashboard|deployments?|automation|system|pipeline health|highlevel)\b/i.test(t);
   const clarifyingName = state && !state.jobId && /^(?:the )?[\p{L}\p{N}][\p{L}\p{N} &.'_-]{1,60}$/u.test(t)
     && !/^(?:this|that)(?: one)?$/i.test(t);
-  const relevant = addressed || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || /^(?:(?:option|number) )?[1-5][.!?]*$/i.test(t))) || (prior && requestedView);
+  const relevant = addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || /^(?:(?:option|number) )?[1-5][.!?]*$/i.test(t))) || (prior && requestedView);
   if (!relevant) return null;
   if (writing) return { unsupported: true };
   const next = /^\s*(?:next(?: page)?|more results)[.!?]*\s*$/i.test(t);
@@ -87,7 +118,8 @@ export function deskRequest(prompt, previous, state) {
 
 export async function deskRead(args, { env, fetchImpl, actor, signal }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), offset: args.offset || 0 };
-  if (args.unsupported) return { answer: 'Use the Estimating Desk for this request. Jose can preview drafting a change order, starting the estimate, filling the cost sheet, generating the proposal or CO, and moving to Contacted or In Progress.', state: null };
+  if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. I can create a lead, draft a change order, start the estimate, fill the cost sheet, generate the proposal or CO, and move a job to Contacted or In Progress. Just ask.", state: null };
+  if (args.flow) return { answer: FLOW_TEXT, state: null };
   if (!actor) return { answer: 'Desk access is not configured for this browser sign-in.', state: null };
   if (args.choicesPending) return { answer: 'Which Desk record do you mean? Reply with its number or give me a more specific job name.', state: args.state };
   if (!args.query && !args.jobId && !args.view.startsWith('list_')) return { answer: 'Which job? Give me the name or street address.', state };
@@ -106,7 +138,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal }) {
   try {
     const response = await fetchImpl(new URL('/.netlify/functions/jarvis-actions', base), {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis-action-key': env.ESTIMATING_ACTION_KEY },
-      body: JSON.stringify({ action: 'read_job', actor, args }), redirect: 'error',
+      body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => name !== 'next' && name !== 'flow')) }), redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(10500), ...(signal ? [signal] : [])]),
     });
     if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null };
@@ -140,7 +172,9 @@ export async function deskRead(args, { env, fetchImpl, actor, signal }) {
     if (choices) return { answer: 'There are no more matching Desk records on this page.', state };
     if (!result.job?.id || !Array.isArray(result.facts)) throw new Error();
     const hasMore = result.total > state.offset + 5;
+    const stageNow = result.facts.find(row => row.label === 'Current Desk stage')?.value;
     const answer = [result.job.name, ...result.facts.map(row => row.label + ': ' + (row.value ?? 'No verified value') + ' (' + row.source + ')'),
+      ...(args.next && args.view === 'status' && nextStep(stageNow) ? [nextStep(stageNow)] : []),
       ...(hasMore ? ['Say “next page” for more change orders.'] : [])].join('\n');
     const links = (result.links || []).filter(link => {
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }

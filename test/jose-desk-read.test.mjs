@@ -115,7 +115,7 @@ test('opening is read-only and a start requires a preview and exact confirmation
   await send('confirm the estimate', open.threadId);
   assert.equal(calls.filter(call => call.action === 'jose_write' && !call.dryRun).length, 0);
   const written = await (await send('confirm', open.threadId)).json();
-  assert.match(written.answer, /Estimate started/);
+  assert.match(written.answer, /started the estimate/);
   assert.equal(calls.at(-1).dryRun, false);
   assert.equal(calls.at(-1).hash, 'a'.repeat(64));
   assert.equal(calls.at(-1).operation, 'start_proposal');

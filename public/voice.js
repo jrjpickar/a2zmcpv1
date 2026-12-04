@@ -1,5 +1,5 @@
 import { createKokoro } from './kokoro-tts.mjs';
-import { isNoiseTranscript } from './voice-noise.mjs';
+import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 
 const panel = `
   <h1 id="voice-title">Call Brain</h1>
@@ -45,7 +45,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const get = name => root.querySelector('[data-' + name + ']');
   const form = root.querySelector('form');
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let token, expires, started, pending, playback, mic, openingMic, connection, ready = false;
+  let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null;
 
   const status = text => { get('status').textContent = text; };
@@ -58,6 +58,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('browser').disabled = Boolean(openingMic) || mic?.type === 'browser';
     get('end').disabled = !token && !connection;
     get('interrupt').disabled = !pending && !playback;
+    if (Boolean(playback) !== vadPlaying) {
+      vadPlaying = Boolean(playback);
+      mic?.port?.postMessage({ type: 'playback', on: vadPlaying });
+    }
     get('text').disabled = form.querySelector('button').disabled = !ready;
   }
   function addLine(who, value, links = []) {
@@ -83,19 +87,47 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     status(mic ? 'Listening' : 'Connected · mic off');
     controls();
   }
-  async function request(action, data = {}, { headers, signal, keepalive = false } = {}) {
+  async function request(action, data = {}, { headers, signal, keepalive = false, onEvent } = {}) {
     const response = await fetch(action === 'turn' ? '/api/ask' : '/api/voice', {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'x-a2z-voice': token } : {}), ...headers },
-      body: JSON.stringify({ action, ...data }), signal: AbortSignal.any([AbortSignal.timeout(action === 'turn' ? 30000 : 10000), ...(signal ? [signal] : [])]), keepalive,
+      body: JSON.stringify({ action, ...data, ...(onEvent ? { stream: true } : {}) }), signal: AbortSignal.any([AbortSignal.timeout(action === 'turn' ? 30000 : 10000), ...(signal ? [signal] : [])]), keepalive,
     });
+    if (onEvent && response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson') && response.body) return await readEvents(response, onEvent);
     const value = await response.json();
     if (!response.ok) throw Object.assign(new Error(value.error || 'Call Brain unavailable.'), { status: response.status });
     return value;
+  }
+  // Streamed turn: newline-delimited events (transcript, ack, then result or error) arrive as Jose works.
+  async function readEvents(response, onEvent) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    let final;
+    const handle = line => {
+      if (!line.trim()) return;
+      const event = JSON.parse(line);
+      if (event.type === 'result' || event.type === 'error') final = event;
+      else onEvent(event);
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      const lines = buffered.split('\n');
+      buffered = lines.pop();
+      lines.forEach(handle);
+    }
+    handle(buffered);
+    if (!final) throw Object.assign(new Error('Call Brain unavailable.'), { status: 502 });
+    if (final.type === 'error') throw Object.assign(new Error(final.error || 'Call Brain unavailable.'), { status: final.status || 503 });
+    const { type, ...result } = final;
+    return result;
   }
   function stopPlayback() {
     const current = playback;
     playback = null;
     current?.stop();
+    controls();
   }
   function interrupt(showStatus = true) {
     if (pending) {
@@ -269,12 +301,32 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     status(input.audio ? 'Transcribing…' : 'Thinking…');
     get('timings').textContent = '';
     controls();
+    let shown = Boolean(input.text);
+    let ackJob = null;
+    const onEvent = event => {
+      if (pending !== current) return;
+      if (event.type === 'transcript' && !shown && event.text) {
+        shown = true;
+        addLine('You', event.text);
+        status('Thinking…');
+      } else if (event.type === 'ack' && event.text && kokoro && get('speak').checked && !ackJob) {
+        // A short spoken "on it" while the slow part runs. The real answer waits for it to finish.
+        spoken = event.text;
+        const job = kokoro.speak(event.text);
+        const owner = { stop: () => job.stop() };
+        playback = owner;
+        ackJob = job.done.catch(() => {}).then(() => { if (playback === owner) playback = null; controls(); });
+        controls();
+      }
+    };
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro }, { signal: current.controller.signal });
+      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro }, { signal: current.controller.signal, onEvent });
+      if (ackJob) await Promise.race([ackJob, new Promise(resolve => setTimeout(resolve, 4000))]);
       if (pending !== current) return;
       pending = null;
       if (!result.answer) return idle();
-      if (!input.text) addLine('You', result.transcript);
+      if (!shown) addLine('You', result.transcript);
+      spoken = result.answer;
       addLine('Brain', result.answer, result.deskLinks);
       preset = result.preset;
       if (result.timings.lookupMs == null) {
@@ -283,6 +335,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       const { sttMs, mcpMs, reasoningMs, ttsMs, lookupMs, modelMs, storageMs } = result.timings;
       const segments = ['STT ' + sttMs + ' ms'];
       if (lookupMs != null) segments.push('Desk ' + lookupMs + ' ms', 'Model ' + modelMs + ' ms', 'Storage ' + storageMs + ' ms');
+      else if (result.timings.deskMs != null) segments.push('Desk ' + result.timings.deskMs + ' ms', 'Storage ' + storageMs + ' ms');
       else if (mcpMs != null) segments.push('MCP ' + mcpMs + ' ms', 'Brain ' + reasoningMs + ' ms');
       if (ttsMs != null) segments.push('TTS ' + ttsMs + ' ms');
       get('timings').textContent = segments.join(' · ');
@@ -326,7 +379,13 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           }
           get('partial').textContent = partial.join(' ');
           const text = final.join(' ').trim().slice(0, 1000);
-          if (!pending && !playback && !isNoiseTranscript(text)) void send({ text });
+          if (pending || playback) {
+            // Speaking over Jose (or while he works) interrupts him. Echo of his own reply and one-word blips do not.
+            if (!isInterruption(text || partial.join(' '), spoken)) return;
+            interrupt(false);
+            status('Hearing you…');
+          }
+          if (text && !isNoiseTranscript(text)) void send({ text });
         };
         recognition.onerror = event => {
           if (mic !== current || event.error === 'no-speech') return;
@@ -373,7 +432,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         if (openingMic !== attempt) return stop();
         const processor = new AudioWorkletNode(context, 'a2z-voice-capture');
         const source = context.createMediaStreamSource(stream);
-        const current = { type: 'worklet', stop };
+        const current = { type: 'worklet', stop, port: processor.port };
         source.connect(processor).connect(context.destination); // The worklet emits silent audio to the sink.
         processor.port.onmessage = ({ data }) => {
           if (mic !== current) return;
@@ -382,7 +441,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           } else if (data.type === 'noise') {
             if (!pending && !playback) idle();
           } else if (data.type === 'utterance') {
-            if (pending || playback) return;
+            // Speaking over the reply (or while Jose is still working) interrupts it and starts the new turn.
             const endedAt = performance.now() - Math.max(0, context.currentTime - data.endedAt) * 1000;
             void send({ audio: wavBase64(data.samples) }, endedAt);
           }

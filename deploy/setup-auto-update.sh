@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run once on the VM from the repo folder: sudo deploy/setup-auto-update.sh
-# Writes .autoupdate.env (mode 600, root only, never given to the container), installs the 11 AM and 3 PM Pacific timer and runs it once.
+# Writes .autoupdate.env (mode 600, root only, never given to the container), installs the 2-minute timer and runs it once.
 # Safe to rerun: keeps an existing .autoupdate.env unless you pass --reset.
 set -Eeuo pipefail
 # Never die silently: print the failing line and command.

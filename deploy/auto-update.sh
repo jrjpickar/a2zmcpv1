@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the VM on the same commit as the published Netlify deploy. Run by a2z-auto-update.timer at 11 AM and 3 PM Pacific.
+# Keeps the VM on the same commit as the published Netlify deploy. Run by a2z-auto-update.timer every 2 minutes (a run with no new deploy is one small request).
 # The VM has no stable public address (Quick Tunnel names change), so it polls Netlify instead of receiving a webhook.
 #   1. Read /version.json from the live Netlify site (written at build time by scripts/write-version.mjs). Exit if its
 #      commit is the running one or the last failed one. A rollback in Netlify (publish an older deploy) is followed too.

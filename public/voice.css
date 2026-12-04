@@ -17,3 +17,6 @@
 .voice-log strong { color: var(--accent); }
 .voice-text > div { display: flex; gap: .5rem; margin-top: .4rem; }
 .voice-text input { flex: 1; min-width: 0; font-size: max(1rem, 16px); }
+
+.voice-browser-note { margin: 1rem auto; max-width: 40rem; padding: .75rem 1rem; border: 1px solid currentColor; border-radius: 8px; }
+.voice-browser-note button { margin-left: .5rem; cursor: pointer; }

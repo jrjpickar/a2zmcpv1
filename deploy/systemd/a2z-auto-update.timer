@@ -1,11 +1,12 @@
 [Unit]
-Description=At 11 AM and 3 PM Pacific, check whether Netlify published a new A2Z MCP deploy
+Description=Every 2 minutes, check whether Netlify published a new A2Z MCP deploy
 
 [Timer]
-OnCalendar=*-*-* 11,15:00:00 America/Los_Angeles
+# A check with no new deploy is one small request to /version.json, so the VM follows a publish within about 2 minutes.
+OnCalendar=*:0/2
 # A check missed while the VM was off runs once at the next boot.
 Persistent=true
-RandomizedDelaySec=60
+RandomizedDelaySec=15
 
 [Install]
 WantedBy=timers.target

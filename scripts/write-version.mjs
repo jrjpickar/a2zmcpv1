@@ -1,4 +1,4 @@
-// Netlify build step: writes public/version.json with the commit being deployed. The VM's a2z-auto-update timer (11 AM and 3 PM Pacific) reads it
+// Netlify build step: writes public/version.json with the commit being deployed. The VM's a2z-auto-update timer (every 2 minutes) reads it
 // from the live site to follow the published deploy (rollbacks included) without a Netlify token. No-op outside Netlify.
 import { writeFileSync } from 'node:fs';
 

@@ -27,7 +27,7 @@ VOICE_WHISPER_KEY=
 VOICE_GROQ_STT_APPROVED=0
 VOICE_GROQ_STT_MODEL=whisper-large-v3-turbo
 # Browser speech recognition can transmit audio to the browser vendor.
-VOICE_BROWSER_STT_APPROVED=0
+VOICE_BROWSER_STT_APPROVED=1
 
 # Optional text-to-speech. Without a URL, the browser uses a local English voice when available.
 VOICE_TTS_URL=
