@@ -613,7 +613,7 @@ function select(id, fresh = false, index = null) {
 }
 
 // ---------------- Jose agents in the city ----------------
-// Admin only (same rule as the Jose tab). Each agent is a robot around HQ. Click one to prompt it.
+// Admin only (same rule as the Jose tab). Each agent is an office worker around HQ (Jose wears the sombrero). Click one to prompt it.
 // Chats are saved as normal Jose threads, so they also show in the Jose tab.
 const AGENTS = [
   { id: 'main', name: 'Jose', color: '#ffb547', greeting: 'Jose online. Ask anything. I hand it to Email, Systems, Development or one of your bots.' },
@@ -637,11 +637,23 @@ const store = {
 };
 let voiceOn = store.get('voice', 'off') === 'on';
 
+// Custom display names for the team, kept in this browser. The agent ids and what each agent does never change.
+const NAME_MAX = 24;
+function savedNames() {
+  try { const names = JSON.parse(store.get('agent-names', '{}')); return names && typeof names === 'object' && !Array.isArray(names) ? names : {}; } catch { return {}; }
+}
+function renameAgent(id, value) {
+  const name = String(value || '').replace(/[\u0000-\u001f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX), names = savedNames();
+  if (name) names[id] = name; else delete names[id];
+  store.set('agent-names', JSON.stringify(names));
+  return name;
+}
 function cityAgents({ withGhost = true } = {}) {
   if (report?.access?.admin !== true) return [];
+  const names = savedNames(), named = a => ({ ...a, name: typeof names[a.id] === 'string' && names[a.id] ? names[a.id] : a.name });
   const bots = agentBots.slice(0, 2).map((bot, i) => ({ id: bot.id, name: bot.name, color: BOT_COLORS[i], greeting: bot.description || 'Custom bot.' }));
-  return [...AGENTS.filter(a => a.id !== 'email' || report.access?.mailbox !== false), ...bots,
-    ...(withGhost && botsLoaded && bots.length < 2 ? [NEW_BOT] : [])];
+  return [...AGENTS.filter(a => a.id !== 'email' || report.access?.mailbox !== false), ...bots].map(named)
+    .concat(withGhost && botsLoaded && bots.length < 2 ? [NEW_BOT] : []);
 }
 async function loadAgentBots(force = false) {
   if ((botsLoaded && !force) || report?.access?.admin !== true) return;
@@ -810,6 +822,18 @@ function agentPanel(agent) {
   const panel = $('detail-content');
   panel.replaceChildren();
   const chat = chatFor(agent.id);
+  // Rename: change what this team member is called at any time. Empty resets to the default name.
+  const renameForm = node('form', undefined, 'agent-rename');
+  const nameInput = node('input'); nameInput.type = 'text'; nameInput.maxLength = NAME_MAX; nameInput.value = agent.name; nameInput.name = 'name';
+  nameInput.setAttribute('aria-label', 'Name');
+  const saveName = node('button', 'Rename'); saveName.type = 'submit';
+  renameForm.append(nameInput, saveName);
+  renameForm.addEventListener('submit', event => {
+    event.preventDefault();
+    renameAgent(agent.id, nameInput.value);
+    if (report) select(selected, true, worker);
+  });
+  panel.append(renameForm);
   // Alerts this agent is standing on.
   const firing = triggered().filter(a => (agent.watch || []).includes(a.district));
   if (firing.length) {
@@ -974,12 +998,12 @@ function instructionsPanel() {
   form.load();
 }
 
-// Custom bots from the city: the ghost robot opens this form.
+// Custom bots from the city: the ghost office worker opens this form.
 function newBotPanel() {
   $('detail').hidden = false;
   $('detail-title').textContent = 'Create a bot';
   const panel = $('detail-content');
-  panel.replaceChildren(node('p', 'Give it a job. Jose will hand it matching requests, and it gets its own robot in the city.', 'muted'));
+  panel.replaceChildren(node('p', 'Give it a job. Jose will hand it matching requests, and it gets its own office worker in the city.', 'muted'));
   const form = node('form', undefined, 'agent-form');
   const name = node('input'); name.maxLength = 40; name.required = true; name.placeholder = 'Name, e.g. Bid Coach';
   const description = node('input'); description.maxLength = 200; description.placeholder = 'What it is for (Jose uses this to delegate)';

@@ -352,11 +352,21 @@ function hq(city, report) {
   });
 }
 
-// JARVIS agents: one robot per agent on an inner ring around HQ, between the district roads. Click one to prompt it.
+// JARVIS agents: one office worker per agent on an inner ring around HQ, between the district roads. Click one to prompt it.
 // agents: [{ id, name, color }]. Key is 'agent:<id>'. agentState(id, 'idle' | 'busy' | 'done' | 'error') drives the animation.
 const AGENT_R = 7.6;
 // Which districts each agent watches. On an alert there, the agent walks to that district and raises a flag.
 const AGENT_WATCH = { email: ['mail'], systems: ['leads', 'proposals', 'wins', 'pipelines', 'labor', 'workforce', 'runway', 'system'] };
+// White-collar staff: each agent is an office worker. Jose is the sombrero-wearing lead.
+const OFFICE_LOOKS = [
+  { skin: 0xf1c9a5, hair: 0x3b2a20, suit: 0x5a6fa8 },
+  { skin: 0xc68a5e, hair: 0x14110f, suit: 0x8a8f9e },
+  { skin: 0x8d5a3c, hair: 0x1a1210, suit: 0x9a5a78 },
+  { skin: 0xe8b98f, hair: 0x8a4b1f, suit: 0x3f9a7e },
+  { skin: 0xf4d2b4, hair: 0xd9b45a, suit: 0x6a7fc4 },
+  { skin: 0xb07a52, hair: 0x2a1c14, suit: 0xa0a0ae },
+];
+const JOSE_LOOK = { skin: 0xc98e5f, hair: 0x120d0a, suit: 0x1f9d8f };
 function agentRing(city, agents) {
   S.agentSpots = {}; S.agentColors = {}; S.agentLabels = {}; S.agentPos = {}; S.agentSize = {};
   const list = (agents || []).slice(0, DISTRICTS.length);
@@ -366,7 +376,7 @@ function agentRing(city, agents) {
     const x = Math.sin(angle) * AGENT_R, z = Math.cos(angle) * AGENT_R;
     const color = typeof agent.color === 'number' ? agent.color : parseInt(String(agent.color || '#ffffff').replace('#', ''), 16) || 0xffffff;
     S.agentColors[key] = color;
-    const lead = agent.id === 'main', size = lead ? 1.65 : ghost ? 1.1 : 1.3;
+    const lead = agent.id === 'main', size = lead ? 2.0 : ghost ? 1.35 : 1.6;
     S.agentSize[key] = size;
     // Alert duty: walk toward the first alerted district this agent watches.
     const duty = !ghost && (AGENT_WATCH[agent.id] || []).find(d => S.alerts.has(d) && SPOTS[d]);
@@ -380,21 +390,50 @@ function agentRing(city, agents) {
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.12; g.add(ring);
     const bot = new THREE.Group(); bot.scale.setScalar(size); g.add(bot);
     const ghostOpts = ghost ? { transparent: true, opacity: 0.35 } : {};
-    const shell = mat(0xe9edf7, { roughness: 0.35, metalness: 0.25, ...ghostOpts }), trim = mat(color, { roughness: 0.4, emissive: color, emissiveIntensity: 0.25, ...ghostOpts });
+    const jose = lead, L = jose ? JOSE_LOOK : OFFICE_LOOKS[i % OFFICE_LOOKS.length];
+    const fm = (c, o = {}) => mat(c, { roughness: 0.7, ...o, ...ghostOpts });
+    const skin = fm(L.skin, { roughness: 0.6 }), hairM = fm(L.hair, { roughness: 0.9 }), jacket = fm(L.suit), shirt = fm(0xf7f8fb, { roughness: 0.5 });
+    const pants = fm(jose ? 0x3a2d26 : 0x1d2236), shoe = fm(0x15110f, { roughness: 0.4 }), dark = fm(0x14110f, { roughness: 0.5 });
+    // Status lamp (headset light) and ID badge change colour with the agent state.
     const eye = new THREE.MeshBasicMaterial({ color, ...ghostOpts });
-    bot.add(at(cyl(0.3, 0.22, 0.5, trim, 18), 0, 0.62, 0));
-    bot.add(at(cyl(0.31, 0.31, 0.06, shell, 18), 0, 0.88, 0));
-    const chest = at(box(0.2, 0.12, 0.04, ghost ? trim : glow(color, 0.9)), 0, 0.66, 0.29); chest.castShadow = false; bot.add(chest);
-    const armL = at(box(0.09, 0.34, 0.11, shell), -0.38, 0.62, 0), armR = at(box(0.09, 0.34, 0.11, shell), 0.38, 0.62, 0);
+    const legL = at(box(0.14, 0.42, 0.16, pants), -0.09, 0.22, 0), legR = at(box(0.14, 0.42, 0.16, pants), 0.09, 0.22, 0);
+    legL.add(at(box(0.15, 0.07, 0.24, shoe), 0, -0.22, 0.04)); legR.add(at(box(0.15, 0.07, 0.24, shoe), 0, -0.22, 0.04));
+    bot.add(legL, legR);
+    bot.add(at(box(0.44, 0.5, 0.25, jacket), 0, 0.69, 0));
+    bot.add(at(box(0.15, 0.32, 0.02, shirt), 0, 0.78, 0.13));
+    bot.add(at(box(0.24, 0.05, 0.27, shirt), 0, 0.95, 0));
+    if (jose) {
+      bot.add(at(box(0.34, 0.1, 0.28, fm(0xd94235)), 0, 0.93, 0));
+      const tri = at(box(0.14, 0.14, 0.03, fm(0xd94235)), 0, 0.85, 0.14); tri.rotation.z = Math.PI / 4; bot.add(tri);
+    } else {
+      bot.add(at(box(0.055, 0.3, 0.02, fm(color, { emissive: color, emissiveIntensity: 0.25 })), 0, 0.73, 0.145), at(box(0.08, 0.06, 0.03, fm(color, { emissive: color, emissiveIntensity: 0.25 })), 0, 0.89, 0.14));
+    }
+    const tip = at(box(0.09, 0.11, 0.02, new THREE.MeshBasicMaterial({ color, ...ghostOpts })), 0.13, 0.7, 0.135); bot.add(tip);
+    bot.add(at(cyl(0.055, 0.06, 0.1, skin, 8), 0, 1.0, 0));
+    const armL = at(box(0.1, 0.42, 0.13, jacket), -0.28, 0.68, 0), armR = at(box(0.1, 0.42, 0.13, jacket), 0.28, 0.68, 0);
+    armL.add(at(ball(0.06, skin, 8), 0, -0.24, 0)); armR.add(at(ball(0.06, skin, 8), 0, -0.24, 0));
     bot.add(armL, armR);
-    const head = new THREE.Group(); head.position.y = 1.14; bot.add(head);
-    head.add(box(0.56, 0.4, 0.46, shell));
-    const visor = at(box(0.46, 0.2, 0.03, mat(0x0d1226, { roughness: 0.2, metalness: 0.6, ...ghostOpts })), 0, 0.01, 0.235); visor.castShadow = false; head.add(visor);
-    const eyeL = at(ball(0.045, eye, 8), -0.1, 0.01, 0.255), eyeR = at(ball(0.045, eye, 8), 0.1, 0.01, 0.255);
+    const head = new THREE.Group(); head.position.y = 1.16; bot.add(head);
+    head.add(ball(0.17, skin, 16));
+    head.add(at(ball(0.03, skin, 8), 0, -0.01, 0.17));
+    const hairCap = at(shade(new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hairM)), 0, 0.02, -0.01); head.add(hairCap);
+    const eyeL = at(ball(0.026, dark, 8), -0.065, 0.025, 0.155), eyeR = at(ball(0.026, dark, 8), 0.065, 0.025, 0.155);
     head.add(eyeL, eyeR);
-    head.add(at(cyl(0.015, 0.015, 0.22, mat(C.steel), 6), 0, 0.31, 0));
-    const tip = at(ball(0.06, new THREE.MeshBasicMaterial({ color }), 10), 0, 0.44, 0); head.add(tip);
-    if (lead) head.add(at(box(0.6, 0.05, 0.5, glow(COLORS.hq, 0.7)), 0, 0.22, 0));
+    head.add(at(ball(0.03, eye, 8), 0.175, 0, 0), at(ball(0.03, eye, 8), -0.175, 0, 0));
+    if (jose) {
+      head.add(at(box(0.17, 0.04, 0.035, dark), 0, -0.05, 0.165));
+      for (const sx of [-1, 1]) { const tail = at(box(0.08, 0.025, 0.03, dark), sx * 0.105, -0.065, 0.155); tail.rotation.z = -sx * 0.5; head.add(tail); }
+      head.add(at(box(0.07, 0.014, 0.02, fm(0x7a2f26)), 0, -0.105, 0.16));
+      // Sombrero: wide straw brim, tall crown, red band and trim.
+      const straw = fm(0xf2c75a, { roughness: 0.9 }), red = fm(0xd94235);
+      const hat = new THREE.Group(); hat.position.y = 0.12; hat.rotation.z = 0.04; head.add(hat);
+      hat.add(at(cyl(0.58, 0.58, 0.025, straw, 32), 0, 0, 0));
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.016, 6, 40), red); rim.rotation.x = Math.PI / 2; shade(rim); hat.add(rim);
+      hat.add(at(cyl(0.12, 0.19, 0.26, straw, 20), 0, 0.14, 0), at(cyl(0.2, 0.2, 0.06, red, 20), 0, 0.045, 0), at(cyl(0.125, 0.125, 0.015, straw, 20), 0, 0.275, 0));
+    } else {
+      head.add(at(box(0.07, 0.012, 0.02, fm(0x8a4b45)), 0, -0.085, 0.16));
+      if (i % 3 === 1) for (const sx of [-1, 1]) { const rimG = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 6, 16), dark); rimG.position.set(sx * 0.065, 0.025, 0.17); head.add(rimG); }
+    }
     let flag = null;
     if (post) {
       flag = new THREE.Group(); flag.position.set(0.38, 0.5, 0); armR.add(flag);
@@ -416,6 +455,7 @@ function agentRing(city, agents) {
       }
       anchor.set(g.position.x, 0.2 + 2.1 * size, g.position.z);
       bot.position.y = moving ? 0.08 + Math.abs(Math.sin(t * 10)) * 0.08 : 0.08 + Math.sin(t * (busy ? 6 : 1.6) + phase) * (busy ? 0.06 : 0.04);
+      legL.rotation.x = moving ? Math.sin(t * 10) * 0.6 : 0; legR.rotation.x = moving ? -Math.sin(t * 10) * 0.6 : 0;
       head.rotation.y = busy ? Math.sin(t * 5 + phase) * 0.45 : Math.sin(t * 0.5 + phase) * 0.15;
       if (post && !moving) { armR.rotation.x = -2.6 + Math.sin(t * 4) * 0.15; armL.rotation.x = 0; }
       else { armL.rotation.x = busy || moving ? Math.sin(t * 9) * 0.7 : 0; armR.rotation.x = busy || moving ? -Math.sin(t * 9) * 0.7 : 0; }
@@ -491,23 +531,66 @@ function agentState(id, state = 'idle') {
   }
 }
 
-// Leads: a parking lot that fills with cars, plus a car that keeps arriving.
+// Leads: a drafting table. Every new lead is a blueprint sheet. A fresh sheet keeps drifting in.
+const BP_TEX = [];
+function blueprintTexture(k) {
+  if (BP_TEX[k] || typeof document === 'undefined') return BP_TEX[k] || null;
+  const c = document.createElement('canvas'); c.width = 320; c.height = 224;
+  const x = c.getContext('2d');
+  x.fillStyle = '#1d5db5'; x.fillRect(0, 0, 320, 224);
+  x.strokeStyle = 'rgba(255,255,255,0.16)'; x.lineWidth = 1;
+  for (let i = 0; i <= 320; i += 16) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 224); x.stroke(); }
+  for (let j = 0; j <= 224; j += 16) { x.beginPath(); x.moveTo(0, j); x.lineTo(320, j); x.stroke(); }
+  x.strokeStyle = 'rgba(255,255,255,0.95)'; x.lineWidth = 3; x.strokeRect(8, 8, 304, 208);
+  x.lineWidth = 2.5;
+  const line = (a, b, c2, d) => { x.beginPath(); x.moveTo(a, b); x.lineTo(c2, d); x.stroke(); };
+  if (k === 0) { x.strokeRect(36, 34, 170, 122); line(120, 34, 120, 100); line(36, 100, 160, 100); line(160, 100, 160, 156); }
+  else if (k === 1) { x.beginPath(); x.moveTo(36, 34); x.lineTo(176, 34); x.lineTo(176, 90); x.lineTo(236, 90); x.lineTo(236, 156); x.lineTo(36, 156); x.closePath(); x.stroke(); line(110, 34, 110, 156); line(110, 100, 176, 100); }
+  else { x.strokeRect(36, 34, 200, 122); line(102, 34, 102, 156); line(170, 34, 170, 156); line(36, 95, 102, 95); line(170, 95, 236, 95); }
+  x.lineWidth = 1.5;
+  x.beginPath(); x.arc(70, 62, 14, 0, Math.PI / 2); x.stroke();
+  line(36, 176, 236, 176); line(36, 170, 36, 182); line(236, 170, 236, 182);
+  x.strokeRect(246, 150, 58, 54); line(246, 170, 304, 170); line(246, 188, 304, 188);
+  x.fillStyle = 'rgba(255,255,255,0.8)'; x.fillRect(252, 156, 30, 5); x.fillRect(252, 175, 44, 4); x.fillRect(252, 193, 22, 4);
+  const t = new THREE.CanvasTexture(c);
+  if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return (BP_TEX[k] = t);
+}
+function blueprint(k, accent = 0xffffff) {
+  const edge = mat(0xe8f0ff, { roughness: 0.8 }), top = mat(0xffffff, { roughness: 0.85, map: blueprintTexture(k % 3) });
+  const sheet = shade(new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.025, 0.88), [edge, edge, top, edge, edge, edge]));
+  sheet.castShadow = false;
+  return sheet;
+}
 function leads(city, n, tile) {
-  const g = district(city, 'leads', 0x24304a);
-  const lot = at(box(5.6, 0.04, 5, mat(0x2d3550)), 0, 0.16, 0); lot.castShadow = false; g.add(lot);
-  const stripe = glow(0xffffff, 0.15);
-  for (let r = 0; r < 2; r++) for (let i = 0; i <= 6; i++) { const s = at(box(0.05, 0.02, 1.4, stripe), -2.4 + i * 0.8, 0.19, r ? 1.4 : -1.4); s.castShadow = false; g.add(s); }
-  const cols = [0xff4d6d, 0x35d0ba, 0xffc531, 0x5aa9ff, 0xb57bff, 0xff7a45, 0xffffff, 0x46e08a];
+  const g = district(city, 'leads', 0x1b2744);
+  const wood = mat(0x8a5a3b, { roughness: 0.7 });
+  g.add(at(box(5.8, 0.16, 4.8, wood), 0, 0.3, 0));
+  g.add(at(box(5.9, 0.05, 4.9, mat(0xc99a6b, { roughness: 0.6 })), 0, 0.4, 0));
+  for (const [lx, lz] of [[-2.7, -2.2], [2.7, -2.2], [-2.7, 2.2], [2.7, 2.2]]) g.add(at(box(0.18, 0.2, 0.18, wood), lx, 0.2, lz));
   const count = clamp(Math.round(n || 0), 0, 12);
   for (let i = 0; i < count; i++) {
-    const car = makeCar(cols[i % cols.length]);
-    car.position.set(-2 + (i % 6) * 0.8, 0.18, i < 6 ? -1.4 : 1.4); car.rotation.y = i < 6 ? 0 : Math.PI; g.add(car);
+    const sheet = blueprint(i), col = i % 4, row = Math.floor(i / 4);
+    sheet.position.set(-2.05 + col * 1.37 + Math.sin(i * 2.1) * 0.1, 0.44 + i * 0.012, -1.55 + row * 1.5 + Math.cos(i * 1.7) * 0.1);
+    sheet.rotation.y = Math.sin(i * 3.3) * 0.16; g.add(sheet);
   }
-  const driver = makeCar(0xff3b8d); g.add(driver);
+  // Rolled plans, T-square and a desk lamp.
+  for (let i = 0; i < 3; i++) {
+    const roll = at(cyl(0.12, 0.12, 1.1, mat(i % 2 ? 0x1d5db5 : 0xf2f5ff, { roughness: 0.7 }), 14), 2.1 + i * 0.05, 0.62 + i * 0.22, 2.0 - i * 0.12);
+    roll.rotation.z = Math.PI / 2; roll.rotation.y = 0.15 * (i - 1); g.add(roll);
+  }
+  const tsq = at(box(0.1, 0.03, 1.6, mat(0xe6edf8, { roughness: 0.4 })), -2.85, 0.45, 0.2); g.add(tsq);
+  g.add(at(cyl(0.2, 0.25, 0.08, mat(0x222a3d), 14), -2.5, 0.48, 2.0));
+  const arm = at(cyl(0.025, 0.025, 0.9, mat(0x222a3d), 6), -2.5, 0.95, 2.0); g.add(arm);
+  const bulb = at(cyl(0.05, 0.28, 0.22, glow(0xfff1b0, 0.9), 14), -2.5, 1.45, 1.8); g.add(bulb);
+  // New lead: a sheet floats down onto the table, again and again.
+  const drift = blueprint(2); g.add(drift);
   S.anim.push(t => {
-    const q = (t * 0.12) % 1, a = q * Math.PI * 2;
-    driver.position.set(Math.cos(a) * 2.9, 0.18, Math.sin(a) * 0.35);
-    driver.rotation.y = -a + Math.PI;
+    const q = (t * 0.22) % 1, e = q * q * (3 - 2 * q);
+    drift.position.set(-0.3 + Math.sin(t * 0.7) * 0.3, 0.5 + (1 - e) * 2.1, 0.2);
+    drift.rotation.set((1 - e) * 0.5, t * 0.6 * (1 - e), (1 - e) * 0.3);
+    drift.visible = q < 0.97;
   });
   label('leads', world(g, 0, 2.6, 0), tile?.title || 'Leads', tile?.value);
 }
@@ -623,32 +706,117 @@ function pipelines(city, items, tile) {
   label('pipelines', world(g, 0, top, 0), tile?.title || 'Pipeline sales', tile?.value);
 }
 
-// Labor: one house per booking with smoke from the chimney.
+// Labor: a construction site. The build rises with won labor value, up to LABOR_GOAL: staked lot, foundation,
+// steel frame, walls floor by floor, then a finished tower. A tower crane and a crew work the site.
+const LABOR_GOAL = 100000, LABOR_FLOORS = 6, LEVEL = 0.62;
 function labor(city, sale, tile) {
-  const g = district(city, 'labor', 0x24364a);
-  const count = clamp(Math.round(sale?.count || 0), 0, 9);
-  const roofs = [0xff7a45, 0x5aa9ff, 0xff4d8d, 0x35d0ba, 0xffc531, 0xb57bff];
-  const walls = [0xfff4e0, 0xe6f0ff, 0xfde2e4, 0xe3fff2];
-  for (let i = 0; i < 9; i++) {
-    const x = (i % 3 - 1) * 2.1, z = (Math.floor(i / 3) - 1) * 2.1;
-    if (i >= count) {
-      const lot = at(box(1.5, 0.05, 1.5, mat(0x3a4b3c)), x, 0.17, z); lot.castShadow = false; g.add(lot);
-      continue;
+  const g = district(city, 'labor', 0x3a3226);
+  const amount = Number(sale?.amount) || 0, count = Math.max(0, Math.round(sale?.count || 0));
+  const p = clamp(amount > 0 ? amount / LABOR_GOAL : count / 9, 0, 1);
+  const started = count > 0 || amount > 0;
+  const done = Math.floor(p * LABOR_FLOORS), frame = started && p < 1 ? 1 : 0, levels = done + frame;
+  const steel = mat(0xc9ccd6, { roughness: 0.4, metalness: 0.5 }), concrete = mat(0xb9b6ae, { roughness: 0.95 });
+  const wall = mat(0xece7d8, { roughness: 0.8 }), orange = COLORS.labor, hazard = mat(orange, { roughness: 0.5 });
+  // Dirt lot, stakes and fence.
+  const dirt = at(box(6.6, 0.04, 6.6, mat(0x5a4632, { roughness: 1 })), 0, 0.17, 0); dirt.castShadow = false; g.add(dirt);
+  for (const [sx, sz] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) {
+    g.add(at(box(0.05, 0.4, 0.05, mat(0xffd23f)), sx, 0.4, sz));
+    g.add(at(box(0.16, 0.08, 0.02, mat(0xff4d6d)), sx, 0.58, sz));
+  }
+  const fenceMat = new THREE.MeshStandardMaterial({ color: orange, transparent: true, opacity: 0.45, roughness: 0.8 });
+  for (const [fx, fz, len, rot] of [[0, -3.1, 6.2, 0], [-3.1, 0, 6.2, Math.PI / 2], [3.1, 0, 6.2, Math.PI / 2], [-2, 3.1, 2.2, 0], [2, 3.1, 2.2, 0]]) {
+    const f = at(box(len, 0.34, 0.02, fenceMat), fx, 0.4, fz); f.rotation.y = rot; f.castShadow = false; g.add(f);
+  }
+  for (let i = 0; i <= 6; i++) for (const [px, pz] of [[-3.1 + i * 1.033, -3.1], [-3.1, -3.1 + i * 1.033], [3.1, -3.1 + i * 1.033]]) g.add(at(box(0.06, 0.45, 0.06, steel), px, 0.4, pz));
+  // Sign with a progress bar.
+  const sign = new THREE.Group(); sign.position.set(-1.3, 0.17, 3.25); g.add(sign);
+  sign.add(at(box(0.06, 0.7, 0.06, steel), -0.55, 0.35, 0), at(box(0.06, 0.7, 0.06, steel), 0.55, 0.35, 0));
+  sign.add(at(box(1.35, 0.5, 0.05, mat(0x1b2236)), 0, 0.72, 0));
+  sign.add(at(box(1.1, 0.1, 0.06, mat(0x4a5372)), 0, 0.64, 0.01));
+  if (p > 0) { const bar = at(box(1.1 * p, 0.1, 0.07, glow(orange, 0.9)), -0.55 * (1 - p), 0.64, 0.02); sign.add(bar); }
+  sign.add(at(box(0.5, 0.08, 0.06, hazard), -0.3, 0.84, 0.01));
+  // Materials and a dirt pile that shrinks as the building rises.
+  const pile = new THREE.Mesh(new THREE.ConeGeometry(0.9, 0.7, 9), mat(0x6e553b, { roughness: 1, flatShading: true }));
+  pile.position.set(-2.3, 0.5, -2.2); pile.scale.setScalar(Math.max(0.25, 1 - p * 0.8)); shade(pile); g.add(pile);
+  for (let i = 0; i < 3; i++) g.add(at(box(0.9, 0.12, 0.34, mat(0xb98c55)), 2.3, 0.28 + i * 0.12, 1.9 - (i % 2) * 0.05));
+  for (let i = 0; i < 2; i++) for (let j = 0; j < 3; j++) g.add(at(box(0.3, 0.18, 0.18, mat(0xb4553d)), 1.9 + j * 0.32, 0.29 + i * 0.18, 2.5));
+  for (const [cx, cz] of [[-2.7, 1.2], [-2.4, 2.4]]) g.add(at(cyl(0.08, 0.14, 0.32, mat(0xff7a1a), 10), cx, 0.35, cz));
+  // The building: foundation slab, columns, walls and glass level by level.
+  const b = new THREE.Group(); b.position.set(0, 0.19, 0); g.add(b);
+  const FW = 2.3, glass = mat(0x9fd4ff, { roughness: 0.1, metalness: 0.5, emissive: 0x2a5f8f, emissiveIntensity: 0.25 });
+  const litPanes = [];
+  if (started) {
+    b.add(at(box(FW + 0.4, 0.1, FW + 0.4, concrete), 0, 0.05, 0));
+    for (let f = 0; f < levels; f++) {
+      const y0 = 0.1 + f * LEVEL, finished = f < done;
+      const slab = at(box(FW, 0.08, FW, concrete), 0, y0 + 0.04, 0); b.add(slab);
+      b.add(at(box(FW + 0.02, 0.025, FW + 0.02, glow(orange, 0.5)), 0, y0 + 0.085, 0));
+      for (const [cx, cz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.add(at(box(0.1, LEVEL - 0.08, 0.1, finished ? wall : steel), cx * (FW / 2 - 0.05), y0 + 0.08 + (LEVEL - 0.08) / 2, cz * (FW / 2 - 0.05)));
+      const ym = y0 + 0.08 + (LEVEL - 0.1) / 2;
+      const sides = finished ? [0, 1, 2, 3] : [0];
+      for (const s of sides) {
+        const a = s * Math.PI / 2, nx = Math.sin(a), nz = Math.cos(a), off = FW / 2 - 0.02;
+        const w = at(box(FW - 0.2, LEVEL - 0.12, 0.05, wall), nx * off, ym, nz * off); w.rotation.y = a; b.add(w);
+        if (finished) {
+          const pane = glow(0xffe9a6, 0.5), strip = at(box(FW - 0.6, 0.24, 0.07, finished && p >= 1 ? pane : glass), nx * (off + 0.01), ym + 0.02, nz * (off + 0.01)); strip.rotation.y = a; strip.castShadow = false; b.add(strip);
+          if (p >= 1) litPanes.push(pane);
+        }
+      }
+      if (!finished) {
+        // Open frame: a few beams, a stack of cinder blocks and a hoisted plank.
+        for (const nz of [-1, 1]) b.add(at(box(FW, 0.07, 0.07, hazard), 0, y0 + LEVEL - 0.02, nz * (FW / 2 - 0.05)));
+        b.add(at(box(0.07, 0.07, FW, hazard), 0, y0 + LEVEL - 0.02, 0));
+        b.add(at(box(0.5, 0.14, 0.3, mat(0xa6a39a)), -0.6, y0 + 0.15, 0.5));
+      }
     }
-    const h = new THREE.Group(); h.position.set(x, 0.14, z); h.rotation.y = (i % 2) * Math.PI / 2; g.add(h);
-    h.add(at(box(1.4, 0.9, 1.2, mat(walls[i % walls.length])), 0, 0.45, 0));
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.12, 0.75, 4), mat(roofs[i % roofs.length], { flatShading: true }));
-    roof.rotation.y = Math.PI / 4; roof.position.y = 1.27; shade(roof); h.add(roof);
-    h.add(at(box(0.3, 0.5, 0.04, mat(0x6b4630)), 0, 0.25, 0.61));
-    const win = glow(0xffd27a, 0.8); h.add(at(box(0.3, 0.26, 0.04, win), 0.42, 0.55, 0.61));
-    h.add(at(box(0.18, 0.5, 0.18, mat(0x9a5a44)), 0.35, 1.45, -0.2));
-    const puffs = Array.from({ length: 4 }, () => { const p = ball(0.12, mat(0xe8ecf5, { transparent: true, roughness: 1 }), 8); p.castShadow = false; h.add(p); return p; });
+    if (p >= 1) {
+      const top = 0.1 + levels * LEVEL;
+      b.add(at(box(FW + 0.12, 0.12, FW + 0.12, hazard), 0, top + 0.06, 0));
+      b.add(at(box(0.55, 0.22, 0.45, steel), -0.5, top + 0.23, -0.4));
+      b.add(at(cyl(0.015, 0.015, 0.7, steel, 6), 0.7, top + 0.47, 0.6));
+      const flag = at(box(0.28, 0.16, 0.02, glow(COLORS.wins, 0.9)), 0.84, top + 0.7, 0.6); b.add(flag);
+      S.anim.push(t => { flag.rotation.y = Math.sin(t * 3) * 0.35; litPanes.forEach((m, k) => { m.emissiveIntensity = 0.45 + 0.35 * Math.sin(t * 1.1 + k * 1.7); }); });
+    }
+  }
+  const topY = 0.19 + 0.1 + levels * LEVEL;
+  // Excavator while the site is young.
+  if (p < 0.5) {
+    const ex = new THREE.Group(); ex.position.set(2.2, 0.19, -2.0); ex.rotation.y = -0.7; g.add(ex);
+    ex.add(at(box(0.95, 0.16, 0.55, mat(0x222222)), 0, 0.1, 0), at(box(0.7, 0.26, 0.5, mat(0xffc531)), 0, 0.31, 0), at(box(0.34, 0.3, 0.4, mat(0x9fd4ff, { roughness: 0.15 })), -0.1, 0.57, 0));
+    const boom = new THREE.Group(); boom.position.set(0.3, 0.45, 0); ex.add(boom);
+    boom.add(at(box(0.8, 0.1, 0.1, mat(0xffc531)), 0.4, 0.1, 0), at(box(0.2, 0.18, 0.28, mat(0x6a7280)), 0.85, -0.05, 0));
+    S.anim.push(t => { boom.rotation.z = -0.35 + Math.sin(t * 0.8) * 0.3; ex.rotation.y = -0.7 + Math.sin(t * 0.4) * 0.3; });
+  }
+  // Tower crane once the frame is going up.
+  if (levels > 0) {
+    const mastH = topY + 1.4, cr = new THREE.Group(); cr.position.set(-2.4, 0.19, -2.4); g.add(cr);
+    const craneMat = mat(0xff7a45, { roughness: 0.5 });
+    cr.add(at(box(0.7, 0.14, 0.7, concrete), 0, 0.07, 0), at(box(0.2, mastH, 0.2, craneMat), 0, mastH / 2, 0));
+    for (let i = 1; i < mastH / 0.35; i++) cr.add(at(box(0.24, 0.025, 0.24, steel), 0, i * 0.35, 0));
+    cr.add(at(box(0.3, 0.28, 0.3, mat(0xffc531)), 0, mastH + 0.05, 0));
+    const jib = new THREE.Group(); jib.position.y = mastH + 0.3; cr.add(jib);
+    jib.add(at(box(3.6, 0.1, 0.14, craneMat), 1.3, 0, 0), at(box(0.5, 0.3, 0.3, mat(0x555d70)), -0.6, -0.1, 0));
+    const cable = at(cyl(0.012, 0.012, 1, mat(0x222222), 4), 2.4, 0, 0); jib.add(cable);
+    const hook = new THREE.Group(); jib.add(hook);
+    hook.add(at(box(0.16, 0.1, 0.16, mat(0x222222)), 0, 0, 0), at(box(0.5, 0.06, 0.3, mat(0xb98c55)), 0, -0.2, 0));
     S.anim.push(t => {
-      puffs.forEach((p, k) => { const q = (t * 0.35 + k / 4 + i * 0.13) % 1; p.position.set(0.35 + q * 0.3, 1.75 + q * 1.3, -0.2); p.scale.setScalar(0.6 + q * 1.6); p.material.opacity = 0.75 * (1 - q); });
-      win.emissiveIntensity = 0.5 + 0.35 * Math.sin(t * 1.3 + i);
+      jib.rotation.y = 0.9 + Math.sin(t * 0.25) * 0.7;
+      const drop = Math.min(topY - 0.3, mastH - 0.4) * (0.55 + 0.35 * Math.sin(t * 0.7)) + 0.3;
+      hook.position.set(2.4, -drop, 0); cable.scale.y = drop; cable.position.set(2.4, -drop / 2, 0);
     });
   }
-  label('labor', world(g, 0, 3.4, 0), tile?.title || 'Labor sales', tile?.value);
+  // Crew with hard hats, one per won job up to four.
+  if (started) {
+    const crew = clamp(count || 1, 1, 4), spots = [[1.8, 0.2], [-1.9, 1.6], [0.8, 2.0], [-0.2, -2.2]];
+    for (let i = 0; i < crew; i++) {
+      const w = new THREE.Group(); w.position.set(spots[i][0], 0.19, spots[i][1]); g.add(w);
+      const vest = mat(0xff7a1a, { emissive: 0xff7a1a, emissiveIntensity: 0.15 });
+      w.add(at(box(0.24, 0.3, 0.16, vest), 0, 0.42, 0), at(box(0.2, 0.24, 0.14, mat(C.denim)), 0, 0.15, 0), at(ball(0.1, mat(C.skin), 10), 0, 0.68, 0));
+      w.add(at(shade(new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(HATS[i % HATS.length]))), 0, 0.71, 0));
+      S.anim.push(t => { w.position.y = 0.19 + Math.max(0, Math.sin(t * 3 + i * 1.7)) * 0.04; w.rotation.y = Math.sin(t * 0.8 + i) * 0.8; });
+    }
+  }
+  label('labor', world(g, 0, Math.max(3.4, topY + 3.1), 0), tile?.title || 'Labor sales', tile?.value);
 }
 
 // Workforce: booked crew (hi-vis, working) on the left, available crew (blue, waiting) on the right.

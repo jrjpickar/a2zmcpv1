@@ -11,7 +11,7 @@ export function instructionsForm({ headers, onSaved = () => {} }) {
   const count = area => { const c = el('small', { className: 'muted instr-count' }); const draw = () => { c.textContent = area.value.length + ' / 1500'; }; area.addEventListener('input', draw); draw(); return { c, draw }; };
   const aboutCount = count(about), styleCount = count(style);
   const form = el('form', { className: 'instr-form' },
-    el('p', { className: 'muted' }, 'Every agent reads these on every reply: the city robots, the JARVIS tab, Slack, Groq, Gemini and Workers AI. Company rules and safety rules still come first.'),
+    el('p', { className: 'muted' }, 'Every agent reads these on every reply: the city team, the JARVIS tab, Slack, Groq, Gemini and Workers AI. Company rules and safety rules still come first.'),
     el('label', { className: 'instr-field' }, el('span', {}, 'What should JARVIS know about you?'), about, aboutCount.c),
     el('label', { className: 'instr-field' }, el('span', {}, 'How should JARVIS respond?'), style, styleCount.c),
     el('label', { className: 'instr-toggle' }, enabled, el('span', {}, 'Use these instructions')),

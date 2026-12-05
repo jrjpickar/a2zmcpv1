@@ -406,3 +406,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 @media (max-width: 640px) { .jarvis-topics-layout { grid-template-columns: 1fr; } }
 
 .tab-hidden *, .tab-hidden *::before, .tab-hidden *::after { animation-play-state: paused !important; }
+
+.agent-rename { display: flex; gap: 8px; margin: 0 0 12px; }
+.agent-rename input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06); color: inherit; font: inherit; }
+.agent-rename button { padding: 7px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.1); color: inherit; font: inherit; cursor: pointer; }
