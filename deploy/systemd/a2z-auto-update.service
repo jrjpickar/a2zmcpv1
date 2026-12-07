@@ -1,5 +1,5 @@
 [Unit]
-Description=A2Z MCP: follow the published Netlify deploy (download, build, swap, health check, roll back on failure)
+Description=A2Z MCP: follow GitHub main or the Netlify deploy (download, swap, health check, roll back on failure)
 After=network-online.target docker.service
 Wants=network-online.target
 

@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Keeps the VM on the same commit as the published Netlify deploy. Run by a2z-auto-update.timer every 2 minutes (a run with no new deploy is one small request).
-# The VM has no stable public address (Quick Tunnel names change), so it polls Netlify instead of receiving a webhook.
-#   1. Read /version.json from the live Netlify site (written at build time by scripts/write-version.mjs). Exit if its
-#      commit is the running one or the last failed one. A rollback in Netlify (publish an older deploy) is followed too.
+# Keeps the VM on the commit it follows. Run by a2z-auto-update.timer every 2 minutes (a run with nothing new is one small request).
+# The VM has no stable public address (Quick Tunnel names change), so it polls instead of receiving a webhook.
+#   1. Find the commit to run. FOLLOW=github: the newest commit on main whose "Deploy to VM" CI run passed, so a
+#      commit to main reaches the VM once CI has tested it. FOLLOW=netlify (default): /version.json of the live
+#      Netlify site (written at build time by scripts/write-version.mjs); a rollback in Netlify is followed too.
+#      Exit if that commit is the running one or the last failed one.
 #   2. Download that exact commit and its prebuilt CI images while the old container keeps serving.
 #   3. Swap files and image, restart, wait for /health. On failure restore the old files and image and record the
-#      commit as failed so it is not retried until a newer deploy is published.
+#      commit as failed so it is not retried until a newer commit arrives.
 # Settings: $A2Z_REPO/.autoupdate.env (mode 600, never passed to the container):
-#   NETLIFY_SITE_URL (https://<site>.netlify.app), GITHUB_REPO (owner/name), GITHUB_TOKEN, optional HC_DEPLOY_PING_URL
+#   FOLLOW (github or netlify, default netlify), NETLIFY_SITE_URL (https://<site>.netlify.app, netlify only),
+#   GITHUB_REPO (owner/name), GITHUB_TOKEN (Contents and Actions read-only), optional HC_DEPLOY_PING_URL
 # Run once by hand: sudo A2Z_REPO=/home/ubuntu/a2z-mcp /usr/local/bin/a2z-auto-update
 set -Eeuo pipefail
 # Never die silently: print the failing line and command.
@@ -25,11 +28,16 @@ KEEP=(.env .autoupdate.env .deploy-state .git node_modules data .a2z-jarvis-loca
 [ -f "$CONF" ] || { echo "Missing $CONF. Run deploy/setup-auto-update.sh first."; exit 1; }
 set -a; # shellcheck disable=SC1090
 . "$CONF"; set +a
-for name in NETLIFY_SITE_URL GITHUB_REPO GITHUB_TOKEN; do
+FOLLOW="${FOLLOW:-netlify}"
+[[ "$FOLLOW" == github || "$FOLLOW" == netlify ]] || { echo "FOLLOW must be github or netlify"; exit 1; }
+for name in GITHUB_REPO GITHUB_TOKEN; do
   [ -n "${!name:-}" ] || { echo "$name is empty in $CONF"; exit 1; }
 done
 [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "GITHUB_REPO must be owner/name"; exit 1; }
-[[ "$NETLIFY_SITE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "NETLIFY_SITE_URL must be https://host with no path"; exit 1; }
+if [ "$FOLLOW" = netlify ]; then
+  [ -n "${NETLIFY_SITE_URL:-}" ] || { echo "NETLIFY_SITE_URL is empty in $CONF"; exit 1; }
+  [[ "$NETLIFY_SITE_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "NETLIFY_SITE_URL must be https://host with no path"; exit 1; }
+fi
 
 mkdir -p "$STATE"
 exec 9>"$STATE/lock"
@@ -41,23 +49,46 @@ ping_hc() { # $1: "" for success or "/fail", $2: message
   curl -fsS -m 10 --retry 2 --data-raw "$2" "$HC_DEPLOY_PING_URL$1" >/dev/null || true
 }
 
-live=$(curl -fsS -m 20 -H 'Cache-Control: no-cache' "$NETLIFY_SITE_URL/version.json?t=$(date +%s)")
-parsed=$(python3 -c '
+if [ "$FOLLOW" = github ]; then
+  # Newest passing push or manual run of the CI workflow on main. Pull requests and other repositories never count.
+  runs=$(curl -fsS -m 20 -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$GITHUB_REPO/actions/workflows/deploy-vm.yml/runs?branch=main&status=success&per_page=20")
+  parsed=$(python3 -c '
+import json, sys
+repo = sys.argv[1].lower()
+for run in json.load(sys.stdin).get("workflow_runs", []):
+    if (run.get("head_branch") == "main" and run.get("event") in ("push", "workflow_dispatch")
+            and ((run.get("head_repository") or {}).get("full_name") or "").lower() == repo):
+        print(run.get("head_sha") or "-", "CI run " + str(run.get("id"))); break
+else:
+    print("-", "-")' "$GITHUB_REPO" <<<"$runs")
+  read -r SHA DEPLOY_ID <<<"$parsed"
+  if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "No passing CI run on main yet. Nothing to follow."
+    exit 0
+  fi
+  SOURCE="GitHub main"
+else
+  live=$(curl -fsS -m 20 -H 'Cache-Control: no-cache' "$NETLIFY_SITE_URL/version.json?t=$(date +%s)")
+  parsed=$(python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 print(d.get("commit") or "-", d.get("deployId") or "-")' <<<"$live")
-read -r SHA DEPLOY_ID <<<"$parsed"
-if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "The live Netlify deploy ($DEPLOY_ID) has no commit (manual or CLI deploy). Nothing to follow."
-  exit 0
+  read -r SHA DEPLOY_ID <<<"$parsed"
+  if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "The live Netlify deploy ($DEPLOY_ID) has no commit (manual or CLI deploy). Nothing to follow."
+    exit 0
+  fi
+  SOURCE="Netlify"
+  DEPLOY_ID="deploy $DEPLOY_ID"
 fi
 current=$(cat "$STATE/deployed" 2>/dev/null || true)
 [ "$SHA" = "$current" ] && exit 0
 if [ "$SHA" = "$(cat "$STATE/failed" 2>/dev/null || true)" ]; then
-  echo "Commit ${SHA:0:7} failed before. Waiting for a newer published deploy."
+  echo "Commit ${SHA:0:7} failed before. Waiting for a newer commit."
   exit 0
 fi
-echo "Netlify published ${SHA:0:7} (deploy $DEPLOY_ID). VM runs ${current:0:7}. Updating."
+echo "$SOURCE has ${SHA:0:7} ($DEPLOY_ID). VM runs ${current:0:7}. Updating."
 
 WORK=$(mktemp -d)
 swapped=0; done_ok=0; built=0
@@ -164,4 +195,4 @@ rm -f "$STATE/failed"
 $DOCKER image prune -f >/dev/null || true
 if [ -n "$INSTALL_PATH" ] && [ -f "$REPO/deploy/auto-update.sh" ]; then install -m 755 "$REPO/deploy/auto-update.sh" "$INSTALL_PATH" || true; fi
 echo "Healthy on ${SHA:0:7}."
-ping_hc "" "A2Z MCP updated to ${SHA:0:7} (Netlify deploy $DEPLOY_ID)."
+ping_hc "" "A2Z MCP updated to ${SHA:0:7} ($SOURCE, $DEPLOY_ID)."
