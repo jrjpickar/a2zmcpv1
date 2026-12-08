@@ -5,7 +5,7 @@ const MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 const cancelled = new Set();
 let tts = null;
 
-// WebGPU (the graphics chip) is several times faster than wasm; it needs the fp32 model (about 325 MB, cached once).
+// WebGPU (the graphics chip) is faster but adds a steady ~4.8 kHz whine, so the server only asks for it on opt-in.
 // Without a GPU, q8 on wasm. With cross-origin isolation (voice page headers) wasm runs multi-threaded.
 async function pick(device, dtype) {
   if (device === 'wasm') return { device: 'wasm', dtype: dtype || 'q8' };

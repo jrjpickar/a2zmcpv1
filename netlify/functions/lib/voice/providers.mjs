@@ -37,9 +37,10 @@ export { isNoiseTranscript } from '../../../../public/voice-noise.mjs';
 export function kokoroConfig(env) {
   const voice = env.VOICE_KOKORO_VOICE?.trim();
   if (!voice || !/^[a-z]{2}_[a-z]+$/.test(voice)) return null;
-  // Empty dtype lets the browser pick: fp32 on WebGPU, q8 on CPU. VOICE_KOKORO_DEVICE=wasm forces CPU.
+  // Empty dtype lets the browser pick: q8 on CPU, fp32 on WebGPU.
   const dtype = ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
-  const device = env.VOICE_KOKORO_DEVICE === 'wasm' ? 'wasm' : 'auto';
+  // CPU by default: WebGPU output carries a steady ~4.8 kHz whine under the speech. VOICE_KOKORO_DEVICE=webgpu opts in.
+  const device = env.VOICE_KOKORO_DEVICE === 'webgpu' ? 'auto' : 'wasm';
   return { engine: 'kokoro', voice, dtype, device };
 }
 

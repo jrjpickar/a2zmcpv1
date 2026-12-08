@@ -30,7 +30,7 @@ export function speechChunks(text) {
   return chunks.filter(chunk => /[a-z0-9]/i.test(chunk));
 }
 
-export function createKokoro({ voice, dtype = '', device = 'auto' }) {
+export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
   let worker = null, loaded = null, context = null, next = 0;
   const jobs = new Map();
 

@@ -58,6 +58,7 @@ GHL_MARKETPLACE_ALLOWED_USERS=
 
 # Optional in-browser Kokoro TTS. Empty voice leaves it disabled.
 VOICE_KOKORO_VOICE=
-# Empty selects fp32 on WebGPU or q8 on CPU.
+# Empty selects q8 on CPU (fp32 with webgpu).
 VOICE_KOKORO_DTYPE=
-VOICE_KOKORO_DEVICE=auto
+# CPU by default. webgpu is faster but adds a high-pitched whine under the voice.
+VOICE_KOKORO_DEVICE=

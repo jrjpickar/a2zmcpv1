@@ -6,7 +6,10 @@ import { isNoiseTranscript, kokoroConfig } from '../netlify/functions/lib/voice/
 test('kokoroConfig is off by default and validates voice and dtype', () => {
   assert.equal(kokoroConfig({}), null);
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'bad voice' }), null);
-  assert.deepEqual(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael' }), { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'auto' });
+  assert.deepEqual(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael' }), { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'wasm' });
+  // Whine regression: auto and unknown values stay on CPU; only explicit webgpu reaches the GPU path.
+  assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'auto' }).device, 'wasm');
+  assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'webgpu' }).device, 'auto');
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'wasm' }).device, 'wasm');
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DTYPE: 'fp32' }).dtype, 'fp32');
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DTYPE: 'nope' }).dtype, '');
