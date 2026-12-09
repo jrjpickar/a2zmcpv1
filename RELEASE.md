@@ -11,9 +11,8 @@ Both folders hold only the changed files, same paths as the repos.
 
 - Draft Email goes to the signed-in user's own Inbox mailbox (their session email). Senior admins get a "Save in" picker beside Draft Email to save it in a teammate's mailbox instead. Others are refused (403) if they try. If the Inbox is not updated, the Desk reports a mismatch instead of claiming success.
 
-## Inbox (a2zemails, separate deploy, branch local/inbox-draft-mailbox in work/inbox-wt)
-- Why: the Inbox saved every proposal draft to the one mailbox in MCP_IONOS_EMAIL. Draft Email for everyone would have put all drafts in that one box. Now `proposal-draft` honors header `X-A2Z-Draft-Mailbox`, only if that mailbox is in IONOS_ALLOWED_MAILBOXES and has its own entry in GHL_IONOS_MAILBOX_PASSWORDS. The response echoes `mailbox`.
-- Each teammate who will draft needs both entries. Without them the Desk says that mailbox is not set up.
+## Inbox (a2zemails, separate deploy, branch local/inbox-draft-mailbox)
+- Why: the Inbox saved every proposal draft to the one mailbox in MCP_IONOS_EMAIL. Now `proposal-draft` honors header `X-A2Z-Draft-Mailbox`. The mailbox must have access in the team directory: senior admins, IONOS_ALLOWED_MAILBOXES and mailboxes onboarded in Admin console > Team, minus offboarded ones. No password or env change is needed per user, since a draft is only stored. Otherwise 403. The response echoes `mailbox`.
 - Tests: full suite 120 pass (Node 24).
 
 ## Jose (a2zmcpv1, VM)
