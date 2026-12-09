@@ -1,0 +1,34 @@
+# Standalone speech service. Run it from its own folder on the VM (for example ~/a2z-tts), NOT inside the a2z-mcp repo folder:
+# the auto-update swaps that folder's files and would delete this one.
+#   docker compose up -d --build
+# Port 8880 is published on the VM's loopback only (for bench.sh). a2z-mcp reaches it as http://a2z-tts:8880/ over the shared network.
+services:
+  a2z-tts:
+    build: .
+    image: a2z-tts:latest
+    container_name: a2z-tts
+    restart: unless-stopped
+    environment:
+      TTS_VOICE: am_michael
+      TTS_SPEED: "1.25"
+      TTS_KEY: ${VOICE_TTS_KEY:-}
+    volumes:
+      - ./models:/models:ro
+    ports:
+      - "127.0.0.1:8880:8880"
+    networks: [a2z]
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 1.5
+    read_only: true
+    tmpfs: [/tmp:size=64m]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  a2z:
+    external: true
+    name: ${A2Z_NETWORK:-a2z-mcp_default}   # check the real name with: docker network ls

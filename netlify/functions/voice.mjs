@@ -3,7 +3,7 @@ import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-rea
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice } from './lib/voice/brain.mjs';
-import { isNoiseTranscript, kokoroConfig, readBody, reason, reasoningProviders, speechModes, synthesize, transcribe } from './lib/voice/providers.mjs';
+import { isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, speechPipe, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 
@@ -89,7 +89,7 @@ async function begin(request, body, env, store, openStore) {
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
   // Load the user directory now, so the first spoken turn does not pay for it.
   void loadDirectory({ env, openStore }).catch(() => {});
-  return json({ token, expires, stt: speechModes(env), tts: kokoroConfig(env) });
+  return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
 }
 
 function turnInput(body) {
@@ -130,6 +130,32 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
     if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
   }
+  // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
+  const streamAudio = emit && body.speak === true && body.audioStream === true && ttsStreaming(env);
+  function openPipe() {
+    const started = performance.now();
+    const state = { firstMs: null };
+    const pipe = speechPipe(ctx, chunk => {
+      state.firstMs ??= Math.round(performance.now() - started);
+      emit({ type: 'audio', kind: 'answer', ...chunk });
+    }, { before: currentTurn });
+    return { pipe, state };
+  }
+  async function finishPipe({ pipe, state }) {
+    const { sent, complete } = await pipe.finish();
+    return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: state.firstMs };
+  }
+  async function audioOut(answer) {
+    if (body.speak !== true) return { audio: null };
+    if (!streamAudio) return { audio: await synthesize(ctx, answer) };
+    const started = performance.now();
+    let firstMs = null;
+    const { sent, complete } = await synthesizeStream(ctx, answer, chunk => {
+      firstMs ??= Math.round(performance.now() - started);
+      emit({ type: 'audio', kind: 'answer', ...chunk });
+    }, { before: currentTurn });
+    return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: firstMs };
+  }
   try {
     await charge(store, env, 'turn');
     await currentTurn();
@@ -150,7 +176,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const context = session.deskActor === operator ? session.deskContext : null;
     const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
     const ack = emit ? ackFor(transcript, { lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
-    if (ack) emit({ type: 'ack', text: ack });
+    if (ack) {
+      emit({ type: 'ack', text: ack });
+      if (streamAudio) void synthesize(ctx, ack).then(audio => audio && emit({ type: 'audio', kind: 'ack', seq: 0, text: ack, audio })).catch(() => {});
+    }
     const deskStarted = performance.now();
     const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
     const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
@@ -173,20 +202,23 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       }));
       const storageMs = Math.round(performance.now() - storageStarted);
       const ttsStart = performance.now();
-      const audio = body.speak === true ? await synthesize(ctx, desk.answer) : null;
+      const { audio, ...spoken } = await audioOut(desk.answer);
       await currentTurn();
-      return json({ answer: desk.answer, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio,
+      return json({ answer: desk.answer, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio, ...spoken,
         deskLinks: desk.links,
-        timings: { sttMs, ttsMs: audio ? Math.round(performance.now() - ttsStart) : null,
+        timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
     emit?.({ type: 'ack', text: 'Let me pull that up.' });
-    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
+    // With audio streaming on, sentences are spoken while the reply is still being written.
+    const live = streamAudio ? openPipe() : null;
+    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn, ...(live && { onSentence: text => live.pipe.push(text) }) },
+      transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
     const ttsStart = performance.now();
-    const audio = body.speak === true ? await synthesize(ctx, result.answer) : null;
+    const { audio, ...spoken } = live?.pipe.count ? await finishPipe(live) : await audioOut(result.answer);
     await currentTurn();
-    return json({ ...result, transcript, audio, timings: { ...result.timings, sttMs, ttsMs: audio ? Math.round(performance.now() - ttsStart) : null } });
+    return json({ ...result, transcript, audio, ...spoken, timings: { ...result.timings, sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
   } catch (error) {
     if (controller.signal.aborted || request.signal.aborted) throw fault(409, 'Voice turn interrupted.');
     if (signal.aborted && !error.status) throw fault(504, 'Voice turn timed out.');
@@ -241,7 +273,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
       const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
-      return json({ expires, stt: speechModes(env), tts: kokoroConfig(env) });
+      return json({ expires, stt: speechModes(env), tts: ttsConfig(env) });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
     if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore) : await turn(request, body, env, store, key, fetchImpl, openStore);

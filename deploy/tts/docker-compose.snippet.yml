@@ -1,0 +1,20 @@
+# Add under services: in the compose file on the 4 GB / 2 vCPU VM (checked 2026-12-09: about 2.9 GB free, containers idle).
+  a2z-tts:
+    build: ./deploy/tts
+    image: a2z-tts:latest
+    container_name: a2z-tts
+    restart: unless-stopped
+    environment:
+      TTS_VOICE: am_michael
+      TTS_SPEED: "1.25"
+      TTS_KEY: ${VOICE_TTS_KEY:-}
+    volumes:
+      - ./deploy/tts/models:/models:ro
+    mem_limit: 1536m          # raise or lower after the benchmark
+    memswap_limit: 1536m      # no swap: swapping makes speech stutter
+    cpus: 1.5                 # leaves half a core for a2z-mcp and LCP
+    read_only: true
+    tmpfs: [/tmp:size=64m]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # No ports: published. a2z-mcp reaches it at http://a2z-tts:8880/ on the compose network.
