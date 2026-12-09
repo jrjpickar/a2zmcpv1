@@ -133,9 +133,13 @@ test('Slack worker: DM goes through JARVIS, keeps the thread, ignores strangers,
   const post1 = slack.find(s => s.method === 'chat.postMessage');
   assert.equal(post1.body.text, 'Wins are 4.');
   assert.equal(post1.body.channel, 'D1');
+  assert.equal(post1.body.thread_ts, '1.1', 'a DM reply goes in a thread under the message');
   await work({ type: 'message', channel_type: 'im', user: 'U0OWNER1', text: 'systems: and proposals?', channel: 'D1', ts: '1.2' });
   const groqCalls = p.calls.filter(c => c.url.includes('groq'));
   assert.ok(groqCalls.at(-1).body.messages.some(m => m.role === 'assistant' && m.content === 'Wins are 4.'), 'second turn sees the first answer');
+  assert.equal(slack.filter(s => s.method === 'chat.postMessage').at(-1).body.thread_ts, '1.2');
+  await work({ type: 'message', channel_type: 'im', user: 'U0OWNER1', text: 'systems: and leads?', channel: 'D1', ts: '1.25', thread_ts: '1.1' });
+  assert.equal(slack.filter(s => s.method === 'chat.postMessage').at(-1).body.thread_ts, '1.1', 'a reply inside a thread stays in it');
   await work({ type: 'reaction_added', user: 'U0OWNER1', reaction: '+1', item: { type: 'message', channel: 'D1', ts: '99.1' } });
   assert.ok(slack.some(s => s.method === 'reactions.add' && s.body.name === 'brain'));
   await work({ type: 'message', channel_type: 'im', user: 'U0OWNER1', text: 'help', channel: 'D1', ts: '1.3' });

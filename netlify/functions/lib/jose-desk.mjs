@@ -25,7 +25,7 @@ const greeting = '(?:(?:hey|hi|hello|yo|ok(?:ay)?)[,\\s]+)*';
 const question = new RegExp('^\\s*' + greeting + '(?:jose[,\\s]+)?(?:how|what|which|when|why|who|did|does|is|are|were|was|show|list|count)\\b', 'i');
 
 export function addressIn(text) {
-  const full = /\b\d{1,6}\s+(?:[\p{L}\p{N}.'#-]+\s+){1,9}(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|court|ct|place|pl|highway|hwy|way|parkway|pkwy)\b\.?(?:\s*,\s*[\p{L} .'-]+(?:\s*,\s*[A-Z]{2}\s*\d{5}(?:-\d{4})?)?)?/iu.exec(text);
+  const full = /(?<![#\w])\d{1,6}\s+(?:(?!\d+\s)[\p{L}\p{N}.'#-]+\s+){1,9}(?:street|st|avenue|ave|boulevard|blvd|road|rd|drive|dr|lane|ln|court|ct|place|pl|highway|hwy|way|parkway|pkwy)\b\.?(?:\s*,\s*[\p{L} .'-]+(?:\s*,\s*[A-Z]{2}\s*\d{5}(?:-\d{4})?)?)?/iu.exec(text);
   return full?.[0].trim() || /^(?:(?:it(?:'s| is)|the address is)\s+)?(\d{1,6}\s+[\p{L}][\p{L}\p{N}.' -]{1,65})[?.!]?$/iu.exec(text)?.[1] || '';
 }
 
@@ -98,7 +98,8 @@ const intents = {
     /\b(?:contacted|proposal in progress|co in progress|in progress|reopen)\b/i.test(text) && !/\bwork in progress\b/i.test(text),
   texts: text => /\b(?:texts?|sms|text messages?)\b/i.test(text) && !/\be-?mails?\b/i.test(text),
   change: text => !question.test(text) && /\b(?:change[- ]?orders?|c\.?\s?o\.?)\b/i.test(text) &&
-    (/\b(?:draft|create|make|start|write|open|new|add|put in|do)\b/i.test(text) || /\b(?:change[- ]?order|c\.?\s?o\.?)\s+(?:on|for|at)\b/i.test(text)),
+    (/\b(?:draft|create|make|start|write|open|new|add|put in|do)\b/i.test(text) || /\b(?:change[- ]?order|c\.?\s?o\.?)\s+(?:on|for|at)\b/i.test(text) ||
+      /^\s*(?:no[,.\s]+)?(?:i|we) mean\b/i.test(text)),
   lookup: text => /\b(?:look ?up|pull up|find|check on|where(?:'s| is| are we on)|what(?:'s| is) the (?:stage|status))\b/i.test(text) &&
     /\b\d{2,6}\s+[a-z]/i.test(text) && !/\b(?:e-?mails?|inbox|texts?|sms)\b/i.test(text),
   proposal: text => !question.test(text) && ((/\b(?:proposal|estimate|bid)\b/i.test(text) && /\b(?:start|begin|kick off|work on|open|get going on|run)\b/i.test(text)) ||
@@ -194,7 +195,7 @@ function readback(preview, args, voice = false) {
     // Spoken: the facts that matter, nothing to scroll back to.
     if (preview.action === 'generate_proposal') {
       const blanks = (preview.missing || []).map(name => String(name).replace(/_/g, ' '));
-      return 'Ready to generate ' + (preview.isChangeOrder ? 'the CO' : 'the proposal') + ' for ' + preview.jobName + ', ' + usd(preview.total) + '. It posts in Slack for review.' +
+      return 'Ready to generate ' + (preview.isChangeOrder ? 'the CO' : 'the proposal') + ' for ' + preview.jobName + ', ' + usd(preview.total) + (preview.priceSet ? ' at your price' : '') + '. It posts in Slack for review.' +
         (blanks.length ? " It's missing " + blanks.join(' and ') + '.' : '') + ' Say confirm, or cancel.';
     }
     if (preview.action === 'fill_cost_sheet') return 'Ready to fill the cost sheet for ' + preview.jobName + ', bid ' + usd(preview.bid) + '. Say confirm, or cancel.';
@@ -223,7 +224,8 @@ function readback(preview, args, voice = false) {
     const what = preview.isChangeOrder ? 'the CO document' : 'the proposal';
     const from = preview.source === 'draft' ? 'the saved proposal draft' : preview.source === 'auto estimate' ? 'the Auto Estimate' : 'the ' + preview.source;
     const blanks = (preview.missing || []).map(name => String(name).replace(/_/g, ' '));
-    return "I'm ready to generate " + what + ' for ' + preview.jobName + ' (' + (preview.stage || 'unknown stage') + '), ' + usd(preview.total) + ' from ' + from +
+    return "I'm ready to generate " + what + ' for ' + preview.jobName + ' (' + (preview.stage || 'unknown stage') + '), ' + usd(preview.total) +
+      (preview.priceSet ? ' (your price' + (preview.previousTotal ? ', was ' + usd(preview.previousTotal) : '') + ')' : '') + ' from ' + from +
       (preview.estimateNumber ? ', estimate ' + preview.estimateNumber : '') + ". It'll move to " + preview.target + ', then Make builds the document and posts it in Slack for review.' +
       (preview.revision ? " It's already been generated, so this makes a fresh revision." : '') +
       (blanks.length ? " Heads up, it's missing " + blanks.join(' and ') + ', so ' + (blanks.length === 1 ? 'that' : 'those') + " will be blank in the document." : '') +
@@ -266,7 +268,7 @@ const FIELD_WORDS = [[/company\s*name.*email|company or email/i, "the GC's compa
 const fieldWord = name => FIELD_WORDS.find(([pattern]) => pattern.test(String(name)))?.[1] || String(name).replace(/_/g, ' ');
 const joinWords = list => list.length < 3 ? list.join(' and ') : list.slice(0, -1).join(', ') + ', and ' + list.at(-1);
 // After a step that leads to the document, "ok now make it" means generate that same record, not draft another one.
-const nextIsGenerate = (ctx, jobId) => (jobId ? { joseIntent: 'generate', joseAt: ctx.now(), jobId } : undefined);
+const nextIsGenerate = (ctx, jobId, price) => (jobId ? { joseIntent: 'generate', joseAt: ctx.now(), jobId, ...(price ? { josePrice: price } : {}) } : undefined);
 const leadState = (ctx, args) => ({ joseIntent: 'lead', joseAt: ctx.now(), ...(args ? { joseLead: args } : {}) });
 
 async function previewLead(args, ctx) {
@@ -321,7 +323,7 @@ async function confirm(pending, ctx) {
       return { answer: data.documentStarted ? "On it. Make is building it, and it'll show up in Slack." : "Make didn't start it. Say regenerate to try again.", pending: null };
     }
     if (pending.action === 'draft_change_order') {
-      return { answer: 'Done. I created ' + data.changeOrderName + ' at Customer Requested, due ' + day(data.dueDate) + (data.dueDateSaved === false ? " (the due date didn't save, so set it in the Desk)" : '') + '. You can open the Desk to price it and generate the CO.', pending: null, state: nextIsGenerate(ctx, data.changeOrderId) };
+      return { answer: 'Done. I created ' + data.changeOrderName + ' at Customer Requested, due ' + day(data.dueDate) + (data.dueDateSaved === false ? " (the due date didn't save, so set it in the Desk)" : '') + '. ' + (pending.price ? 'Say generate it and I will use ' + usd(pending.price) + '.' : 'Say generate it at a price, like generate it at 3k, or price it in the Desk.'), pending: null, state: nextIsGenerate(ctx, data.changeOrderId, pending.price) };
     }
     if (pending.action === 'describe_change_order') return { answer: 'Done. I updated the change on ' + data.jobName + '.', pending: null, state: nextIsGenerate(ctx, pending.args.jobId) };
     if (pending.action === 'fill_cost_sheet') {
@@ -368,18 +370,57 @@ async function texts(text, ctx) {
     data.messages.map(m => (m.direction === 'outbound' ? 'A2Z' : data.contact.contactName) + ', ' + when(m.at) + ': ' + clean(m.body, ctx.voice ? 200 : 500)).join('. ') + '.';
 }
 
+// A held change order draft takes its wording from a short follow-up: "write it as Remove additional walls",
+// "the change is the extra back wall". Fixed patterns only, so a question never rewrites the draft.
+const unquote = value => value.trim().replace(/^["“'‘]+|["”'’]+$/g, '').replace(/[.!]+$/, '').trim();
+export function changeEdit(text) {
+  const t = String(text || '').trim();
+  if (!t || question.test(t) || addressIn(t)) return '';
+  const lead = '^(?:(?:ok(?:ay)?|yeah|yes|yep|and|so|actually|please)[,\\s]+)*';
+  const found = new RegExp(lead + '(?:jose[,\\s]+)?(?:please\\s+)?(?:write|put|save|set|make|call|name|label|word|describe|list)\\s+(?:it|this|that|the change(?: order)?|the description|the scope)\\s+(?:as|to|:)\\s*([\\s\\S]+)$', 'i').exec(t)?.[1]
+    || new RegExp(lead + '(?:the )?(?:change|scope|description)\\s+(?:is|was|should be|will be)\\s*:?\\s*([\\s\\S]+)$', 'i').exec(t)?.[1]
+    || new RegExp(lead + '(?:change|switch) (?:it|this|that) to\\s+([\\s\\S]+)$', 'i').exec(t)?.[1]
+    || new RegExp(lead + '(?:it\'?s|it is) (?:for|about)\\s+([\\s\\S]+)$', 'i').exec(t)?.[1] || '';
+  return clean(unquote(found), 2000);
+}
+// "at 3k", "$3,000", "for 2500 dollars". The Desk contract has no price argument, so Jose says so instead of dropping or inventing it.
+export function priceIn(text) {
+  const m = /(?:\$\s?(\d[\d,]*(?:\.\d+)?)\s?(k)?|\b(\d[\d,]*(?:\.\d+)?)\s?(k)\b|\b(\d[\d,]*(?:\.\d+)?)\s?(?:dollars|bucks)\b)/i.exec(String(text || ''));
+  if (!m) return 0;
+  const n = Number((m[1] || m[3] || m[5]).replace(/,/g, ''));
+  return Math.round(n * (m[2] || m[4] ? 1000 : 1)) || 0;
+}
+const priceHeld = amount => amount ? " I'll use " + usd(amount) + ' as the price when you generate it.' : '';
+const CONFIRM_HELD = /^\s*(?:(?:ok(?:ay)?|yeah|yes|yep|yup|sure|please)[,\s]+)*(?:confirm(?:ed)?|do it|go ahead|looks good|sounds good|that works|approved?|create it|start it|yes|yeah|yep|yup)[\s.!]*$/i;
+
 // ctx: { env, fetchImpl, signal, actor, access: { admin, mailbox }, extract(text) -> object, voice, now }
 // Returns null when the request is not for this handler, else { answer, pending }.
 // pending: the stored preview (or null to clear it). The caller saves it per session or per user.
 export async function joseDesk(text, pending, input) {
   const ctx = { now: Date.now, ...input };
   const live = pending && pending.expires > ctx.now() ? pending : null;
-  const confirmed = ctx.scoped ? /^(?:confirm|yes[, ]+confirm)[.!]?$/i.test(text.trim()) : confirmWords.test(text);
+  const confirmed = ctx.scoped ? CONFIRM_HELD.test(text) : confirmWords.test(text);
   if (live && confirmed) {
     if (!ctx.access?.admin) return { answer: "I can only do that for admins.", pending: null };
     return confirm(live, ctx);
   }
   if (live && cancelWords.test(text)) return { answer: "No problem, I canceled that. I didn't create anything.", pending: null };
+  if (live?.action === 'draft_change_order' && ctx.access?.admin) {
+    const detected = detectIntent(text);
+    const edited = detected ? '' : changeEdit(text);
+    if (edited) {
+      try {
+        const next = await previewAction('draft_change_order', { ...live.args, description: edited }, ctx);
+        return { ...next, pending: next.pending || live, state: ctx.lastState || undefined };
+      } catch (error) {
+        if (ctx.signal?.aborted) throw error;
+        return { answer: "I couldn't update the draft. Nothing was created.", pending: live };
+      }
+    }
+    if (['generate', 'fill', 'proposal'].includes(detected)) {
+      return { answer: "That change order isn't created yet. I'm holding the draft. Say confirm to create it, then I can fill the cost sheet and generate the CO. Or tell me the change and I'll update the draft." + priceHeld(priceIn(text)), pending: priceIn(text) ? { ...live, price: priceIn(text) } : live, state: ctx.lastState || undefined };
+    }
+  }
   const follow = followUpIntent(text, ctx.lastState, ctx.now());
   let intent = detectIntent(text) || follow;
   // "Just create the opportunity, don't write it yet" right after a change order or estimate means that request,
@@ -423,12 +464,14 @@ export async function joseDesk(text, pending, input) {
     if (intent === 'describe' && !change) return { answer: "What changed? You can say it like: the change on change order 1 for 123 Main is the extra back wall.", pending: live };
     const target = intent === 'stage' ? stageTarget(text) : '';
     if (intent === 'stage' && !target) return { answer: "Which stage? I can move it to Contacted, Proposal In Progress or CO in Progress.", pending: live };
+    // "at 3k" in this message, or the price heard while the draft was held, for the same record.
+    const priceFor = id => priceIn(text) || (ctx.lastState?.josePrice && ctx.lastState.jobId === id && Number(ctx.lastState.joseAt) > ctx.now() - FOLLOW_MS ? ctx.lastState.josePrice : 0);
     const actionFor = (picked) => {
       if (intent === 'change') return ['draft_change_order', { jobId: picked.id, description: change || 'TBD', requestedBy: clean(ctx.actorName || ctx.actor, 120) }];
       if (intent === 'proposal') return ['start_proposal', { jobId: picked.id }];
       if (intent === 'describe') return ['describe_change_order', { jobId: picked.id, description: change }];
       if (intent === 'fill') return ['fill_cost_sheet', { jobId: picked.id }];
-      if (intent === 'generate') return ['generate_proposal', { jobId: picked.id }];
+      if (intent === 'generate') return ['generate_proposal', { jobId: picked.id, ...(priceFor(picked.id) ? { total: String(priceFor(picked.id)) } : {}) }];
       // "in progress" alone: the Desk reads it as CO in Progress on a change order, Proposal In Progress on a job.
       return ['move_stage', { jobId: picked.id, stage: target === 'in_progress_any' ? 'in_progress' : target }];
     };

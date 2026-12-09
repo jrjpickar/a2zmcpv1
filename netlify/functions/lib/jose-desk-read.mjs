@@ -38,7 +38,7 @@ export function projectIn(text) {
   const target = /\b(?:for|on|of|about|at)\s+(?:our\s+|the\s+)?(.+)$/i.exec(t)?.[1]
     || /^(?:what(?:'s| is) (?:the )?(?:status (?:of|on) )?|how(?:'s| is) |where (?:are we on|is) |(?:please )?(?:check on|look up|find|open|view|show(?: me)?|pull up) )(?:our |the )?(.+)$/i.exec(t)?.[1]
     || /^(?:our |the )?(.+?)\s+(?:job|bid|proposal|estimate)(?:\s+status)?$/i.exec(t)?.[1];
-  if (!target || /^(?:(?:it|this|that)(?: one| job| bid| proposal)?|(?:the )?(?:proposal|estimate|cost sheet|job|bid|takeoffs?|status|(?:bid )?due date|deadline|evaluation date|scheduled date|last updated|dates|timeline|change orders?|pdf|links?|preliminary notice)(?: for (?:it|this|that))?)$/i.test(target)) return '';
+  if (!target || /^(?:me|us|you|him|her|them|now|today|tomorrow|later|\$?\d[\d,.]*\s?(?:k|dollars|bucks)?)$/i.test(target.trim()) || /^(?:(?:it|this|that)(?: one| job| bid| proposal)?|(?:the )?(?:proposal|estimate|cost sheet|job|bid|takeoffs?|status|(?:bid )?due date|deadline|evaluation date|scheduled date|last updated|dates|timeline|change orders?|pdf|links?|preliminary notice)(?: for (?:it|this|that))?)$/i.test(target)) return '';
   return target.replace(/\s+(?:bid|job|project|proposal|estimate)(?:\s+in\b.*|\s+status)?$/i, '')
     .replace(/\s+in\s+[^,]+$/i, '').trim().slice(0, 250);
 }

@@ -101,8 +101,10 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
   async function handleMessage(event) {
     const store = await openStore();
     const dm = event.channel_type === 'im';
-    const thread = dm ? null : event.thread_ts || event.ts;
-    const convKey = keyFor('conv', event.channel, thread || 'dm');
+    // Replies always land in a Slack thread under the message, DMs included. A DM keeps one JARVIS chat across its
+    // Slack threads, so a new top-level message still has the job, pending draft and confirm from the last one.
+    const thread = event.thread_ts || event.ts;
+    const convKey = keyFor('conv', event.channel, dm ? 'dm' : thread);
     const conv = await readJSON(store, convKey, { threads: {}, plan: null });
     const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false, unfurl_media: false });
     if (parseMessage(event.text).command === 'admin-link') {
