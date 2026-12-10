@@ -6,7 +6,6 @@
     restart: unless-stopped
     environment:
       TTS_VOICE: am_michael
-      TTS_SPEED: "1.25"
       TTS_KEY: ${VOICE_TTS_KEY:-}
     volumes:
       - ./deploy/tts/models:/models:ro

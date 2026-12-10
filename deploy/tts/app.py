@@ -11,10 +11,6 @@ MODEL = os.environ.get("TTS_MODEL", "/models/kokoro-v1.0.int8.onnx")
 VOICES = os.environ.get("TTS_VOICES", "/models/voices-v1.0.bin")
 DEFAULT_VOICE = os.environ.get("TTS_VOICE", "am_michael")
 KEY = os.environ.get("TTS_KEY", "")
-try:
-    SPEED = min(2.0, max(0.5, float(os.environ.get("TTS_SPEED", "1.25"))))  # Kokoro speech rate, 1.0 = normal
-except ValueError:
-    SPEED = 1.25
 
 app = FastAPI()
 kokoro = Kokoro(MODEL, VOICES)
@@ -37,7 +33,7 @@ def speak(body: Speak, authorization: str = Header(default="")):
     if KEY and authorization != "Bearer " + KEY:
         raise HTTPException(401, "Unauthorized")
     with lock:
-        samples, rate = kokoro.create(body.text, voice=body.voice, speed=SPEED, lang="en-us")
+        samples, rate = kokoro.create(body.text, voice=body.voice, speed=1.0, lang="en-us")
     pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
     out = io.BytesIO()
     with wave.open(out, "wb") as wav:

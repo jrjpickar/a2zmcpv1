@@ -3,7 +3,7 @@ import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-rea
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice } from './lib/voice/brain.mjs';
-import { isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, speechPipe, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
+import { isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 
@@ -132,19 +132,6 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   }
   // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
   const streamAudio = emit && body.speak === true && body.audioStream === true && ttsStreaming(env);
-  function openPipe() {
-    const started = performance.now();
-    const state = { firstMs: null };
-    const pipe = speechPipe(ctx, chunk => {
-      state.firstMs ??= Math.round(performance.now() - started);
-      emit({ type: 'audio', kind: 'answer', ...chunk });
-    }, { before: currentTurn });
-    return { pipe, state };
-  }
-  async function finishPipe({ pipe, state }) {
-    const { sent, complete } = await pipe.finish();
-    return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: state.firstMs };
-  }
   async function audioOut(answer) {
     if (body.speak !== true) return { audio: null };
     if (!streamAudio) return { audio: await synthesize(ctx, answer) };
@@ -210,13 +197,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
     emit?.({ type: 'ack', text: 'Let me pull that up.' });
-    // With audio streaming on, sentences are spoken while the reply is still being written.
-    const live = streamAudio ? openPipe() : null;
-    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn, ...(live && { onSentence: text => live.pipe.push(text) }) },
-      transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
+    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
     const ttsStart = performance.now();
-    const { audio, ...spoken } = live?.pipe.count ? await finishPipe(live) : await audioOut(result.answer);
+    const { audio, ...spoken } = await audioOut(result.answer);
     await currentTurn();
     return json({ ...result, transcript, audio, ...spoken, timings: { ...result.timings, sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
   } catch (error) {

@@ -10,9 +10,9 @@ services:
     restart: unless-stopped
     environment:
       TTS_VOICE: am_michael
-      TTS_SPEED: "1.25"
       TTS_KEY: ${VOICE_TTS_KEY:-}
     volumes:
+      NUMBA_CACHE_DIR: /tmp/numba   # read_only rootfs: numba needs a writable cache or the container crash-loops
       - ./models:/models:ro
     ports:
       - "127.0.0.1:8880:8880"
@@ -21,7 +21,7 @@ services:
     memswap_limit: 1536m
     cpus: 1.5
     read_only: true
-    tmpfs: [/tmp:size=64m]
+    tmpfs: ["/tmp:size=64m,exec"]   # exec: numba/librosa load compiled cache from /tmp
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     logging:

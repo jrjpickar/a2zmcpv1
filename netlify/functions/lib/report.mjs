@@ -120,19 +120,44 @@ async function readSources(env, today) {
   return Object.fromEntries(await Promise.all(Object.entries(tasks).map(async ([name, task]) => [name, await task])));
 }
 
-function cachedSources(env, today) {
-  const previous = cache.get(env);
-  if (previous?.today === today && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) return previous.promise;
-  const record = { today, finishedAt: null };
+// Stale-while-revalidate on the VM (A2Z_STORE_DIR set; REPORT_STALE_MS overrides, 0 turns it off). Past the 90 s
+// window the last good read is served at once and one background refresh runs, so a voice turn never waits on the
+// slowest source (GoHighLevel pages through every won deal). Data older than the stale limit, or from another day,
+// is never served: that turn waits for a fresh read. A failed refresh keeps the last good read until it ages out.
+const staleLimit = env => {
+  const set = Number(env.REPORT_STALE_MS);
+  return env.REPORT_STALE_MS !== undefined && env.REPORT_STALE_MS !== '' && Number.isFinite(set) && set >= 0 ? set : env.A2Z_STORE_DIR ? 600_000 : 0;
+};
+
+function startRead(env, today, kept) {
+  const record = { today, finishedAt: null, kept };
   record.promise = readSources(env, today).then(result => {
     record.finishedAt = Date.now();
+    record.kept = null;
     return result;
   }).catch(error => {
-    if (cache.get(env) === record) cache.delete(env);
+    if (cache.get(env) === record) {
+      if (kept) cache.set(env, kept); else cache.delete(env);
+    }
     throw error;
   });
   cache.set(env, record);
-  return record.promise;
+  return record;
+}
+
+function cachedSources(env, today) {
+  const previous = cache.get(env);
+  const limit = ttl + staleLimit(env);
+  // A refresh is running over a last good read: keep serving that read until the refresh lands or the read ages out.
+  const base = previous?.kept ?? previous;
+  const usable = base?.today === today && base.finishedAt && Date.now() - base.finishedAt < limit;
+  if (previous?.today === today && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) {
+    return previous.kept && usable ? previous.kept.promise : previous.promise;
+  }
+  const record = startRead(env, today, usable ? base : null);
+  if (!usable) return record.promise;
+  record.promise.catch(() => {});
+  return base.promise;
 }
 
 export async function report(input = {}, env = process.env, now = new Date()) {

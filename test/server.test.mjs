@@ -164,3 +164,14 @@ test('server serves every module the dashboard imports', async t => {
   for (const name of names) assert.equal((await fetch(server.base + '/' + name, { headers: { 'x-a2z-key': key } })).status, 200, name);
   assert.equal((await fetch(server.base + '/../package.json', { headers: { 'x-a2z-key': key } })).status, 404);
 });
+
+test('voice page assets load without sign-in while app files and the dashboard stay protected', async t => {
+  const server = await start();
+  t.after(server.stop);
+  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/voice.css', '/styles.css']) {
+    assert.equal((await fetch(server.base + file)).status, 200, file);
+  }
+  for (const file of ['/app.js', '/intel.mjs', '/api/metrics']) {
+    assert.equal((await fetch(server.base + file)).status, 401, file);
+  }
+});

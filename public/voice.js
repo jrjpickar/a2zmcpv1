@@ -1,5 +1,6 @@
 import { createKokoro } from './kokoro-tts.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
+import { createChunkPlayer } from './voice-chunks.mjs';
 
 const panel = `
   <h1 id="voice-title">Call Brain</h1>
@@ -46,7 +47,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const form = root.querySelector('form');
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
-  let modes = [], history = [], preset = getPreset(), kokoro = null;
+  let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
 
   const status = text => { get('status').textContent = text; };
   function controls() {
@@ -197,6 +198,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       }
       expires = response.expires;
       modes = response.stt;
+      serverTts = response.tts?.engine === 'server';
+      if (serverTts) {
+        audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+        void audioContext.resume().catch(() => {});
+      }
       if (response.tts?.engine === 'kokoro' && !kokoro) {
         const engine = kokoro = createKokoro(response.tts);
         void engine.unlock().catch(() => {});
@@ -303,12 +309,35 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     controls();
     let shown = Boolean(input.text);
     let ackJob = null;
+    let chunkJob = null, chunkOwner = null, answered = false, firstSoundMs = null;
+    function chunkPlayer() {
+      if (chunkJob) return chunkJob;
+      const job = chunkJob = createChunkPlayer({ context: audioContext, onStart: () => {
+        if (playback !== chunkOwner) return;
+        firstSoundMs = Math.round(performance.now() - at);
+        status('Speaking');
+        const line = get('timings');
+        if (line.textContent) line.textContent += ' · First sound ' + firstSoundMs + ' ms';
+      } });
+      chunkOwner = { stop: () => job.stop() };
+      playback = chunkOwner;
+      controls();
+      return job;
+    }
     const onEvent = event => {
       if (pending !== current) return;
       if (event.type === 'transcript' && !shown && event.text) {
         shown = true;
         addLine('You', event.text);
         status('Thinking…');
+      } else if (event.type === 'audio' && serverTts && audioContext && get('speak').checked && event.audio?.base64) {
+        // Server speech arrives in short pieces. They queue and play without gaps.
+        if (event.kind === 'ack' && answered) return;
+        if (event.kind === 'answer') {
+          spoken = answered ? spoken + ' ' + event.text : event.text;
+          answered = true;
+        } else spoken = event.text;
+        chunkPlayer().add(event.audio.base64);
       } else if (event.type === 'ack' && event.text && kokoro && get('speak').checked && !ackJob) {
         // A short spoken "on it" while the slow part runs. The real answer waits for it to finish.
         spoken = event.text;
@@ -320,7 +349,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       }
     };
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro }, { signal: current.controller.signal, onEvent });
+      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro, ...(serverTts ? { audioStream: true } : {}) }, { signal: current.controller.signal, onEvent });
       if (ackJob) await Promise.race([ackJob, new Promise(resolve => setTimeout(resolve, 4000))]);
       if (pending !== current) return;
       pending = null;
@@ -338,9 +367,19 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       else if (result.timings.deskMs != null) segments.push('Desk ' + result.timings.deskMs + ' ms', 'Storage ' + storageMs + ' ms');
       else if (mcpMs != null) segments.push('MCP ' + mcpMs + ' ms', 'Brain ' + reasoningMs + ' ms');
       if (ttsMs != null) segments.push('TTS ' + ttsMs + ' ms');
+      if (result.ttsFirstMs != null) segments.push('TTS first piece ' + result.ttsFirstMs + ' ms');
+      if (firstSoundMs != null) segments.push('First sound ' + firstSoundMs + ' ms');
       get('timings').textContent = segments.join(' · ');
+      if (chunkJob && result.audioChunks > 0) {
+        const owner = chunkOwner;
+        chunkJob.end();
+        void chunkJob.done.then(() => { if (playback === owner) { playback = null; idle(); } });
+        return;
+      }
+      chunkJob?.stop();
       speak(result, at);
     } catch (error) {
+      chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
       if (error.status === 401) return disconnect(error.message, true);

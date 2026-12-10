@@ -105,85 +105,17 @@ export async function transcribe(ctx, wav, modes) {
   }));
 }
 
-// Take the next speakable piece off the front of streamed text: a whole sentence, or (before anything was spoken)
-// the first clause once it has four words, so audio can start early. Returns [piece, rest] or null.
-export function takeSpeech(buffer, first) {
-  const sentence = buffer.match(/^(.*?[.!?]["')\]]*)\s+/s);
-  if (sentence) return [sentence[1], buffer.slice(sentence[0].length)];
-  const clause = first && buffer.match(/^((?:\S+\s+){3,}\S+[,;:])\s+/);
-  return clause ? [clause[1], buffer.slice(clause[0].length)] : null;
-}
-
-// Read an OpenAI-style event stream, handing finished sentences to ctx.onSentence while the rest is still being written.
-// A failure before anything was spoken throws so the next provider can try. After speech began, the spoken part stands.
-async function streamAnswer(ctx, response, state) {
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let line = '', answer = '', pending = '', bytes = 0;
-  const speak = text => { state.spoken = true; ctx.onSentence(text); };
-  const drain = () => {
-    for (let next = takeSpeech(pending, !state.spoken); next; next = takeSpeech(pending, !state.spoken)) {
-      pending = next[1];
-      speak(next[0]);
-    }
-  };
-  const read = raw => {
-    if (!raw.startsWith('data:')) return false;
-    const payload = raw.slice(5).trim();
-    if (payload === '[DONE]') return true;
-    let delta;
-    try { delta = JSON.parse(payload).choices?.[0]?.delta?.content; } catch { return false; }
-    if (typeof delta === 'string' && answer.length < 1600) {
-      answer += delta;
-      pending += delta;
-      drain();
-    }
-    return false;
-  };
-  let finished = false;
-  try {
-    while (!finished && answer.length < 1600) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > 128000) throw fault(413, 'Request too large.');
-      line += decoder.decode(value, { stream: true });
-      const lines = line.split('\n');
-      line = lines.pop();
-      for (const raw of lines) if (read(raw.trim())) { finished = true; break; }
-    }
-    if (!finished && line.trim()) read(line.trim());
-  } catch (error) {
-    ctx.signal.throwIfAborted();
-    if (!state.spoken) throw error;
-    return answer.trim().slice(0, 1600); // Speech already started: keep what was said, drop the unfinished tail.
-  } finally {
-    void reader.cancel().catch(() => {});
-  }
-  const tail = pending.trim();
-  if (tail) speak(tail);
-  if (!answer.trim()) throw new Error('Empty response');
-  return answer.trim().slice(0, 1600);
-}
-
-// ctx.onSentence is optional. When set, the reply is requested as an event stream and spoken sentence by sentence.
-// A provider that answers with plain JSON still works: the whole answer is passed on at once.
 export async function reason(ctx, messages) {
   const providers = reasoningProviders(ctx.env);
   if (!providers.length) throw fault(503, 'Configure an approved voice reasoning provider.');
-  const state = { spoken: false };
   return tryProviders(ctx, providers.map(([provider, key, model, url, options]) => async () => {
-    if (state.spoken) throw new Error('Already speaking');
     const response = await requestProvider(ctx, url, {
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model, messages, temperature: 0.2, ...options, ...(ctx.onSentence ? { stream: true } : {}),
+        model, messages, temperature: 0.2, ...options,
         [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', 256, 1024),
       }),
     });
-    if (ctx.onSentence && response.headers.get('content-type')?.includes('text/event-stream') && response.body) {
-      return { provider, answer: await streamAnswer(ctx, response, state) };
-    }
     const data = JSON.parse(await readBody(response, 128000));
     const answer = data.choices?.[0]?.message?.content?.trim();
     if (!answer) throw new Error('Empty response');
@@ -236,34 +168,4 @@ export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
     sent++;
   }
   return { sent, complete: true };
-}
-
-// Speak pieces as they arrive from the reply stream. Each piece is synthesized the moment it is pushed and sent in order.
-// A failed piece ends the reply there; nothing is skipped mid-sentence. finish() resolves to { sent, complete }.
-export function speechPipe(ctx, onChunk, { before } = {}) {
-  let count = 0, sent = 0, failed = false, chain = Promise.resolve();
-  return {
-    get count() { return count; },
-    push(text) {
-      for (const piece of speechChunks(text)) {
-        if (count >= 40) return;
-        const index = count++;
-        const job = failed ? Promise.resolve(null) : synthesize(ctx, piece).catch(() => null);
-        chain = chain.then(async () => {
-          const audio = await job;
-          if (failed) return;
-          ctx.signal.throwIfAborted();
-          await before?.();
-          if (!audio) { failed = true; return; }
-          onChunk({ seq: index, text: piece, audio });
-          sent++;
-        });
-        chain.catch(() => {}); // finish() reports the failure; this only avoids an unhandled rejection if nobody waits.
-      }
-    },
-    async finish() {
-      await chain;
-      return { sent, complete: !failed };
-    },
-  };
 }

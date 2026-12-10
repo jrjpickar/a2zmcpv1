@@ -184,3 +184,43 @@ test('MCP derives runway from the protected Ledger export and rejects a failed b
   assert.equal(failed.system.sources.ledger.status, 'ok');
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test('stale-while-revalidate serves the last good read past 90 s, refreshes once, and never serves data past the limit', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: now.getTime() });
+  const env = { ESTIMATING_URL: 'https://estimating.test', ESTIMATING_EXPORT_KEY: 'estimating-test-key', REPORT_STALE_MS: '300000' };
+  let release, failNext = false;
+  const gate = () => new Promise(resolve => { release = resolve; });
+  let hold = null;
+  const fetch = t.mock.method(globalThis, 'fetch', async raw => {
+    if (new URL(raw).hostname !== 'estimating.test') return Response.json({}, { status: 403 });
+    if (hold) await hold;
+    if (failNext) return Response.json({}, { status: 500 });
+    return Response.json({ version: 1, mainPipelineId: 'p', pipelines: [{ id: 'p', stages: [] }], opportunities: [] });
+  });
+  const feedCalls = () => fetch.mock.calls.filter(c => new URL(c.arguments[0]).hostname === 'estimating.test').length;
+  assert.equal((await report({}, env, now)).system.sources.estimating.status, 'ok');
+  assert.equal(feedCalls(), 1);
+
+  // 100 s later: past the 90 s window, inside the stale limit. Answer at once while the refresh is held open.
+  t.mock.timers.setTime(now.getTime() + 100_000);
+  hold = gate();
+  const stale = await report({}, env, now);
+  assert.equal(stale.system.sources.estimating.status, 'ok');
+  assert.equal(feedCalls(), 2);
+  await report({}, env, now); // a second turn during the refresh must not start another read
+  assert.equal(feedCalls(), 2);
+  release(); hold = null;
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  await report({}, env, now); // refreshed read is fresh again
+  assert.equal(feedCalls(), 2);
+
+  // A failed refresh keeps the last good read, then ages out past the limit and blocks on a fresh read.
+  t.mock.timers.setTime(now.getTime() + 200_000);
+  failNext = true;
+  assert.equal((await report({}, env, now)).system.sources.estimating.status, 'ok');
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.setTime(now.getTime() + 200_000 + 90_000 + 300_000 + 1);
+  const expired = await report({}, env, now);
+  assert.notEqual(expired.system.sources.estimating.status, 'ok');
+});
