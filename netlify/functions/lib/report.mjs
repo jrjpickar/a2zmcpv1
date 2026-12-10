@@ -1,13 +1,19 @@
+import { createHash } from 'node:crypto';
 import { recordMetrics } from './metric-history.mjs';
 import { ExposedError, number } from './http.mjs';
-import { cashBalance, containerPipelineId, exportFeed, makeAccount, wonSales, netlifyDeploy, siteKeys, source, twilioBalance } from './sources.mjs';
+import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
 import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace } from './metrics.mjs';
 import { appStore, SETTINGS_KEY } from './store.mjs';
 import { HISTORY_KEY, sourceState } from './source-history.mjs';
 import { coreEnabled, coreSql, wonSalesForRange } from './core-store.mjs';
 
-const cache = new WeakMap();
+// One entry per distinct configuration, not per env object: a caller that passes a copy of process.env must still hit
+// the same read. The key is a hash of the env contents (never logged), recomputed per call so late env changes count.
+const cache = new Map();
 const ttl = 90_000;
+const cacheKey = env => createHash('sha1').update(JSON.stringify(Object.entries(env).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))).digest('hex');
+// Sources objects whose metrics were already stored, per range, so a cached call does not write history again.
+const recorded = new WeakMap();
 
 // USE_CORE_STORAGE=true: won sales come from the shared core database (read only) instead of GoHighLevel.
 // Cached per env, Pacific day and date range for the same 90 seconds. A core failure is reported, never
@@ -110,7 +116,7 @@ async function readSources(env, today) {
     }),
     ledger,
     // Flag on: core read for the default month-to-date range. report() reads the requested range the same way.
-    ghl: useCore(env) ? coreSales(env, today, { from: today.slice(0, 7) + '-01', to: today }) : source(() => wonSales(env, signal)),
+    ghl: useCore(env) ? coreSales(env, today, { from: today.slice(0, 7) + '-01', to: today }) : source(() => wonSalesCached(env, signal)),
     twilio: source(() => twilioBalance(env, signal)),
     make: source(() => makeAccount(env, signal)),
     // Billing inputs saved on the Alerts page. Read with the other sources, so once per cache window.
@@ -129,41 +135,102 @@ const staleLimit = env => {
   return env.REPORT_STALE_MS !== undefined && env.REPORT_STALE_MS !== '' && Number.isFinite(set) && set >= 0 ? set : env.A2Z_STORE_DIR ? 600_000 : 0;
 };
 
-function startRead(env, today, kept) {
+function startRead(key, env, today, kept) {
   const record = { today, finishedAt: null, kept };
   record.promise = readSources(env, today).then(result => {
     record.finishedAt = Date.now();
     record.kept = null;
     return result;
   }).catch(error => {
-    if (cache.get(env) === record) {
-      if (kept) cache.set(env, kept); else cache.delete(env);
+    if (cache.get(key) === record) {
+      if (kept) cache.set(key, kept); else cache.delete(key);
     }
     throw error;
   });
-  cache.set(env, record);
+  cache.set(key, record);
   return record;
 }
 
-function cachedSources(env, today) {
-  const previous = cache.get(env);
-  const limit = ttl + staleLimit(env);
+// info (optional) receives the debug facts: state fresh|stale|miss, ageMs, staleEnabled, missReason.
+function cachedSources(env, today, info = {}) {
+  const key = cacheKey(env);
+  const previous = cache.get(key);
+  const stale = staleLimit(env);
+  const limit = ttl + stale;
   // A refresh is running over a last good read: keep serving that read until the refresh lands or the read ages out.
   const base = previous?.kept ?? previous;
-  const usable = base?.today === today && base.finishedAt && Date.now() - base.finishedAt < limit;
+  const age = base?.finishedAt ? Date.now() - base.finishedAt : null;
+  const usable = base?.today === today && age !== null && age < limit;
+  info.staleEnabled = stale > 0;
+  info.ageMs = age;
   if (previous?.today === today && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) {
+    info.state = previous.finishedAt || (previous.kept && usable) ? 'fresh' : 'miss';
+    info.missReason = info.state === 'fresh' ? 'none' : 'no_record';
     return previous.kept && usable ? previous.kept.promise : previous.promise;
   }
-  const record = startRead(env, today, usable ? base : null);
+  info.state = usable ? 'stale' : 'miss';
+  info.missReason = usable ? 'none' : !base || age === null ? 'no_record' : base.today !== today ? 'other_day'
+    : stale === 0 ? 'stale_disabled' : age >= limit ? 'too_old' : 'other';
+  const record = startRead(key, env, today, usable ? base : null);
   if (!usable) return record.promise;
   record.promise.catch(() => {});
   return base.promise;
 }
 
+// Background warm read for the long-running server. Same single-flight path as a request: a read already in flight
+// for today is joined, never doubled. Resolves when the read lands; callers catch.
+export function refreshReport(env = process.env, now = new Date()) {
+  const key = cacheKey(env);
+  const today = day(now);
+  const previous = cache.get(key);
+  if (previous?.today === today && !previous.finishedAt) return previous.promise;
+  const base = previous?.kept ?? previous;
+  const usable = base?.today === today && base.finishedAt && Date.now() - base.finishedAt < ttl + staleLimit(env);
+  return startRead(key, env, today, usable ? base : null).promise;
+}
+
+// Per-record memo of everything derived from a read (KPIs, signals, definitions), so a cached call only restamps time.
+const memos = new WeakMap();
+
 export async function report(input = {}, env = process.env, now = new Date()) {
+  const t0 = performance.now();
   const range = rangeFor(input, now);
   const today = day(now);
-  const sources = await cachedSources(env, today);
+  const info = {};
+  const sources = await cachedSources(env, today, info);
+  const t1 = performance.now();
+  const memoKey = range.from + '|' + range.to;
+  const memoized = !useCore(env) && memos.get(sources)?.get(memoKey);
+  const base = memoized || await build(sources, range, today, env, now);
+  if (!memoized && !useCore(env)) {
+    if (!memos.has(sources)) memos.set(sources, new Map());
+    memos.get(sources).set(memoKey, base);
+  }
+  const result = { ...base, generatedAt: now.toISOString() };
+  const t2 = performance.now();
+  const seen = recorded.get(sources) || recorded.set(sources, new Set()).get(sources);
+  const preset = input.from && input.to ? null : input.preset || 'mtd';
+  const recordKey = memoKey + '|' + preset;
+  if (!seen.has(recordKey)) {
+    seen.add(recordKey);
+    const timestamps = Object.fromEntries(Object.entries(sources).map(([source, state]) => [source,
+      state?.data?.asOf || state?.data?.generatedAt || state?.data?.updatedAt || null]));
+    const write = recordMetrics(result, { env, sourceTimes: timestamps, preset }).catch(() => {
+      seen.delete(recordKey);
+      console.warn('Metric snapshot unavailable.');
+    });
+    // The VM writes off the request path. Netlify may freeze after the response, so it still waits.
+    if (!env.A2Z_STORE_DIR) await write;
+  }
+  if (env.REPORT_DEBUG === '1') {
+    const ms = v => Math.round(v * 10) / 10;
+    console.log('report ' + JSON.stringify({ cacheState: info.state, ageMs: info.ageMs, staleEnabled: info.staleEnabled, missReason: info.missReason,
+      phases: { lookupMs: ms(t1 - t0), computeMs: ms(t2 - t1), recordMs: ms(performance.now() - t2) }, totalMs: ms(performance.now() - t0) }));
+  }
+  return result;
+}
+
+async function build(sources, range, today, env, now) {
   const { estimating, dispatch, ledger, cash, twilio, make, builds } = sources;
   const ghl = useCore(env) ? await coreSales(env, today, range) : sources.ghl;
   const billing = sources.billing?.data || {};
@@ -222,9 +289,6 @@ export async function report(input = {}, env = process.env, now = new Date()) {
     },
   };
   result.signals = signals(result.kpis, result.system);
-  const timestamps = Object.fromEntries(Object.entries(sources).map(([source, state]) => [source,
-    state?.data?.asOf || state?.data?.generatedAt || state?.data?.updatedAt || null]));
-  await recordMetrics(result, { env, sourceTimes: timestamps, preset: input.from && input.to ? null : input.preset || 'mtd' }).catch(() => console.warn('Metric snapshot unavailable.'));
   return result;
 }
 
@@ -258,10 +322,10 @@ function records(name, data, today) {
 // What the Diagnostics tab shows. fresh=true skips the 90 second cache for one full re-read.
 export async function diagnostics({ env = process.env, now = new Date(), fresh = false, fetchImpl = fetch, historyStore } = {}) {
   const today = day(now);
-  if (fresh) { cache.delete(env); coreCache.delete(env); }
+  if (fresh) { cache.delete(cacheKey(env)); coreCache.delete(env); }
   const started = Date.now();
   const sources = await cachedSources(env, today);
-  const cached = cache.get(env);
+  const cached = cache.get(cacheKey(env));
   const { builds, billing, ...feeds } = sources;
   const checks = Object.entries(feeds).map(([name, r]) => ({ id: 'source:' + name, group: 'Data sources', label: name === 'ghl' && useCore(env) ? 'Won sales (core storage)' : labels[name] || name,
     status: r.status, detail: r.detail || null, ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: records(name, r.data, today) }));

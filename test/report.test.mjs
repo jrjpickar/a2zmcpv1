@@ -178,7 +178,8 @@ test('MCP derives runway from the protected Ledger export and rejects a failed b
   assert.equal(result.kpis.runway.asOf, cashBalance.asOf);
   assert.equal(fetch.mock.callCount(), 1);
   cashBalance = { status: 'error' };
-  const failed = await report({}, { ...env }, now);
+  // A copy of the same env now shares the cache entry, so force a separate read with a different config.
+  const failed = await report({}, { ...env, REPORT_STALE_MS: '0' }, now);
   assert.equal(failed.kpis.runway.months, null);
   assert.equal(failed.system.sources.cash.status, 'error');
   assert.equal(failed.system.sources.ledger.status, 'ok');

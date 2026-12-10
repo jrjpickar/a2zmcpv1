@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ExposedError, MissingConfiguration, number, readJson, required } from './http.mjs';
 
 export const siteKeys = { Estimating: 'ESTIMATING', Dispatch: 'DISPATCH', Ledger: 'LEDGER' };
@@ -65,6 +66,25 @@ export async function wonSales(env, signal) {
     params.set('startAfter', String(meta.startAfter));
   }
   throw new Error('Opportunity pagination limit');
+}
+
+// GoHighLevel has its own longer window on the VM: a full pull pages 100 won deals at a time, one request after the
+// other (up to 100 pages), so the 60 s warmer must not repeat it. GHL_TTL_MS overrides, 0 turns it off. Within the
+// window the report read reuses the last pull; the report-level stale-while-revalidate still serves it instantly.
+const ghlReads = new Map();
+const ghlTtl = env => {
+  const set = Number(env.GHL_TTL_MS);
+  return env.GHL_TTL_MS !== undefined && env.GHL_TTL_MS !== '' && Number.isFinite(set) && set >= 0 ? set : env.A2Z_STORE_DIR ? 300_000 : 0;
+};
+export async function wonSalesCached(env, signal) {
+  const ttl = ghlTtl(env);
+  if (!ttl) return wonSales(env, signal);
+  const key = createHash('sha1').update((env.GHL_PIT_TOKEN || '') + '|' + (env.GHL_LOCATION_ID || '')).digest('hex');
+  const hit = ghlReads.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.data;
+  const data = await wonSales(env, signal);
+  ghlReads.set(key, { at: Date.now(), data });
+  return data;
 }
 
 export async function twilioBalance(env, signal) {

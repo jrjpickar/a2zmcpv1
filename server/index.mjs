@@ -363,6 +363,8 @@ if (env.DEV_RUNNER === '1') {
 const stopSlack = startSlackSocket({
   env, openStore, jarvis: routes['/api/jarvis'], memory: routes['/api/jarvis-memory'], execute: routes['/api/jarvis-execute'],
 });
+const { startReportWarmer } = await import('../netlify/functions/lib/report-warmer.mjs');
+const stopWarmer = startReportWarmer(env);
 const port = Number(env.PORT || 8080);
 server.listen(port, env.HOST || '127.0.0.1', () => {
   console.log('A2Z MCP server on port ' + port + ' · storage ' + (supabase ? 'supabase' : 'local disk') + ' · routes ' + Object.keys(routes).length +
@@ -371,6 +373,7 @@ server.listen(port, env.HOST || '127.0.0.1', () => {
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
     stopSlack();
+    stopWarmer();
     timers.forEach(clearInterval);
     clearInterval(liveTimer);
     for (const socket of subscribers.keys()) socket.terminate();
