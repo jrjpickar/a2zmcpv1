@@ -16,19 +16,24 @@ const cacheKey = env => createHash('sha1').update(JSON.stringify(Object.entries(
 const recorded = new WeakMap();
 
 // USE_CORE_STORAGE=true: won sales come from the shared core database (read only) instead of GoHighLevel.
-// Cached per env, Pacific day and date range for the same 90 seconds. A core failure is reported, never
-// silently replaced by the GoHighLevel pull (APP_CONTRACT.md).
-const coreCache = new WeakMap();
+// Cached per config, Pacific day and date range. Same stale-while-revalidate as the report read: past the 90 s
+// window the last good read is served at once and one background read replaces it. A failed read never replaces a
+// good one. A core failure with nothing to serve is reported, never silently replaced by the GoHighLevel pull
+// (APP_CONTRACT.md).
+const coreCache = new Map();
 const useCore = env => env.DATA_MODE !== 'sample' && coreEnabled(env);
 function coreSales(env, today, range) {
-  let entries = coreCache.get(env);
-  if (!entries) coreCache.set(env, entries = new Map());
+  const configKey = cacheKey(env);
+  let entries = coreCache.get(configKey);
+  if (!entries) coreCache.set(configKey, entries = new Map());
   const key = today + '|' + range.from + '|' + range.to;
   const previous = entries.get(key);
-  if (previous && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) return previous.promise;
-  for (const [k, v] of entries) if (v.finishedAt && Date.now() - v.finishedAt >= ttl) entries.delete(k);
+  const age = previous?.finishedAt ? Date.now() - previous.finishedAt : null;
+  if (previous && (!previous.finishedAt || age < ttl || previous.refreshing)) return previous.promise;
+  const limit = ttl + staleLimit(env);
+  for (const [k, v] of entries) if (v.finishedAt && Date.now() - v.finishedAt >= limit) entries.delete(k);
   if (entries.size >= 20) entries.delete(entries.keys().next().value);
-  const record = { finishedAt: null };
+  const record = { finishedAt: null, ok: false };
   record.promise = source(async () => {
     try {
       return await wonSalesForRange(await coreSql(env), range);
@@ -36,9 +41,12 @@ function coreSales(env, today, range) {
       console.warn('Core won sales unavailable:', error?.code || error?.name || 'error');
       throw new ExposedError(error instanceof RangeError ? error.message : 'Core storage unavailable');
     }
-  }).then(result => { record.finishedAt = Date.now(); return result; });
-  entries.set(key, record);
-  return record.promise;
+  }).then(result => { record.finishedAt = Date.now(); record.ok = result.status === 'ok'; return result; });
+  if (!(previous?.ok && age < limit)) { entries.set(key, record); return record.promise; }
+  // Serve the last good read now. The new read takes its place only if it succeeds.
+  previous.refreshing = true;
+  record.promise.then(() => { if (record.ok && entries.get(key) === previous) entries.set(key, record); }).finally(() => { previous.refreshing = false; });
+  return previous.promise;
 }
 
 function sample(today) {
@@ -186,7 +194,11 @@ export function refreshReport(env = process.env, now = new Date()) {
   if (previous?.today === today && !previous.finishedAt) return previous.promise;
   const base = previous?.kept ?? previous;
   const usable = base?.today === today && base.finishedAt && Date.now() - base.finishedAt < ttl + staleLimit(env);
-  return startRead(key, env, today, usable ? base : null).promise;
+  const read = startRead(key, env, today, usable ? base : null).promise;
+  // Core reads per range are cached on their own. Warm every preset so no voice turn waits on the database.
+  if (!useCore(env)) return read;
+  const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'].map(preset => coreSales(env, today, rangeFor({ preset }, now)));
+  return Promise.all([read, ...presets]).then(([result]) => result);
 }
 
 // Per-record memo of everything derived from a read (KPIs, signals, definitions), so a cached call only restamps time.
@@ -322,7 +334,7 @@ function records(name, data, today) {
 // What the Diagnostics tab shows. fresh=true skips the 90 second cache for one full re-read.
 export async function diagnostics({ env = process.env, now = new Date(), fresh = false, fetchImpl = fetch, historyStore } = {}) {
   const today = day(now);
-  if (fresh) { cache.delete(cacheKey(env)); coreCache.delete(env); }
+  if (fresh) { cache.delete(cacheKey(env)); coreCache.delete(cacheKey(env)); }
   const started = Date.now();
   const sources = await cachedSources(env, today);
   const cached = cache.get(cacheKey(env));

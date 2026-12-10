@@ -254,7 +254,8 @@ test('report: a core failure is reported and never falls back to GoHighLevel', a
   const sql = () => Promise.reject(new Error('outside'));
   sql.begin = async () => { throw Object.assign(new Error('connection refused to secret-host'), { code: 'ECONNREFUSED' }); };
   setCoreClientForTests(sql, coreUrl);
-  const result = await report({}, { ...ghlEnv, USE_CORE_STORAGE: 'true', CORE_READER_DB_URL: coreUrl }, now);
+  // Same settings now share a cache entry across env objects, so mark this one as its own configuration.
+  const result = await report({}, { ...ghlEnv, USE_CORE_STORAGE: 'true', CORE_READER_DB_URL: coreUrl, TEST_CASE: 'core-failure' }, now);
   assert.equal(result.system.sources.ghl.status, 'error');
   assert.equal(result.system.sources.ghl.detail, 'Core storage unavailable');
   assert.equal(result.kpis.labor, null);

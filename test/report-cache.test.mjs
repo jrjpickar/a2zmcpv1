@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { report } from '../netlify/functions/lib/report.mjs';
 import { startReportWarmer } from '../netlify/functions/lib/report-warmer.mjs';
+import { setCoreClientForTests } from '../netlify/functions/lib/core-store.mjs';
 import { makeWorld } from './support/report-world.mjs';
 
 const start = new Date('2026-11-16T12:00:00Z');
@@ -134,5 +135,37 @@ test('the warmer wakes just after Pacific midnight even on a long interval, so t
     await advance(t, 120_000 - 10_000 + 15_000); // 00:00:15 Pacific
     assert.equal(await instantly(report({}, world.env, new Date())), true);
     assert.ok(world.calls.estimating >= 2, 'new day read happened');
+  } finally { stop(); }
+});
+
+test('core database reads are served stale and warmed for every preset, so no turn waits on a slow read', async t => {
+  t.after(() => setCoreClientForTests(null));
+  const url = 'postgres://reader@core.test/db';
+  const world = makeWorld('core-swr', { METRIC_HISTORY: 'off', A2Z_STORE_DIR: '/tmp/a2z-test-core-swr', USE_CORE_STORAGE: 'true', CORE_READER_DB_URL: url }, { estimating: 0, dispatch: 0, ledger: 0, ghl: 0, twilio: 0, netlify: 0 });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start.getTime() });
+  t.mock.method(globalThis, 'fetch', world.fetchStub);
+  let reads = 0, failing = false;
+  const tx = () => Promise.resolve([]);
+  const sql = () => Promise.resolve([]);
+  sql.begin = async (mode, fn) => {
+    reads++;
+    await new Promise(resolve => setTimeout(resolve, 5800)); // the slow database read seen on the VM
+    if (failing) throw new Error('down');
+    return fn(tx);
+  };
+  setCoreClientForTests(sql, url);
+  const { env } = world;
+  const stop = startReportWarmer(env);
+  try {
+    await advance(t, 10_000);
+    assert.ok(reads >= 4 && reads <= 5, 'one core read per distinct preset range at boot (today and week start can coincide)');
+    // 100 s later the 90 s window is over: every preset still answers at once, and one refresh each runs.
+    await advance(t, 100_000);
+    for (const preset of ['today', 'wtd', 'mtd', '30d', 'ytd']) assert.equal(await instantly(report({ preset }, env, new Date())), true, preset);
+    failing = true;
+    await advance(t, 130_000); // a failed refresh must not replace the good reads
+    const kept = report({ preset: 'ytd' }, env, new Date());
+    assert.equal(await instantly(kept), true);
+    assert.equal((await kept).system.sources.ghl.status, 'ok');
   } finally { stop(); }
 });
