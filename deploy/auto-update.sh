@@ -144,7 +144,7 @@ for item in json.load(sys.stdin).get("artifacts", []):
     if not item.get("expired") and run.get("head_sha")==sha and run.get("head_branch")=="main":
         print(item["id"]); break' "$SHA" <<<"$artifacts")
   if [[ ! $artifact =~ ^[0-9]+$ ]]; then echo 'No trusted CI image is available for the published commit yet.'; exit 0; fi
-  curl --fail --silent --show-error --location --max-time 240 --proto '=https' --proto-redir '=https' \
+  curl --fail --silent --show-error --location --max-time 900 --retry 3 --retry-delay 5 --retry-all-errors -C - --proto '=https' --proto-redir '=https' \
     -H "Authorization: Bearer $GITHUB_TOKEN" "$api/actions/artifacts/$artifact/zip" -o "$WORK/release.zip"
   mkdir -p "$WORK/release"
   for file in commit app.id sandbox.id images.tar.gz; do unzip -p "$WORK/release.zip" "$file" > "$WORK/release/$file"; done
