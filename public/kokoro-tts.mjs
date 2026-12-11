@@ -74,6 +74,7 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
   }
 
   function dispose() {
+    for (const job of [...jobs.values()]) job({ type: 'error', message: 'Voice closed.' });
     worker?.terminate();
     worker = null;
     loaded = null;
@@ -81,11 +82,11 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
     context = null;
   }
 
-  function speak(text, { onStart } = {}) {
+  function stream({ onStart, onChunk, cachedAck = false } = {}) {
     const id = ++next;
 
     const sources = new Set();
-    let at = 0, started = false, streamDone = false, settled = false, stopped = false, resolve, reject;
+    let at = 0, started = false, streamDone = false, settled = false, stopped = false, batches = 0, resolve, reject;
     const done = new Promise((ok, fail) => { resolve = ok; reject = fail; });
     const settle = (error) => {
       if (settled) return;
@@ -93,7 +94,7 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
       jobs.delete(id);
       if (error) reject(error); else resolve();
     };
-    const check = () => { if (streamDone && !sources.size) settle(); };
+    const check = () => { if (streamDone && !batches && !sources.size) settle(); };
     jobs.set(id, data => {
       if (stopped) return;
       if (data.type === 'chunk') {
@@ -106,11 +107,12 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
         at = Math.max(at, context.currentTime + 0.05);
         source.start(at);
         at += buffer.duration;
+        onChunk?.({ generationMs: data.generationMs, audioMs: Math.round(buffer.duration * 1000) });
         sources.add(source);
         source.onended = () => { sources.delete(source); check(); };
         if (!started) { started = true; onStart?.(); }
-      } else if (data.type === 'done') {
-        streamDone = true;
+      } else if (data.type === 'batch-done') {
+        batches--;
         check();
       } else if (data.type === 'error') {
         for (const source of sources) { try { source.stop(); } catch { /* already ended */ } }
@@ -118,21 +120,47 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
         settle(new Error(data.message));
       }
     });
-    Promise.all([unlock(), preload()]).then(() => {
-      if (!stopped) worker.postMessage({ type: 'speak', id, chunks: speechChunks(text), voice, dtype, device });
-    }).catch(error => settle(error));
-    return {
+    const prepared = Promise.all([unlock(), preload()]);
+    // Observe startup errors even if an empty stream is ended before its first sentence.
+    void prepared.catch(error => settle(error));
+    const job = {
       done,
+      add(text) {
+        if (stopped || settled || streamDone) return;
+        const chunks = speechChunks(text);
+        if (!chunks.length) return;
+        batches++;
+        void prepared.then(() => {
+          if (!stopped && !settled) worker.postMessage({ type: cachedAck ? 'ack' : 'speak', id, chunks, voice, dtype, device });
+        }).catch(error => settle(error));
+      },
+      end() { streamDone = true; check(); },
       stop() {
         if (stopped) return;
         stopped = true;
         worker?.postMessage({ type: 'cancel', id });
+        worker?.postMessage({ type: 'release', id });
         for (const source of sources) { try { source.stop(); } catch { /* already ended */ } }
         sources.clear();
         settle();
       },
     };
+    return job;
   }
 
-  return { preload, unlock, speak, dispose };
+  function speak(text, options) {
+    const job = stream(options);
+    job.add(text);
+    job.end();
+    return job;
+  }
+
+  function ack() {
+    const job = stream({ cachedAck: true });
+    job.add('One moment.');
+    job.end();
+    return job;
+  }
+
+  return { preload, unlock, speak, stream, ack, dispose };
 }

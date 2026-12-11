@@ -232,3 +232,36 @@ test('acknowledgements rotate and never repeat back to back', async () => {
   const said = new Set(Array.from({ length: 40 }, () => ackFor('hey make this change order for me', { pick: rotating })));
   assert.ok(said.size > 1 && [...said].every(Boolean));
 });
+
+test('prepare requires authentication and does not create a session, spend quota, or redeem a Slack link', async () => {
+  const f = fixture({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_DAILY_SESSIONS: '1' });
+  assert.equal((await f.call('prepare', {})).status, 401);
+  assert.equal((await f.call('prepare', {}, { Origin: 'https://other.test', 'x-a2z-key': f.env.DASHBOARD_KEY })).status, 403);
+  const prepared = await (await f.call('prepare', {}, { 'x-a2z-key': f.env.DASHBOARD_KEY })).json();
+  assert.equal(prepared.tts.engine, 'kokoro');
+  assert.deepEqual(Object.keys(prepared), ['tts']);
+  const payload = Buffer.from(JSON.stringify({ id: 'a'.repeat(64), slackId: 'T01:U01', expires: Date.now() + 60000 })).toString('base64url');
+  const signature = createHmac('sha256', f.env.SLACK_SIGNING_SECRET).update('a2z-voice-launch-v1.' + payload).digest('base64url');
+  const launch = payload + '.' + signature;
+  assert.equal((await f.call('prepare', { launch })).status, 200);
+  assert.equal((await f.call('prepare', { launch })).status, 200);
+  assert.equal((await f.call('start', { launch })).status, 200, 'prepare must leave redemption and session quota untouched');
+  assert.equal((await f.call('start', { launch })).status, 409);
+});
+
+test('Kokoro opt-in sends model sentences before the final result and uses the shorter spoken budget', async () => {
+  const f = fixture({ VOICE_KOKORO_VOICE: 'am_michael', GROQ_MODEL: 'test-model' });
+  f.context.fetchImpl = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.stream, true);
+    assert.equal(body.max_completion_tokens, 128);
+    assert.match(body.messages[0].content, /one or two short sentences/);
+    return new Response('data: {"choices":[{"delta":{"content":"Cash is healthy. "}}]}\n\ndata: {"choices":[{"delta":{"content":"Runway is four months."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const auth = await f.start();
+  const result = await f.call('turn', { id: randomUUID(), text: 'What is our runway?', history: [], stream: true, textStream: true }, auth);
+  const events = (await result.text()).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.filter(event => event.type === 'sentence').map(event => event.text), ['Cash is healthy.', 'Runway is four months.']);
+  assert.equal(events.at(-1).type, 'result');
+  assert.equal(events.at(-1).answer, 'Cash is healthy. Runway is four months.');
+});

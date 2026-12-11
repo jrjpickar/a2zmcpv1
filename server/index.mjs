@@ -229,7 +229,14 @@ async function handle(req, res) {
   const name = path === '/' ? 'index.html' : path.slice(1);
   if (!staticFiles.has(name)) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
   const file = await readFile(new URL('../public/' + name, import.meta.url));
-  return send(res, 200, req.method === 'HEAD' ? '' : file, { 'Content-Type': types[name.split('.').pop()] });
+  // Scope isolation to the standalone voice page and its worker. Dashboard embeds retain their policy.
+  // Credentialless permits public model/WASM assets; browsers without it safely keep single-thread WASM.
+  const isolation = ['voice.html', 'kokoro-worker.mjs'].includes(name) ? {
+    'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless',
+    // ONNX imports its runtime through a generated blob module inside the speech worker.
+    'Content-Security-Policy': securityHeaders['Content-Security-Policy'].replace("script-src 'self' ", "script-src 'self' blob: "),
+  } : {};
+  return send(res, 200, req.method === 'HEAD' ? '' : file, { 'Content-Type': types[name.split('.').pop()], ...isolation });
 }
 
 const pathForLog = url => url.split('?')[0].replace(/^\/mcp\/.+$/, '/mcp/***');

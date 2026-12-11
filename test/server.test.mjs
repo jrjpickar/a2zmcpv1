@@ -168,8 +168,13 @@ test('server serves every module the dashboard imports', async t => {
 test('voice page assets load without sign-in while app files and the dashboard stay protected', async t => {
   const server = await start();
   t.after(server.stop);
-  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/voice.css', '/styles.css']) {
-    assert.equal((await fetch(server.base + file)).status, 200, file);
+  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/kokoro-worker.mjs', '/voice.css', '/styles.css']) {
+    const response = await fetch(server.base + file);
+    assert.equal(response.status, 200, file);
+    const isolated = ['/voice.html', '/kokoro-worker.mjs'].includes(file);
+    assert.equal(response.headers.get('cross-origin-opener-policy'), isolated ? 'same-origin' : null, file);
+    assert.equal(response.headers.get('cross-origin-embedder-policy'), isolated ? 'credentialless' : null, file);
+    assert.equal(/script-src 'self' blob:/.test(response.headers.get('content-security-policy')), isolated, file);
   }
   for (const file of ['/app.js', '/intel.mjs', '/api/metrics']) {
     assert.equal((await fetch(server.base + file)).status, 401, file);

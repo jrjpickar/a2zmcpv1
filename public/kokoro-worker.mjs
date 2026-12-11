@@ -4,6 +4,8 @@ const LIBRARY = new URL('./vendor/kokoro.web.js', import.meta.url).href;
 const MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 const cancelled = new Set();
 let tts = null;
+let acknowledgement = null;
+let queue = Promise.resolve();
 
 // WebGPU (the graphics chip) is faster but adds a steady ~4.8 kHz whine, so the server only asks for it on opt-in.
 // Without a GPU, q8 on wasm. With cross-origin isolation (voice page headers) wasm runs multi-threaded.
@@ -27,7 +29,8 @@ function load({ device, dtype, voice }) {
       model = await KokoroTTS.from_pretrained(MODEL, { device: 'wasm', dtype: 'q8' }); // GPU failed: use the small CPU model.
     }
     // The first run compiles the model. Do it now so the first real reply is fast.
-    await model.generate('Ready.', { voice: voice || 'af_heart' });
+    const audio = await model.generate('One moment.', { voice: voice || 'af_heart' });
+    acknowledgement = { samples: new Float32Array(audio.audio), rate: audio.sampling_rate };
     return model;
   })().catch(error => { tts = null; throw error; });
   return tts;
@@ -35,6 +38,10 @@ function load({ device, dtype, voice }) {
 
 self.onmessage = async ({ data }) => {
   if (data.type === 'cancel') return void cancelled.add(data.id);
+  if (data.type === 'release') {
+    queue = queue.then(() => { cancelled.delete(data.id); });
+    return;
+  }
   if (data.type === 'load') {
     try {
       await load(data);
@@ -44,22 +51,38 @@ self.onmessage = async ({ data }) => {
     }
     return;
   }
-  if (data.type !== 'speak') return;
-  const { id } = data;
-  try {
-    const model = await load(data);
-    // One piece at a time, so the first words play while the rest is still being generated.
-    for (const chunk of data.chunks || []) {
-      if (cancelled.has(id)) break;
-      const audio = await model.generate(chunk, { voice: data.voice });
-      if (cancelled.has(id)) break;
-      const samples = new Float32Array(audio.audio);
-      self.postMessage({ type: 'chunk', id, samples, rate: audio.sampling_rate }, [samples.buffer]);
+  if (data.type === 'ack') {
+    try {
+      await load(data);
+      if (!cancelled.has(data.id)) {
+        const samples = new Float32Array(acknowledgement.samples);
+        self.postMessage({ type: 'chunk', id: data.id, samples, rate: acknowledgement.rate, generationMs: 0 }, [samples.buffer]);
+        self.postMessage({ type: 'batch-done', id: data.id });
+      }
+    } catch (error) {
+      self.postMessage({ type: 'error', id: data.id, message: String(error?.message || error) });
     }
-    self.postMessage({ type: 'done', id });
-  } catch (error) {
-    self.postMessage({ type: 'error', id, message: String(error?.message || error) });
-  } finally {
-    cancelled.delete(id);
+    return;
   }
+  if (data.type !== 'speak') return;
+  // ONNX inference must stay serial, including sentences arriving while a prior piece is generated.
+  queue = queue.then(async () => {
+    const { id } = data;
+    try {
+      const model = await load(data);
+      // One piece at a time, so the first words play while the rest is still being generated.
+      for (const chunk of data.chunks || []) {
+        if (cancelled.has(id)) break;
+        const started = performance.now();
+        const audio = await model.generate(chunk, { voice: data.voice });
+        const generationMs = Math.round(performance.now() - started);
+        if (cancelled.has(id)) break;
+        const samples = new Float32Array(audio.audio);
+        self.postMessage({ type: 'chunk', id, samples, rate: audio.sampling_rate, generationMs }, [samples.buffer]);
+      }
+      self.postMessage({ type: 'batch-done', id });
+    } catch (error) {
+      self.postMessage({ type: 'error', id, message: String(error?.message || error) });
+    }
+  });
 };

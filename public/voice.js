@@ -48,6 +48,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
+  let voiceConfig = '', voiceState = '', closed = false;
 
   const status = text => { get('status').textContent = text; };
   function controls() {
@@ -85,8 +86,31 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('log').scrollTop = get('log').scrollHeight;
   }
   function idle() {
-    status(mic ? 'Listening' : 'Connected · mic off');
+    status((mic ? 'Listening' : 'Connected · mic off') + (voiceState ? ' · ' + voiceState : ''));
     controls();
+  }
+  function prepareVoice(config) {
+    if (closed) return;
+    if (config?.engine !== 'kokoro') {
+      kokoro?.dispose(); kokoro = null; voiceConfig = ''; voiceState = '';
+      return;
+    }
+    const signature = JSON.stringify(config);
+    if (kokoro && voiceConfig === signature) return;
+    kokoro?.dispose();
+    voiceConfig = signature;
+    voiceState = 'Voice loading…';
+    const engine = kokoro = createKokoro(config);
+    engine.preload().then(() => {
+      if (kokoro !== engine || closed) return;
+      voiceState = 'Voice ready';
+      if (ready && !pending && !playback) idle();
+      else if (!ready && !connection) status('Ready to connect · Voice ready');
+    }).catch(() => {
+      if (kokoro !== engine) return;
+      engine.dispose(); kokoro = null; voiceState = 'Using browser voice';
+      if (ready && !pending && !playback) idle();
+    });
   }
   async function request(action, data = {}, { headers, signal, keepalive = false, onEvent } = {}) {
     const response = await fetch(action === 'turn' ? '/api/ask' : '/api/voice', {
@@ -157,8 +181,6 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     interrupt(false);
     stopMic();
     if (clearToken) {
-      kokoro?.dispose();
-      kokoro = null;
       token = null;
       history = [];
       get('log').replaceChildren();
@@ -203,15 +225,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
         void audioContext.resume().catch(() => {});
       }
-      if (response.tts?.engine === 'kokoro' && !kokoro) {
-        const engine = kokoro = createKokoro(response.tts);
-        void engine.unlock().catch(() => {});
-        engine.preload().catch(() => {
-          if (kokoro !== engine) return;
-          engine.dispose();
-          kokoro = null;
-        });
-      }
+      prepareVoice(response.tts);
+      void kokoro?.unlock().catch(() => {});
       ready = true;
       idle();
     } catch (error) {
@@ -237,10 +252,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       controls();
     }
     const startTime = () => {
-      const { sttMs, mcpMs, reasoningMs, ttsMs, lookupMs, modelMs, storageMs } = result.timings;
-      const timings = 'STT ' + sttMs + ' ms · MCP ' + mcpMs + ' ms · Brain ' + reasoningMs + ' ms' +
-        (ttsMs == null ? '' : ' · TTS ' + ttsMs + ' ms');
-      get('timings').textContent = timings + ' · Playback ' + Math.round(performance.now() - at) + ' ms';
+      get('timings').textContent += ' · First answer audio ' + Math.round(performance.now() - at) + ' ms';
       status('Speaking');
     };
     function browserSpeech() {
@@ -263,7 +275,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
     function kokoroSpeech() {
       const engine = kokoro;
-      const job = engine.speak(result.answer, { onStart: () => { if (playback === owner) startTime(); } });
+      const job = engine.speak(result.answer, {
+        onStart: () => { if (playback === owner) startTime(); },
+        onChunk: ({ generationMs, audioMs }) => {
+          if (playback === owner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro \d+ ms \/ \d+ ms audio/g, '') + ' · Kokoro ' + generationMs + ' ms / ' + audioMs + ' ms audio';
+        },
+      });
       const owner = { stop: () => job.stop() };
       playback = owner;
       status('Preparing voice…');
@@ -308,8 +325,51 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('timings').textContent = '';
     controls();
     let shown = Boolean(input.text);
-    let ackJob = null;
+    let ackJob = null, sentenceJob = null, sentenceOwner = null, sentenceFailed = false, sentenceStarted = false, completedResult = null, pieceTiming = '';
     let chunkJob = null, chunkOwner = null, answered = false, firstSoundMs = null;
+    function stopAck() {
+      ackJob?.stop();
+      if (playback === ackJob) playback = null;
+      ackJob = null;
+    }
+    function sentencePlayer() {
+      if (sentenceJob) return sentenceJob;
+      stopAck();
+      const engine = kokoro;
+      const job = sentenceJob = engine.stream({
+        onStart() {
+          if (playback !== sentenceOwner) return;
+          sentenceStarted = true;
+          firstSoundMs = Math.round(performance.now() - at);
+          status('Speaking');
+          get('timings').textContent = (completedResult ? get('timings').textContent + ' · ' : '') + 'First answer audio ' + firstSoundMs + ' ms';
+        },
+        onChunk({ generationMs, audioMs }) {
+          pieceTiming = 'Kokoro ' + generationMs + ' ms / ' + audioMs + ' ms audio';
+          if (completedResult && playback === sentenceOwner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro \d+ ms \/ \d+ ms audio/g, '') + ' · ' + pieceTiming;
+        },
+      });
+      sentenceOwner = { stop: () => job.stop() };
+      playback = sentenceOwner;
+      status('Preparing voice…');
+      void job.done.then(() => {
+        if (playback !== sentenceOwner) return;
+        playback = null;
+        if (!pending) idle();
+        controls();
+      }, () => {
+        sentenceFailed = true;
+        if (kokoro === engine) { engine.dispose(); kokoro = null; voiceState = 'Using browser voice'; }
+        if (playback === sentenceOwner) {
+          playback = null;
+          if (completedResult && !sentenceStarted && get('speak').checked) speak(completedResult, at);
+          else if (!pending) status('Reply ready · playback unavailable');
+          controls();
+        }
+      });
+      controls();
+      return job;
+    }
     function chunkPlayer() {
       if (chunkJob) return chunkJob;
       const job = chunkJob = createChunkPlayer({ context: audioContext, onStart: () => {
@@ -330,6 +390,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         shown = true;
         addLine('You', event.text);
         status('Thinking…');
+      } else if (event.type === 'sentence' && event.text) {
+        if (kokoro && get('speak').checked && !sentenceFailed) {
+          spoken = answered ? spoken + ' ' + event.text : event.text;
+          answered = true;
+          sentencePlayer().add(event.text);
+        }
       } else if (event.type === 'audio' && serverTts && audioContext && get('speak').checked && event.audio?.base64) {
         // Server speech arrives in short pieces. They queue and play without gaps.
         if (event.kind === 'ack' && answered) return;
@@ -338,20 +404,26 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           answered = true;
         } else spoken = event.text;
         chunkPlayer().add(event.audio.base64);
-      } else if (event.type === 'ack' && event.text && kokoro && get('speak').checked && !ackJob) {
-        // A short spoken "on it" while the slow part runs. The real answer waits for it to finish.
-        spoken = event.text;
-        const job = kokoro.speak(event.text);
+      } else if (event.type === 'ack' && event.text && kokoro && get('speak').checked && !ackJob && !answered) {
+        // Reuse the warm-up audio. Synthesizing filler here would occupy the model and delay the answer.
+        // While the model is loading, display the acknowledgement without adding speech work.
+        if (voiceState !== 'Voice ready') return;
+        spoken = 'One moment.';
+        const job = kokoro.ack();
         const owner = { stop: () => job.stop() };
         playback = owner;
-        ackJob = job.done.catch(() => {}).then(() => { if (playback === owner) playback = null; controls(); });
+        ackJob = owner;
+        void job.done.catch(() => {}).then(() => { if (playback === owner) playback = null; controls(); });
         controls();
       }
     };
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro, ...(serverTts ? { audioStream: true } : {}) }, { signal: current.controller.signal, onEvent });
-      if (ackJob) await Promise.race([ackJob, new Promise(resolve => setTimeout(resolve, 4000))]);
+      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro,
+        ...(kokoro && get('speak').checked ? { textStream: true } : {}), ...(serverTts ? { audioStream: true } : {}),
+      }, { signal: current.controller.signal, onEvent });
       if (pending !== current) return;
+      completedResult = result;
+      stopAck();
       pending = null;
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
@@ -369,7 +441,16 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (ttsMs != null) segments.push('TTS ' + ttsMs + ' ms');
       if (result.ttsFirstMs != null) segments.push('TTS first piece ' + result.ttsFirstMs + ' ms');
       if (firstSoundMs != null) segments.push('First sound ' + firstSoundMs + ' ms');
+      if (pieceTiming) segments.push(pieceTiming);
       get('timings').textContent = segments.join(' · ');
+      if (sentenceJob) {
+        sentenceJob.end();
+        if (sentenceFailed) {
+          if (!sentenceStarted) speak(result, at);
+          else status('Reply ready · playback unavailable');
+        }
+        return;
+      }
       if (chunkJob && result.audioChunks > 0) {
         const owner = chunkOwner;
         chunkJob.end();
@@ -379,6 +460,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       chunkJob?.stop();
       speak(result, at);
     } catch (error) {
+      stopAck();
+      sentenceJob?.stop();
       chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
@@ -550,8 +633,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   document.addEventListener('visibilitychange', scheduleClock);
   scheduleClock();
   window.addEventListener('offline', () => { if (ready) disconnect('Offline. Reconnect when your connection returns.'); });
-  window.addEventListener('pagehide', end);
+  window.addEventListener('pagehide', () => { end(); kokoro?.dispose(); kokoro = null; });
   root.addEventListener('close', end);
   controls();
-  return { unavailable() { clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.'); } };
+  // Loading is independent of the call session. A launch link is redeemed only by Start.
+  if (launch !== '') void request('prepare', { ...(launch ? { launch } : {}) }, { headers: getHeaders() })
+    .then(response => { if (!closed && !ready && !connection) prepareVoice(response.tts); }).catch(() => {});
+  return { unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.'); } };
 }

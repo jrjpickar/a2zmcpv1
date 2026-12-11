@@ -2,7 +2,7 @@ import { loadDirectory, resolveActor } from './lib/users.mjs';
 import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
-import { askVoice } from './lib/voice/brain.mjs';
+import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
@@ -104,6 +104,7 @@ async function begin(request, body, env, store, openStore) {
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
   // Load the user directory now, so the first spoken turn does not pay for it.
   void loadDirectory({ env, openStore }).catch(() => {});
+  void warmVoiceInstructions(env, openStore);
   return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
 }
 
@@ -212,7 +213,11 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
-    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
+    // Opt-in only: old clients and server TTS retain their existing response format.
+    const textStream = emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro';
+    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn,
+      ...(textStream ? { onSentence: async text => { await currentTurn(); emit({ type: 'sentence', text }); } } : {}),
+    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
     const ttsStart = performance.now();
     const { audio, ...spoken } = await audioOut(result.answer);
@@ -264,7 +269,13 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
-    if (isAsk ? body.action !== 'turn' : !['start', 'resume', 'end', 'cancel'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    // Authenticate configuration discovery without redeeming the Slack link, opening a session,
+    // reading business data, or charging quotas. This lets the browser warm speech before Start.
+    if (body.action === 'prepare') {
+      if (!(body.launch ? launchIdentity(env, body.launch)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
+      return json({ tts: ttsConfig(env) });
+    }
     store ||= stateStore(env);
     if (body.action === 'start') return await begin(request, body, env, store, openStore);
     const token = request.headers.get('x-a2z-voice') || '';

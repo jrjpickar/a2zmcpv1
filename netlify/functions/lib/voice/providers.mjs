@@ -82,6 +82,8 @@ async function tryProviders(ctx, adapters) {
       return await adapter();
     } catch (error) {
       ctx.signal.throwIfAborted();
+      // Never replay or replace an answer that the caller has already started hearing.
+      if (error.partialAnswer) throw fault(502, 'Voice response interrupted. Please try again.');
       rateLimited ||= error.status === 429;
     }
   }
@@ -105,21 +107,91 @@ export async function transcribe(ctx, wav, modes) {
   }));
 }
 
-export async function reason(ctx, messages) {
+// Read OpenAI-compatible SSE, including split UTF-8 characters and CRLF frames. Only complete
+// sentences are released; decimals stay intact. A broken stream cannot trigger a second spoken answer.
+async function streamedAnswer(response, onSentence, signal) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = '', answer = '', pending = '', bytes = 0, complete = false;
+  const send = async text => { if (text.trim()) await onSentence(text.trim()); };
+  const frame = async value => {
+    const payload = value.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!payload) return;
+    if (payload === '[DONE]') { complete = true; return; }
+    const data = JSON.parse(payload);
+    if (data.error) throw new Error('Provider stream error');
+    const choice = data.choices?.[0];
+    const text = choice?.delta?.content;
+    if (typeof text === 'string') {
+      const part = text.slice(0, Math.max(0, 1600 - answer.length));
+      answer += part;
+      pending += part;
+      // Wait for whitespace after sentence punctuation, rather than splitting token fragments or 0.12.
+      let match;
+      while ((match = /[.!?]["')\]]*\s+/.exec(pending))) {
+        const end = match.index + match[0].length;
+        await send(pending.slice(0, end));
+        pending = pending.slice(end);
+      }
+    }
+    if (choice?.finish_reason) complete = true;
+  };
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      if (done) { buffered += decoder.decode(); break; }
+      bytes += value.byteLength;
+      if (bytes > 128000) throw new Error('Provider stream too large');
+      buffered += decoder.decode(value, { stream: true });
+      buffered = buffered.replace(/\r\n/g, '\n');
+      let at;
+      while ((at = buffered.indexOf('\n\n')) >= 0) {
+        await frame(buffered.slice(0, at));
+        buffered = buffered.slice(at + 2);
+      }
+    }
+    if (buffered.trim()) await frame(buffered.replace(/\r\n/g, '\n'));
+    signal.throwIfAborted();
+    if (!complete || !answer.trim()) throw new Error('Incomplete provider stream');
+    await send(pending);
+    return answer.trim();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function reason(ctx, messages, { onSentence, maxTokens = 256 } = {}) {
   const providers = reasoningProviders(ctx.env);
   if (!providers.length) throw fault(503, 'Configure an approved voice reasoning provider.');
   return tryProviders(ctx, providers.map(([provider, key, model, url, options]) => async () => {
-    const response = await requestProvider(ctx, url, {
-      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model, messages, temperature: 0.2, ...options,
-        [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', 256, 1024),
-      }),
-    });
-    const data = JSON.parse(await readBody(response, 128000));
-    const answer = data.choices?.[0]?.message?.content?.trim();
-    if (!answer) throw new Error('Empty response');
-    return { provider, answer: answer.slice(0, 1600) };
+    let delivered = false;
+    const send = async text => { delivered = true; await onSentence(text); };
+    try {
+      const response = await requestProvider(ctx, url, {
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model, messages, temperature: 0.2, ...options,
+          ...(onSentence ? { stream: true } : {}),
+          // Reasoning models share this budget with hidden thinking. Preserve their existing floor
+          // so a short spoken answer is not cut off before its first visible token.
+          [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', options.reasoning_effort ? Math.max(256, maxTokens) : maxTokens, 1024),
+        }),
+      });
+      if (onSentence && response.headers.get('content-type')?.includes('text/event-stream')) {
+        return { provider, answer: await streamedAnswer(response, send, ctx.signal) };
+      }
+      const data = JSON.parse(await readBody(response, 128000));
+      const answer = data.choices?.[0]?.message?.content?.trim();
+      if (!answer) throw new Error('Empty response');
+      const bounded = answer.slice(0, 1600);
+      if (onSentence) await send(bounded);
+      return { provider, answer: bounded };
+    } catch (error) {
+      if (delivered) error.partialAnswer = true;
+      throw error;
+    }
   }));
 }
 
