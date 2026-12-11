@@ -1,0 +1,12 @@
+[Unit]
+Description=Every 2 minutes, check for a new A2Z MCP commit to run (GitHub main or the Netlify deploy, per FOLLOW)
+
+[Timer]
+# A check with nothing new is one small request, so the VM follows a passing commit within about 2 minutes.
+OnCalendar=*:0/2
+# A check missed while the VM was off runs once at the next boot.
+Persistent=true
+RandomizedDelaySec=15
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,145 @@
+# A2Z MCP env var checklist
+
+Built 2026-12-07 from the live archive (`a2zmcpv1-main (12).zip`), which matches branch `local/jose-lead-and-co-intents` plus its working-tree edits. Names only, no values. Taken from what the code reads, `README.md`, `VOICE_ENV.example`, `deploy/JOSE.md` and `docker-compose.yml`.
+
+Where it goes:
+- **N** = Netlify, Production → Functions. Redeploy after a change.
+- **VM** = VM `.env` read by `docker-compose.yml`. Recreate the container after a change: `docker compose up -d --force-recreate a2z-mcp`. A restart does not reload `.env`.
+- **J** = the JOSE runtime's root-owned env file on the VM. Restart only JOSE.
+
+The VM runs the same function code as Netlify, so anything a VM feature uses has to be set on both.
+
+Keys: generate each one on its own with `openssl rand -hex 32`. 16 characters minimum. Never reuse one key for two purposes.
+
+## 1. Core (dashboard down without these)
+
+- [ ] `DASHBOARD_KEY` (N, VM): dashboard login.
+- [ ] `MCP_KEY` (N): `/mcp` client bearer. Must be different from `DASHBOARD_KEY`.
+- [ ] `MCP_AUTH_TOKEN` (VM): bearer for the standalone `/mcp` server.
+- [ ] `DATA_MODE`: leave **unset** in production. `sample` shows fake numbers.
+
+## 2. Source apps (city districts)
+
+- [ ] `ESTIMATING_URL`, `DISPATCH_URL`, `LEDGER_URL` (N): https origin only.
+- [ ] `ESTIMATING_EXPORT_KEY`, `DISPATCH_EXPORT_KEY`, `LEDGER_EXPORT_KEY` (N): each must equal that site's `METRICS_EXPORT_KEY`.
+- [ ] `ESTIMATING_ACTION_KEY` (N, VM): must equal the Desk's `JARVIS_ACTION_KEY`. **Jose's lead, CO and proposal actions fail without it** ("Check ESTIMATING_URL and ESTIMATING_ACTION_KEY").
+- [ ] `ESTIMATING_DASHBOARD_USER_ID` (N): optional. The Desk user that dashboard actions run as.
+- [ ] `CASH_BALANCE_URL`, `CASH_BALANCE_TOKEN` (N): optional. Live cash tile.
+- [ ] `MONTHLY_CASH_BURN_USD` (N): optional. Overrides the 90-day burn estimate.
+
+## 3. HighLevel (GHL)
+
+Data pull:
+- [ ] `GHL_PIT_TOKEN` (N): location token with `opportunities.readonly`.
+- [ ] `GHL_LOCATION_ID` (N).
+- [ ] `CONTAINER_PIPELINE_ID` (N): defaults to Dispatch's ID.
+- [ ] `GHL_PIPELINE_ID`, `CHANGE_ORDER_PIPELINE_ID`, `LABOR_PIPELINE_ID` (N): optional overrides.
+
+Marketplace custom page (staff sign-in):
+- [ ] `GHL_APP_SHARED_SECRET` (N): the app's Shared Secret. Voice also needs it to be non-empty.
+- [ ] `GHL_SESSION_SECRET` (N): its own random value, 32+ characters.
+- [ ] `GHL_MARKETPLACE_CLIENT_ID`, `GHL_MARKETPLACE_CLIENT_SECRET` (N).
+- [ ] `GHL_MARKETPLACE_INSTALL_URL` (N).
+- [ ] `GHL_MARKETPLACE_COMPANY_ID` (N).
+- [ ] `GHL_MARKETPLACE_ALLOWED_USERS` (N): comma-separated GHL user IDs. **Must include every user in `VOICE_SLACK_LINKS`.**
+- [ ] `GHL_MARKETPLACE_MAIL_USERS` (N): users who can also see mail.
+- [ ] `GHL_MARKETPLACE_ADMIN_USERS` (N): users who can also see alerts, diagnostics and the Jose team in the city.
+
+## 4. Mail district
+
+Set these on both Email Inbox and Operations, then redeploy the Inbox first.
+- [ ] `MCP_COMMAND_CENTER_TOKEN` (N, VM): counts only.
+- [ ] `MCP_MAIL_TOKEN` (N, VM): read mail.
+- [ ] `MCP_MAIL_DRAFT_TOKEN` (N, VM): create drafts.
+- [ ] `EMAIL_MCP_URL`, `EMAIL_MCP_API_KEY`, `EMAIL_MCP_WRITE_API_KEY` (N): JARVIS email tools.
+- [ ] `JARVIS_EMAIL_URL`, `JARVIS_EMAIL_SYNC` (`off` turns it off), `JARVIS_EMAIL_PAGES` (N): optional.
+- [ ] `MAIL_SUMMARY_ALLOWLIST`, `MAIL_SUMMARY_BLOCKLIST` (N): optional sender filters.
+
+## 5. Voice / Call Brain (Netlify serves `/voice.html`)
+
+Required:
+- [ ] `VOICE_ENABLED=1` (N).
+- [ ] `VOICE_ORIGIN=https://a2zmcpv1.netlify.app` (N): origin only, no path.
+- [ ] `SLACK_SIGNING_SECRET` (N, plus VM if the VM answers Slack): same value on every server that creates or opens voice links.
+- [ ] `VOICE_SLACK_APP_ID` (N): starts with `A`.
+- [ ] `VOICE_SLACK_LINKS` (N): `{"TEAMID:MEMBERID":"<GHL user id>"}` on one line.
+- [ ] `VOICE_APPROVED_REASONING` (N): `groq`, `gemini` or `openrouter`, plus the matching key below.
+
+Speech to text (pick one):
+- [ ] Browser (approved): `VOICE_BROWSER_STT_APPROVED=1`. Leave `VOICE_WHISPER_URL` unset and `VOICE_GROQ_STT_APPROVED` unset or 0.
+- [ ] Or Whisper: `VOICE_WHISPER_URL`, `VOICE_WHISPER_KEY`, `VOICE_WHISPER_MODEL`.
+- [ ] Or Groq STT: `VOICE_GROQ_STT_APPROVED=1`, `VOICE_GROQ_STT_MODEL`.
+
+Text to speech (optional; Kokoro in the browser is the default):
+- [ ] `VOICE_KOKORO_VOICE`, `VOICE_KOKORO_DTYPE`, `VOICE_KOKORO_DEVICE`.
+- [ ] `VOICE_TTS_URL`, `VOICE_TTS_KEY`: self-hosted TTS.
+- [ ] `VOICE_EXTERNAL_TTS_APPROVED`, `VOICE_EXTERNAL_TTS_URL`, `VOICE_EXTERNAL_TTS_KEY`: external TTS, only with approval.
+
+Models and limits (optional; the code sets defaults and caps):
+- [ ] `VOICE_GEMINI_MODEL`, `VOICE_OPENROUTER_MODEL`.
+- [ ] `VOICE_DAILY_SESSIONS` (default 50), `VOICE_DAILY_TURNS` (100), `VOICE_SESSION_MINUTES` (10, max 15), `VOICE_SESSION_TURNS` (20).
+- [ ] `VOICE_PROVIDER_TIMEOUT_MS` (4500), `VOICE_MAX_OUTPUT_TOKENS` (256), `VOICE_EXTRACT_TIMEOUT_MS`.
+- [ ] `VOICE_LOCAL_MEMORY`: local testing only.
+
+## 6. AI providers
+
+- [ ] `GROQ_API_KEY` (N, VM): summaries, JARVIS and voice. `GROQ_MODEL`, `GROQ_MAX_TOKENS` are optional.
+- [ ] `JARVIS_GROQ_MODEL`, `JARVIS_GROQ_BACKUP_MODEL` (N): optional.
+- [ ] `GEMINI_API_KEY`, `GEMINI_MODEL` (N): Gemini agent. The model defaults to `gemini-2.5-flash`.
+- [ ] `OPENROUTER_API_KEY` (N): only if OpenRouter is used.
+- [ ] `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `CLOUDFLARE_AI_MODEL` (N): Workers AI.
+- [ ] `MODEL_TIMEOUT_MS` (N): optional.
+
+## 7. Jose runtime (VM, `deploy/JOSE.md`)
+
+- [ ] `JOSE_TOKEN` (J, N): same value on both sides.
+- [ ] Relay path: `JOSE_RELAY=supabase` (J), plus `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (J, N).
+- [ ] Or the direct path: `JOSE_RUNTIME_URL` (N), plus `JOSE_ACCESS_CLIENT_ID`, `JOSE_ACCESS_CLIENT_SECRET` if Cloudflare Access is in front.
+- [ ] `JOSE_MCP_URL`, `JOSE_MCP_READ_TOKEN` (J): read-scoped token.
+- [ ] `JOSE_CONFIG`, `JOSE_STATE_DIR`, `JOSE_PORT` (J): optional.
+- [ ] `JOSE_GROQ_UNBILLED`, `JOSE_OPENCLAW_GATEWAY_TOKEN` (J): optional.
+
+## 8. Shared memory / storage
+
+- [ ] `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (N, VM). `SUPABASE_KEY` is an older name the code also reads.
+- [ ] `REQUIRE_SHARED_MEMORY=1` (VM): already set in compose. The VM refuses to start without Supabase.
+- [ ] `USE_CORE_STORAGE`, `CORE_READER_DB_URL` (N): optional read-only core database.
+- [ ] `A2Z_STORE_DIR`, `DATA_DIR` (VM): optional paths.
+- [ ] `A2Z_USERS` (N, VM): user directory, if used.
+
+## 9. Slack
+
+- [ ] `SLACK_BOT_TOKEN` (N): briefings and posts.
+- [ ] `SLACK_BRIEFING_CHANNEL` (N).
+- [ ] `SLACK_ALLOWED_USERS`, `A2Z_SLACK_ADMIN_USERS` (N).
+- [ ] `SLACK_APP_TOKEN` (VM): only if the VM answers `/call-a2z` through Socket Mode.
+
+## 10. Billing and status tiles (optional)
+
+- [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (N).
+- [ ] `NETLIFY_ACCESS_TOKEN`, `ESTIMATING_NETLIFY_SITE_ID`, `DISPATCH_NETLIFY_SITE_ID`, `LEDGER_NETLIFY_SITE_ID` (N).
+- [ ] `NETLIFY_CREDITS_REMAINING`, `NETLIFY_CREDITS_AS_OF` (N): date as `YYYY-MM-DD`.
+- [ ] `MAKE_ZONE` (e.g. `us2.make.com`), `MAKE_ORG_ID`, `MAKE_API_TOKEN` (N).
+- [ ] `MAKE_CYCLE_CREDITS`, `MAKE_CYCLE_START`, `MAKE_CREDITS_REMAINING`, `MAKE_CREDITS_AS_OF` (N).
+
+## 11. Intel, dev runner, search, edge (optional)
+
+- [ ] `INTEL_WORKER_ON=vm` (VM, set in compose), `RUN_SCHEDULES_ON`, `SCHEDULER`.
+- [ ] `INTEL_EMBEDDINGS`, `INTEL_WEB`, `INTEL_REPOS`, `INTEL_ROUTES`, `INTEL_SCOPES`, `INTEL_MCP_SERVERS`, `INTEL_MEMORY_TTL_DAYS`, `INTEL_SYNC_BUDGET_MS`, `INTEL_CF_EMBED_MODEL`, `INTEL_GEMINI_EMBED_MODEL`, `INTEL_GROQ_LARGE_MODEL`.
+- [ ] `SEARXNG_URL` (set in compose), `SEARXNG_TOKEN`, `SEARXNG_CATEGORIES`, `SEARXNG_LANGUAGE`, `SEARXNG_SECRET` (VM).
+- [ ] `DEV_RUNNER`, `DEV_REPOS`, `DEV_WORKDIR`, `DEV_GITHUB_PR_TOKEN`, `DEV_TASK_MINUTES`, `DEV_COMMAND_SECONDS`, `DEV_MAX_ATTEMPTS` (VM). `GITHUB_TOKEN` for repo reads.
+- [ ] `JARVIS_EXECUTE`, `JARVIS_HISTORY_CHARS` (N).
+- [ ] `EDGE_URL`, `EDGE_KEY` (N, edge worker): same key on both.
+- [ ] `MCP_TOKENS`, `MCP_URL_TOKEN` (N, VM): extra scoped MCP tokens.
+- [ ] `A2Z_ADMIN_ORIGIN` (N).
+- [ ] Alert and metric tuning: `ALERT_ALLOW_SAMPLE`, `METRIC_HISTORY`, `SOURCE_BUDGET_MS`, `SOURCE_DOWN_AFTER` (N).
+
+Local or preview only. Do not set in production: `A2Z_SANDBOX_KEY`, `A2Z_PREVIEW_ACCESS_KEY`, `A2Z_JARVIS_LOCAL_DIR`, `VOICE_LOCAL_MEMORY`, `JARVIS_CHROME`, `JARVIS_PLAYWRIGHT_MODULE`.
+
+Netlify sets these itself. Do not add them: `URL`, `CONTEXT`, `COMMIT_REF`, `DEPLOY_ID`.
+
+## Check after setting
+
+1. Open Diagnostics on the dashboard and run a fresh check. The `config` block shows which integrations are set (Dashboard, Desk, Dispatch, Ledger, GHL, Twilio, Make, Netlify, Groq).
+2. Voice: open the Slack link in Chrome, Start, and say one read-only question.
+3. Jose: ask "what's next on <job>". A `bridge_config` error means `ESTIMATING_URL` or `ESTIMATING_ACTION_KEY` is wrong.

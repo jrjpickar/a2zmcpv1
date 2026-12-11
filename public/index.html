@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101311">
+  <title>A2Z Operations</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/voice.css">
+  <script src="/city3d.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="mark" aria-label="A2Z">A<span>2</span>Z</div>
+    <div class="identity"><strong>Operations</strong><span>A2Z Construction Services</span></div>
+    <nav class="views" aria-label="Views">
+      <a href="#city" id="nav-city" aria-current="page">City</a>
+      <a href="#settings" id="nav-settings">Alerts <span id="alert-count" class="count" hidden></span></a>
+      <a href="#health" id="nav-health">Diagnostics <span id="health-count" class="count" hidden></span></a>
+      <a href="#jarvis" id="nav-jarvis">Jose</a>
+    </nav>
+    <p id="status" class="pill" role="status">Connecting…</p>
+    <form id="controls">
+      <label for="range" class="sr-only">Reporting period</label>
+      <select id="range"><option value="today">Today</option><option value="wtd">This week</option><option value="mtd" selected>This month</option><option value="30d">Last 30 days</option><option value="ytd">This year</option></select>
+      <button id="refresh" type="submit">Refresh</button>
+    </form>
+  </header>
+  <section id="auth" class="surface access" hidden>
+    <p id="preview-access" hidden></p>
+    <form id="signin"><label for="key">Dashboard access key</label><input id="key" type="password" autocomplete="current-password" required><button type="submit">Unlock</button></form>
+  </section>
+  <main id="dashboard" hidden>
+    <section id="brain" class="brain" aria-label="Operations city">
+      <div id="map">
+        <canvas id="city" aria-hidden="true"></canvas>
+        <div id="stations" aria-label="Select a metric on the operations map"></div>
+      </div>
+      <p class="hint">Drag to turn. Click a building, a worker, or a Jose team member to talk to it.</p>
+      <button type="button" id="reset" class="float">Reset view</button>
+      <div id="brief-bar" class="float brief-bar"><button type="button" id="brief">Brief me</button><button type="button" id="instructions">Instructions</button><label id="daily-label"><input type="checkbox" id="daily"> Daily</label><button type="button" id="call-brain">Call Jose</button></div>
+      <aside id="detail" class="detail" aria-labelledby="detail-title" hidden>
+        <button type="button" id="close" class="close" aria-label="Close">×</button>
+        <h2 id="detail-title"></h2>
+        <div id="detail-content"></div>
+      </aside>
+    </section>
+    <section id="settings" class="settings" aria-labelledby="settings-title" hidden>
+      <div class="settings-head">
+        <div><h1 id="settings-title">Alert settings</h1><p class="muted">Each enabled rule is checked every 15 minutes. A rule that triggers posts to the webhook once, then waits out the cooldown.</p></div>
+      </div>
+      <form id="alert-form" class="surface webhook">
+        <label class="field wide"><span>Webhook URL</span><input id="webhook" type="url" required placeholder="https://hook.us2.make.com/..."></label>
+        <label class="field"><span>Cooldown (minutes)</span><input id="cooldown" type="number" min="15" max="10080" step="1" required></label>
+        <label class="switch"><input id="alerts-on" type="checkbox"><span>Alerts on</span></label>
+        <label class="switch"><input id="alerts-fixed" type="checkbox"><span>Send fixed note</span></label>
+        <fieldset class="billing">
+          <legend>Billing inputs <span class="muted">Netlify has no credit API. Make credits per cycle are only needed if Make does not report the plan allowance (check Diagnostics).</span></legend>
+          <label class="field"><span>Netlify credits remaining</span><input id="netlify-credits" type="number" min="0" step="any" placeholder="From Usage and billing"></label>
+          <label class="field"><span>Read on</span><input id="netlify-asof" type="date"></label>
+          <label class="field"><span>Make credits per cycle</span><input id="make-cycle" type="number" min="0" step="any" placeholder="Optional"></label>
+        </fieldset>
+        <div class="actions">
+          <button type="submit" id="save" class="primary">Save</button>
+          <button type="button" id="test">Send test</button>
+          <button type="button" id="check">Check now</button>
+        </div>
+        <p id="alert-status" class="muted" role="status"></p>
+      </form>
+      <div id="rules"></div>
+      <details id="mail-filter-settings" class="surface rule-group">
+        <summary>Mailbox summary filters</summary>
+        <form id="mail-filter-form">
+          <p class="muted">Enter one email address or @domain per line.</p>
+          <label class="field"><span>Allowlist</span><textarea id="mail-filter-allow" rows="4"></textarea></label>
+          <label class="field"><span>Blocklist</span><textarea id="mail-filter-block" rows="4"></textarea></label>
+          <button type="submit" class="primary" disabled>Save mailbox filters</button>
+          <p id="mail-filter-status" role="status"></p>
+        </form>
+      </details>
+    </section>
+    <section id="health" class="settings" aria-labelledby="health-title" hidden>
+      <div class="settings-head health-head">
+        <div><h1 id="health-title">Diagnostics</h1><p class="muted" id="health-summary">Status, response time and record counts for every connection. Secret values are never shown.</p></div>
+        <div class="actions"><button type="button" id="health-fresh" class="primary">Run fresh check</button></div>
+      </div>
+      <div id="health-overview" class="health-overview"></div>
+      <div id="health-checks"></div>
+      <section class="surface rule-group"><h2>Configuration</h2><div id="health-config" class="config-grid"></div></section>
+      <p id="health-runtime" class="muted"></p>
+    </section>
+    <section id="jarvis" class="settings" aria-label="Jose" hidden></section>
+  </main>
+  <dialog id="voice-dialog" aria-labelledby="voice-title">
+    <button type="button" id="voice-close" aria-label="Close call">×</button>
+    <div id="voice-panel"></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,302 @@
+import { DEFAULT_MODEL, groqReasoningOptions } from '../groq.mjs';
+import { fault, limit } from './state.mjs';
+
+export async function readBody(request, maximum) {
+  if (Number(request.headers.get('content-length')) > maximum) throw fault(413, 'Request too large.');
+  if (!request.body) return Buffer.alloc(0);
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks);
+      size += value.byteLength;
+      if (size > maximum) {
+        void reader.cancel().catch(() => {});
+        throw fault(413, 'Request too large.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function speechModes(env) {
+  const stt = [];
+  if (env.VOICE_WHISPER_URL) stt.push('local');
+  if (env.VOICE_GROQ_STT_APPROVED === '1' && env.GROQ_API_KEY) stt.push('groq');
+  if (env.VOICE_BROWSER_STT_APPROVED === '1') stt.push('browser');
+  return stt;
+}
+
+export { isNoiseTranscript } from '../../../../public/voice-noise.mjs';
+import { speechChunks } from '../../../../public/kokoro-tts.mjs';
+
+// In-browser Kokoro voice (public/kokoro-tts.mjs). VOICE_KOKORO_VOICE, for example am_michael. Optional VOICE_KOKORO_DTYPE, VOICE_KOKORO_DEVICE.
+export function kokoroConfig(env) {
+  const voice = env.VOICE_KOKORO_VOICE?.trim();
+  if (!voice || !/^[a-z]{2}_[a-z]+$/.test(voice)) return null;
+  // GPU audio cleanup proved unreliable on the caller's device. Block that path, including
+  // previously recommended webgpu/fp32 env settings, and retain the same Kokoro voice on CPU.
+  const gpuRequested = ['webgpu', 'auto'].includes(env.VOICE_KOKORO_DEVICE);
+  const dtype = gpuRequested ? 'q8' : ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
+  return { engine: 'kokoro', voice, dtype, device: 'wasm' };
+}
+
+// Server-side speech: VOICE_TTS_URL is the local text-to-speech service, VOICE_TTS_STREAM=1 turns on sentence-by-sentence
+// audio events. Without the stream flag the voice page behaves exactly as before.
+export const ttsStreaming = env => env.VOICE_TTS_STREAM === '1' && Boolean(env.VOICE_TTS_URL);
+export function ttsConfig(env) {
+  return ttsStreaming(env) ? { engine: 'server', stream: true } : kokoroConfig(env);
+}
+
+export function reasoningProviders(env) {
+  const groq = env.GROQ_MODEL || DEFAULT_MODEL;
+  return [
+    ['groq', env.GROQ_API_KEY, groq, 'https://api.groq.com/openai/v1/chat/completions', groqReasoningOptions(groq)],
+    ['gemini', env.GEMINI_API_KEY, env.VOICE_GEMINI_MODEL, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {}],
+    ['openrouter', env.OPENROUTER_API_KEY, env.VOICE_OPENROUTER_MODEL, 'https://openrouter.ai/api/v1/chat/completions', {}],
+  ].filter(([name, key, model]) => key && model && env.VOICE_APPROVED_REASONING?.split(',').map(item => item.trim()).includes(name));
+}
+
+function adapterSignal(signal, env) {
+  return AbortSignal.any([signal, AbortSignal.timeout(limit(env, 'VOICE_PROVIDER_TIMEOUT_MS', 4500, 12000))]);
+}
+
+async function requestProvider(ctx, url, options) {
+  ctx.signal.throwIfAborted();
+  const privateSpeech = String(url).startsWith('unix:');
+  const signal = privateSpeech ? AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]) : adapterSignal(ctx.signal, ctx.env);
+  const init = { method: 'POST', redirect: 'error', ...options, signal };
+  const response = await (privateSpeech ? requestUnixSpeech(url, init) : ctx.fetchImpl(url, init));
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw fault(response.status === 429 ? 429 : 502, 'Voice provider unavailable.');
+  }
+  return response;
+}
+
+// A reverse SSH forward can expose the local Mac service as a private Unix socket on the VM.
+// There is no public speech port or provider account, and the normal timeout/cancellation still applies.
+async function requestUnixSpeech(url, options) {
+  const target = new URL(url);
+  const socketPath = decodeURIComponent(target.pathname);
+  if (target.host || target.search || target.hash || !socketPath.startsWith('/') || !socketPath.endsWith('.sock') || socketPath.split('/').includes('..') || typeof options.body !== 'string') {
+    throw new Error('Invalid private speech socket.');
+  }
+  const [{ request }, { Readable }] = await Promise.all([import('node:http'), import('node:stream')]);
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, path: '/', method: 'POST', headers: options.headers, signal: options.signal }, response => {
+      try { resolve(new Response(Readable.toWeb(response), { status: response.statusCode, headers: response.headers })); }
+      catch (error) { response.destroy(); reject(error); }
+    });
+    req.once('error', reject);
+    req.end(options.body);
+  });
+}
+
+async function tryProviders(ctx, adapters) {
+  let rateLimited = false;
+  for (const adapter of adapters) {
+    try {
+      return await adapter();
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      // Never replay or replace an answer that the caller has already started hearing.
+      if (error.partialAnswer) throw fault(502, 'Voice response interrupted. Please try again.');
+      rateLimited ||= error.status === 429;
+    }
+  }
+  throw fault(rateLimited ? 429 : 502, rateLimited ? 'Voice providers are rate limited. Try again shortly.' : 'Voice providers are unavailable.');
+}
+
+export async function transcribe(ctx, wav, modes) {
+  return tryProviders(ctx, modes.filter(mode => mode !== 'browser').map(mode => async () => {
+    const local = mode === 'local';
+    const form = new FormData();
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'utterance.wav');
+    form.append('model', local ? ctx.env.VOICE_WHISPER_MODEL || 'whisper-1' : ctx.env.VOICE_GROQ_STT_MODEL || 'whisper-large-v3-turbo');
+    form.append('response_format', 'json');
+    const key = local ? ctx.env.VOICE_WHISPER_KEY : ctx.env.GROQ_API_KEY;
+    const response = await requestProvider(ctx, local ? ctx.env.VOICE_WHISPER_URL : 'https://api.groq.com/openai/v1/audio/transcriptions', {
+      headers: key ? { Authorization: 'Bearer ' + key } : {}, body: form,
+    });
+    const { text } = JSON.parse(await readBody(response, 32000));
+    if (typeof text !== 'string') throw new Error('Invalid transcript');
+    return text.trim().slice(0, 1000);
+  }));
+}
+
+// Read OpenAI-compatible SSE, including split UTF-8 characters and CRLF frames. Only complete
+// sentences are released; decimals stay intact. A broken stream cannot trigger a second spoken answer.
+async function streamedAnswer(response, onSentence, signal) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = '', answer = '', pending = '', bytes = 0, complete = false;
+  const send = async text => { if (text.trim()) await onSentence(text.trim()); };
+  const frame = async value => {
+    const payload = value.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+    if (!payload) return;
+    if (payload === '[DONE]') { complete = true; return; }
+    const data = JSON.parse(payload);
+    if (data.error) throw new Error('Provider stream error');
+    const choice = data.choices?.[0];
+    const text = choice?.delta?.content;
+    if (typeof text === 'string') {
+      const part = text.slice(0, Math.max(0, 1600 - answer.length));
+      answer += part;
+      pending += part;
+      // Wait for whitespace after sentence punctuation, rather than splitting token fragments or 0.12.
+      let match;
+      while ((match = /[.!?]["')\]]*\s+/.exec(pending))) {
+        const end = match.index + match[0].length;
+        await send(pending.slice(0, end));
+        pending = pending.slice(end);
+      }
+    }
+    if (choice?.finish_reason) complete = true;
+  };
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      if (done) { buffered += decoder.decode(); break; }
+      bytes += value.byteLength;
+      if (bytes > 128000) throw new Error('Provider stream too large');
+      buffered += decoder.decode(value, { stream: true });
+      buffered = buffered.replace(/\r\n/g, '\n');
+      let at;
+      while ((at = buffered.indexOf('\n\n')) >= 0) {
+        await frame(buffered.slice(0, at));
+        buffered = buffered.slice(at + 2);
+      }
+    }
+    if (buffered.trim()) await frame(buffered.replace(/\r\n/g, '\n'));
+    signal.throwIfAborted();
+    if (!complete || !answer.trim()) throw new Error('Incomplete provider stream');
+    await send(pending);
+    return answer.trim();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function reason(ctx, messages, { onSentence, maxTokens = 256 } = {}) {
+  const providers = reasoningProviders(ctx.env);
+  if (!providers.length) throw fault(503, 'Configure an approved voice reasoning provider.');
+  return tryProviders(ctx, providers.map(([provider, key, model, url, options]) => async () => {
+    let delivered = false;
+    const send = async text => { delivered = true; await onSentence(text); };
+    try {
+      const response = await requestProvider(ctx, url, {
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model, messages, temperature: 0.2, ...options,
+          ...(onSentence ? { stream: true } : {}),
+          // Reasoning models share this budget with hidden thinking. Preserve their existing floor
+          // so a short spoken answer is not cut off before its first visible token.
+          [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', options.reasoning_effort ? Math.max(256, maxTokens) : maxTokens, 1024),
+        }),
+      });
+      if (onSentence && response.headers.get('content-type')?.includes('text/event-stream')) {
+        return { provider, answer: await streamedAnswer(response, send, ctx.signal) };
+      }
+      const data = JSON.parse(await readBody(response, 128000));
+      const answer = data.choices?.[0]?.message?.content?.trim();
+      if (!answer) throw new Error('Empty response');
+      const bounded = answer.slice(0, 1600);
+      if (onSentence) await send(bounded);
+      return { provider, answer: bounded };
+    } catch (error) {
+      if (delivered) error.partialAnswer = true;
+      throw error;
+    }
+  }));
+}
+
+export async function synthesize(ctx, text) {
+  const { env } = ctx;
+  const url = env.VOICE_TTS_URL || (env.VOICE_EXTERNAL_TTS_APPROVED === '1' && env.VOICE_EXTERNAL_TTS_URL);
+  if (!url) return null;
+  const key = env.VOICE_TTS_URL ? env.VOICE_TTS_KEY : env.VOICE_EXTERNAL_TTS_KEY;
+  try {
+    const response = await requestProvider(ctx, url, {
+      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
+      body: JSON.stringify({ text, ...(env.VOICE_TTS_URL && env.VOICE_TTS_VOICE ? { voice: env.VOICE_TTS_VOICE } : {}) }),
+    });
+    const type = response.headers.get('content-type')?.split(';')[0];
+    if (!['audio/mpeg', 'audio/wav', 'audio/mp4'].includes(type)) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    return { type, base64: (await readBody(response, 750000)).toString('base64') };
+  } catch {
+    ctx.signal.throwIfAborted();
+    return null; // Browser speech is the configured playback fallback.
+  }
+}
+
+// Speak a reply in short pieces: the first piece is a few words, and the next two are synthesized while the current one is
+// sent, so audio starts quickly and does not gap. A failed piece ends the reply there; nothing is skipped mid-sentence.
+// Returns { sent, complete }.
+export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
+  const pieces = speechChunks(text).flatMap(chunk => {
+    const words = chunk.split(' ');
+    const parts = [];
+    // Keep native CPU pieces small enough for the two-request look-ahead and provider timeout.
+    for (let i = 0; i < words.length; i += 8) parts.push(words.slice(i, i + 8).join(' '));
+    return parts;
+  }).slice(0, 40);
+  const jobs = [];
+  const start = i => {
+    if (i < pieces.length) jobs[i] ??= synthesize(ctx, pieces[i]).catch(() => null);
+    return jobs[i];
+  };
+  start(0);
+  start(1);
+  let sent = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const audio = await start(i);
+    start(i + 2);
+    ctx.signal.throwIfAborted();
+    await before?.();
+    if (!audio) return { sent, complete: false };
+    onChunk({ seq: i, text: pieces[i], audio });
+    sent++;
+  }
+  return { sent, complete: true };
+}
+
+// Feed model sentences into speech as they arrive. Only one sentence's two-piece look-ahead
+// reaches the service at a time; later sentences cannot overtake it or create an unbounded service queue.
+export function createSpeechStream(ctx, onChunk, { before } = {}) {
+  const controller = new AbortController();
+  const speechCtx = { ...ctx, signal: AbortSignal.any([ctx.signal, controller.signal]) };
+  let chain = Promise.resolve(), sent = 0, complete = true, failure = null, stopped = false;
+  let started = null, firstMs = null;
+  return {
+    push(text) {
+      if (stopped) return;
+      started ??= performance.now();
+      chain = chain.then(async () => {
+        if (stopped || !complete) return;
+        const result = await synthesizeStream(speechCtx, text, chunk => {
+          if (stopped) return;
+          firstMs ??= Math.round(performance.now() - started);
+          onChunk({ ...chunk, seq: sent++ });
+        }, { before });
+        complete = result.complete;
+      }).catch(error => { failure = error; complete = false; });
+    },
+    async finish() {
+      await chain;
+      if (failure) throw failure;
+      return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: firstMs,
+        ttsMs: started == null ? null : Math.round(performance.now() - started) };
+    },
+    cancel() { stopped = true; controller.abort(); },
+  };
+}
