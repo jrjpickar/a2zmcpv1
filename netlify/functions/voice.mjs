@@ -47,13 +47,28 @@ const voiceExtract = ctx => async text => {
 
 // While Jose works (Desk calls take a second or two), the caller hears a short acknowledgement instead of silence.
 // Only said when the work really is slow: not for a refusal, an explainer or a cancel.
+// Several ways to say each acknowledgement, so Jose does not repeat himself. rotating() never says the same line twice
+// in a row. ackFor takes the picker as an option and defaults to the first line, which keeps it deterministic.
+const ACKS = {
+  pull: ['Let me pull that up.', 'One sec, pulling that up.', 'Pulling that up now.', 'Give me a second.', 'Let me take a look.'],
+  check: ['Let me check.', 'Checking now.', 'One moment, checking.', 'Let me look into that.'],
+  go: ['On it.', 'Doing that now.', 'Got it, working on it.', 'Sure, one sec.'],
+};
+const lastAck = new Map();
+export function rotating(lines) {
+  const last = lastAck.get(lines);
+  const options = lines.filter(line => line !== last);
+  const line = options[Math.floor(Math.random() * options.length)] ?? lines[0];
+  lastAck.set(lines, line);
+  return line;
+}
 const CONFIRM = /^\s*(?:confirm|yes[, ]+confirm)[.!]?\s*$/i;
-export function ackFor(text, { lookup = null, pending = null, context = null, now = Date.now() } = {}) {
-  if (lookup) return lookup.flow || lookup.unsupported || lookup.choicesPending ? '' : 'Let me check.';
-  if (pending && pending.expires > now && CONFIRM.test(text)) return 'On it.';
+export function ackFor(text, { lookup = null, pending = null, context = null, now = Date.now(), pick = lines => lines[0] } = {}) {
+  if (lookup) return lookup.flow || lookup.unsupported || lookup.choicesPending ? '' : pick(ACKS.check);
+  if (pending && pending.expires > now && CONFIRM.test(text)) return pick(ACKS.go);
   const intent = detectIntent(text) || followUpIntent(text, context, now);
   if (!intent || intent === 'send') return '';
-  return intent === 'lookup' || intent === 'texts' ? 'Let me check.' : 'On it.';
+  return intent === 'lookup' || intent === 'texts' ? pick(ACKS.check) : pick(ACKS.go);
 }
 
 function validateWav(wav) {
@@ -162,7 +177,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
     const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
-    const ack = emit ? ackFor(transcript, { lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
+    const ack = emit ? ackFor(transcript, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
     if (ack) {
       emit({ type: 'ack', text: ack });
       if (streamAudio) void synthesize(ctx, ack).then(audio => audio && emit({ type: 'audio', kind: 'ack', seq: 0, text: ack, audio })).catch(() => {});
@@ -196,7 +211,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
-    emit?.({ type: 'ack', text: 'Let me pull that up.' });
+    emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     const result = await askVoice({ ...ctx, beforeReasoning: currentTurn }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
     const ttsStart = performance.now();

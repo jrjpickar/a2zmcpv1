@@ -94,3 +94,17 @@ test('browser barge-in ignores Jose\'s own echo and one-word blips but accepts a
   assert.equal(isInterruption('cancel that', said), true);
   assert.equal(isInterruption('say confirm or cancel', said), false); // repeating his own words is an echo
 });
+
+test('trimSilence cuts the quiet edges of a Kokoro piece and keeps a margin around the speech', async () => {
+  const { trimSilence } = await import('../public/kokoro-tts.mjs');
+  const rate = 1000;
+  const piece = new Float32Array(1000);
+  for (let i = 300; i < 600; i++) piece[i] = 0.4; // speech from 300 to 599, silence around it
+  const trimmed = trimSilence(piece, rate);
+  assert.equal(trimmed.length, 20 + 300 + 60, 'margin kept: 20 ms before, 60 ms after');
+  assert.ok(trimmed[20] > 0.39 && trimmed[19] === 0);
+  const silent = new Float32Array(500);
+  assert.equal(trimSilence(silent, rate).length, 500, 'all-silent input is returned untouched');
+  const tight = new Float32Array(100).fill(0.3);
+  assert.equal(trimSilence(tight, rate).length, 100, 'no silence, nothing cut');
+});

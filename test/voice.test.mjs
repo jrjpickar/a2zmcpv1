@@ -221,3 +221,14 @@ test('streamed turn reports a canceled turn as an error event', async () => {
   assert.equal(events.at(-1).type, 'error');
   assert.equal(events.at(-1).status, 409);
 });
+
+test('acknowledgements rotate and never repeat back to back', async () => {
+  const { rotating, ackFor } = await import('../netlify/functions/voice.mjs');
+  const lines = ['a', 'b', 'c'];
+  let previous = null;
+  const seen = new Set();
+  for (let i = 0; i < 60; i++) { const line = rotating(lines); assert.notEqual(line, previous); seen.add(line); previous = line; }
+  assert.equal(seen.size, 3, 'every line gets used');
+  const said = new Set(Array.from({ length: 40 }, () => ackFor('hey make this change order for me', { pick: rotating })));
+  assert.ok(said.size > 1 && [...said].every(Boolean));
+});

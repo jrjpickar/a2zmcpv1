@@ -30,6 +30,18 @@ export function speechChunks(text) {
   return chunks.filter(chunk => /[a-z0-9]/i.test(chunk));
 }
 
+// Kokoro pads each piece with a little silence at both ends. Played back to back that becomes a noticeable pause
+// between sentences, so trim the quiet edges and keep a short margin so no word is clipped.
+export function trimSilence(samples, rate, { threshold = 0.01, lead = 0.02, tail = 0.06 } = {}) {
+  let first = 0, last = samples.length - 1;
+  while (first < samples.length && Math.abs(samples[first]) < threshold) first++;
+  if (first === samples.length) return samples;
+  while (last > first && Math.abs(samples[last]) < threshold) last--;
+  const from = Math.max(0, first - Math.round(lead * rate));
+  const to = Math.min(samples.length, last + 1 + Math.round(tail * rate));
+  return samples.subarray(from, to);
+}
+
 export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
   let worker = null, loaded = null, context = null, next = 0;
   const jobs = new Map();
@@ -85,8 +97,9 @@ export function createKokoro({ voice, dtype = '', device = 'wasm' }) {
     jobs.set(id, data => {
       if (stopped) return;
       if (data.type === 'chunk') {
-        const buffer = context.createBuffer(1, data.samples.length, data.rate);
-        buffer.copyToChannel(data.samples, 0);
+        const samples = trimSilence(data.samples, data.rate);
+        const buffer = context.createBuffer(1, samples.length, data.rate);
+        buffer.copyToChannel(samples, 0);
         const source = context.createBufferSource();
         source.buffer = buffer;
         source.connect(context.destination);
