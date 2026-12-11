@@ -8,7 +8,7 @@ const reply = text => json({ response_type: 'ephemeral', text, unfurl_links: fal
 // Shared by the Netlify slash command endpoint and Slack Socket Mode on the VM (server/slack-socket.mjs).
 // fields: Slack slash command fields (command, api_app_id, team_id, user_id). id: unique per invocation (64 hex).
 export function voiceLaunchText(env, fields, { expires, id, now = Date.now() }) {
-  if (env.VOICE_ENABLED !== '1' || !env.SLACK_SIGNING_SECRET || !env.VOICE_SLACK_APP_ID) return 'Call Brain is not enabled on this server.';
+  if (env.VOICE_ENABLED !== '1' || !env.SLACK_SIGNING_SECRET || !env.VOICE_SLACK_APP_ID) return 'Call Jose is not enabled on this server.';
   const slackId = fields.team_id + ':' + fields.user_id;
   if (fields.command !== '/call-a2z' || fields.api_app_id !== env.VOICE_SLACK_APP_ID ||
       !/^T[A-Z0-9]+:[UW][A-Z0-9]+$/.test(slackId) || !linkedIdentity(env, slackId)) {
@@ -18,7 +18,7 @@ export function voiceLaunchText(env, fields, { expires, id, now = Date.now() }) 
   // A replay produces the same token. Only one redemption can create its session.
   const payload = Buffer.from(JSON.stringify({ slackId, expires, id })).toString('base64url');
   const token = payload + '.' + signLaunch(env, payload).toString('base64url');
-  return '<' + origin(env) + '/voice.html#launch=' + token + '|Open Call Brain> · Expires in up to 2 minutes.';
+  return '<' + origin(env) + '/voice.html#launch=' + token + '|Open Call Jose> · Expires in up to 2 minutes.';
 }
 
 export default async (request, { env = process.env, now = Date.now() } = {}) => {

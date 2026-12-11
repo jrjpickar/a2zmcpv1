@@ -1,4 +1,4 @@
-// Call Brain needs Chrome or Edge: browser speech recognition is unreliable in Safari and Firefox.
+// Call Jose needs Chrome or Edge: browser speech recognition is unreliable in Safari and Firefox.
 // A web link cannot force the OS default browser, so a non-Chrome browser gets a hand-off instead.
 export function browserKind(ua = '', brands = []) {
   const names = brands.map(b => b.brand || b).join(' ');

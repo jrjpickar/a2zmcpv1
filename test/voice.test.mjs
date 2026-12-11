@@ -265,3 +265,31 @@ test('Kokoro opt-in sends model sentences before the final result and uses the s
   assert.equal(events.at(-1).type, 'result');
   assert.equal(events.at(-1).answer, 'Cash is healthy. Runway is four months.');
 });
+
+test('a signed call-a2z launch from a configured Slack admin can enter the change-order handler', async () => {
+  const f = fixture({ SLACK_ALLOWED_USERS: 'U01', A2Z_SLACK_ADMIN_USERS: 'U01' });
+  const payload = Buffer.from(JSON.stringify({ id: 'b'.repeat(64), slackId: 'T01:U01', expires: Date.now() + 60000 })).toString('base64url');
+  const signature = createHmac('sha256', f.env.SLACK_SIGNING_SECRET).update('a2z-voice-launch-v1.' + payload).digest('base64url');
+  const started = await (await f.call('start', { launch: payload + '.' + signature })).json();
+  const auth = { 'x-a2z-voice': started.token };
+  const response = await f.call('turn', { id: randomUUID(), text: 'Can you create a change order for me?', history: [] }, auth);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.provider, 'jose');
+  assert.doesNotMatch(result.answer, /isn't one|only do.*admins/);
+  assert.match(result.answer, /Desk|job|address|change|work/i);
+  f.env.A2Z_SLACK_ADMIN_USERS = '';
+  const revoked = await (await f.call('turn', { id: randomUUID(), text: 'Can you create a change order for me?', history: [] }, auth)).json();
+  assert.match(revoked.answer, /isn't one/);
+});
+
+test('Jose confirms a voice connection check without waiting for the model or report', async () => {
+  const f = fixture();
+  const auth = await f.start();
+  const result = await (await f.call('turn', { id: randomUUID(), text: 'Jose, can you hear me?', history: [] }, auth)).json();
+  assert.match(result.answer, /received your words/);
+  assert.equal(result.provider, 'jose');
+  assert.equal(result.timings.mcpMs, 0);
+  assert.equal(result.timings.reasoningMs, 0);
+  assert.equal(f.calls.length, 0);
+});

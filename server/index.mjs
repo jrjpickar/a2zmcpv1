@@ -169,7 +169,7 @@ async function handle(req, res) {
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser)\.mjs|styles\.css|kokoro-(?:tts|worker|audio)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
   const protocolRoute = voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
     ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));

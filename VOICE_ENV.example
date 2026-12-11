@@ -60,5 +60,6 @@ GHL_MARKETPLACE_ALLOWED_USERS=
 VOICE_KOKORO_VOICE=
 # Empty selects q8 on CPU (fp32 with webgpu).
 VOICE_KOKORO_DTYPE=
-# CPU by default. webgpu is faster but adds a high-pitched whine under the voice.
+# CPU by default. webgpu opts into faster GPU inference with clock-tone cleanup.
+# Use VOICE_KOKORO_DTYPE=fp32 with webgpu; unsupported GPUs fall back to q8 CPU.
 VOICE_KOKORO_DEVICE=

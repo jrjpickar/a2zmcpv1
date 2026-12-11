@@ -3,7 +3,7 @@ import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
 
 const panel = `
-  <h1 id="voice-title">Call Brain</h1>
+  <h1 id="voice-title">Call Jose</h1>
   <p data-status role="status">Ready to connect</p>
   <p class="voice-meta"><span data-duration>00:00</span><span data-timings></span></p>
   <div class="voice-controls">
@@ -14,10 +14,11 @@ const panel = `
     <button type="button" data-end disabled>Hang up</button>
   </div>
   <label class="voice-option"><input type="checkbox" data-speak checked> Speak replies</label>
+  <label class="voice-option"><input type="checkbox" data-fastvoice> Use fast local voice</label>
   <div class="voice-log" data-log role="log" aria-label="Conversation"></div>
   <p data-partial class="voice-meta"></p>
   <form class="voice-text">
-    <label for="voice-question">Message Brain</label>
+    <label for="voice-question">Message Jose</label>
     <div><input id="voice-question" data-text maxlength="1000" enterkeyhint="send" disabled required><button disabled>Send</button></div>
   </form>
 `;
@@ -46,9 +47,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const get = name => root.querySelector('[data-' + name + ']');
   const form = root.querySelector('form');
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  try { get('fastvoice').checked = window.localStorage.getItem('a2z-voice-fast') === '1'; } catch { /* storage can be unavailable */ }
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
-  let voiceConfig = '', voiceState = '', closed = false;
+  let voiceConfig = '', voiceState = '', configuredTts = null, closed = false;
 
   const status = text => { get('status').textContent = text; };
   function controls() {
@@ -91,6 +93,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   }
   function prepareVoice(config) {
     if (closed) return;
+    configuredTts = config;
+    if (get('fastvoice').checked) {
+      kokoro?.dispose(); kokoro = null; voiceConfig = ''; voiceState = 'Local voice';
+      return;
+    }
     if (config?.engine !== 'kokoro') {
       kokoro?.dispose(); kokoro = null; voiceConfig = ''; voiceState = '';
       return;
@@ -119,7 +126,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     });
     if (onEvent && response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson') && response.body) return await readEvents(response, onEvent);
     const value = await response.json();
-    if (!response.ok) throw Object.assign(new Error(value.error || 'Call Brain unavailable.'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(value.error || 'Call Jose unavailable.'), { status: response.status });
     return value;
   }
   // Streamed turn: newline-delimited events (transcript, ack, then result or error) arrive as Jose works.
@@ -143,8 +150,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       lines.forEach(handle);
     }
     handle(buffered);
-    if (!final) throw Object.assign(new Error('Call Brain unavailable.'), { status: 502 });
-    if (final.type === 'error') throw Object.assign(new Error(final.error || 'Call Brain unavailable.'), { status: final.status || 503 });
+    if (!final) throw Object.assign(new Error('Call Jose unavailable.'), { status: 502 });
+    if (final.type === 'error') throw Object.assign(new Error(final.error || 'Call Jose unavailable.'), { status: final.status || 503 });
     const { type, ...result } = final;
     return result;
   }
@@ -295,6 +302,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       });
       controls();
     }
+    if (get('fastvoice').checked) return browserSpeech();
     if (kokoro) return kokoroSpeech();
     if (!result.audio) return browserSpeech();
     const samples = Uint8Array.from(atob(result.audio.base64), byte => byte.charCodeAt(0));
@@ -391,12 +399,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         addLine('You', event.text);
         status('Thinking…');
       } else if (event.type === 'sentence' && event.text) {
-        if (kokoro && get('speak').checked && !sentenceFailed) {
+        if (kokoro && !get('fastvoice').checked && get('speak').checked && !sentenceFailed) {
           spoken = answered ? spoken + ' ' + event.text : event.text;
           answered = true;
           sentencePlayer().add(event.text);
         }
-      } else if (event.type === 'audio' && serverTts && audioContext && get('speak').checked && event.audio?.base64) {
+      } else if (event.type === 'audio' && serverTts && !get('fastvoice').checked && audioContext && get('speak').checked && event.audio?.base64) {
         // Server speech arrives in short pieces. They queue and play without gaps.
         if (event.kind === 'ack' && answered) return;
         if (event.kind === 'answer') {
@@ -404,7 +412,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           answered = true;
         } else spoken = event.text;
         chunkPlayer().add(event.audio.base64);
-      } else if (event.type === 'ack' && event.text && kokoro && get('speak').checked && !ackJob && !answered) {
+      } else if (event.type === 'ack' && event.text && kokoro && !get('fastvoice').checked && get('speak').checked && !ackJob && !answered) {
         // Reuse the warm-up audio. Synthesizing filler here would occupy the model and delay the answer.
         // While the model is loading, display the acknowledgement without adding speech work.
         if (voiceState !== 'Voice ready') return;
@@ -418,8 +426,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       }
     };
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro,
-        ...(kokoro && get('speak').checked ? { textStream: true } : {}), ...(serverTts ? { audioStream: true } : {}),
+      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro && !get('fastvoice').checked,
+        ...(kokoro && !get('fastvoice').checked && get('speak').checked ? { textStream: true } : {}), ...(serverTts && !get('fastvoice').checked ? { audioStream: true } : {}),
       }, { signal: current.controller.signal, onEvent });
       if (pending !== current) return;
       completedResult = result;
@@ -428,7 +436,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
       spoken = result.answer;
-      addLine('Brain', result.answer, result.deskLinks);
+      addLine('Jose', result.answer, result.deskLinks);
       preset = result.preset;
       if (result.timings.lookupMs == null) {
         history = [...history, { role: 'user', content: result.transcript }, { role: 'assistant', content: result.answer }].slice(-6);
@@ -609,6 +617,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       stopPlayback();
       idle();
     }
+  };
+  get('fastvoice').onchange = () => {
+    try { window.localStorage.setItem('a2z-voice-fast', get('fastvoice').checked ? '1' : '0'); } catch { /* keep this page's choice */ }
+    interrupt(false);
+    prepareVoice(configuredTts);
+    if (ready) idle();
   };
   form.onsubmit = event => {
     event.preventDefault();

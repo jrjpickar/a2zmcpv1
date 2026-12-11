@@ -12,6 +12,7 @@ async function page() {
   const element = () => ({ textContent: '', value: '', checked: true, children: [],
     append(...items) { this.children.push(...items); }, replaceChildren() { this.children = []; } });
   const get = name => { if (!elements.has(name)) elements.set(name, element()); return elements.get(name); };
+  get('fastvoice').checked = false;
   const form = element();
   form.querySelector = () => get('send');
   const root = { insertAdjacentHTML() {}, addEventListener() {}, querySelector(selector) {
@@ -19,7 +20,10 @@ async function page() {
   } };
   const events = new Map(), engines = [], requests = [];
   let turnController;
-  const window = { addEventListener(type, fn) { events.set(type, fn); } };
+  const utterances = [], saved = new Map();
+  const window = { addEventListener(type, fn) { events.set(type, fn); }, speechSynthesis: {
+    getVoices: () => [{ localService: true, lang: 'en-US' }], cancel() {}, speak(utterance) { utterances.push(utterance); },
+  }, localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) } };
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: element, createTextNode: value => value };
   const fakeJob = () => {
     const { promise: done, resolve } = Promise.withResolvers();
@@ -41,14 +45,14 @@ async function page() {
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
     return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: [], tts: { engine: 'kokoro', voice: 'am_michael', device: 'wasm' } });
   };
-  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); });
+  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'SpeechSynthesisUtterance', source + '\nreturn mountVoice;')
+    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, class { constructor(text) { this.text = text; } });
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
   const start = async () => { await get('start').onclick(); await flush(); };
   const send = async () => { get('text').value = 'What is our runway?'; form.onsubmit({ preventDefault() {} }); await flush(); };
-  return { get, call, engines, requests, events, start, send, emit, finish() { turnController.close(); } };
+  return { get, call, engines, requests, events, utterances, saved, start, send, emit, finish() { turnController.close(); } };
 }
 
 test('voice preloads before Start, stays warm across calls, and closes its worker on page exit', async t => {
@@ -104,4 +108,25 @@ test('a completed Desk response does not wait for its hanging acknowledgement', 
   assert.equal(ack.stopped, true);
   assert.equal(p.engines[0].jobs.length, 2);
   assert.deepEqual(p.engines[0].jobs[1].pieces, ['Job found.']);
+});
+
+test('fast local voice bypasses Kokoro and server synthesis and speaks the ready answer immediately', async t => {
+  const p = await page();
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('fastvoice').checked = true;
+  p.get('fastvoice').onchange();
+  assert.equal(p.saved.get('a2z-voice-fast'), '1');
+  assert.equal(p.engines[0].disposed, true, 'fast mode stops CPU model work');
+  await p.send();
+  const request = p.requests.at(-1);
+  assert.equal(request.speak, false);
+  assert.equal(request.textStream, undefined);
+  assert.equal(request.audioStream, undefined);
+  p.emit({ type: 'ack', text: 'Checking.' });
+  p.emit({ type: 'result', answer: 'Cash is healthy.', transcript: 'What is our runway?', preset: 'mtd', timings: { sttMs: 0, mcpMs: 2, reasoningMs: 10 } });
+  p.finish();
+  await flush();
+  assert.equal(p.engines[0].jobs.length, 0);
+  assert.deepEqual(p.utterances.map(item => item.text), ['Cash is healthy.']);
 });

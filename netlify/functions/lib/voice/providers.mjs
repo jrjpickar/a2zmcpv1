@@ -40,7 +40,7 @@ export function kokoroConfig(env) {
   if (!voice || !/^[a-z]{2}_[a-z]+$/.test(voice)) return null;
   // Empty dtype lets the browser pick: q8 on CPU, fp32 on WebGPU.
   const dtype = ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
-  // CPU by default: WebGPU output carries a steady ~4.8 kHz whine under the speech. VOICE_KOKORO_DEVICE=webgpu opts in.
+  // CPU remains the compatible default. WebGPU opts in to faster inference with worker-side artifact cleanup.
   const device = env.VOICE_KOKORO_DEVICE === 'webgpu' ? 'auto' : 'wasm';
   return { engine: 'kokoro', voice, dtype, device };
 }

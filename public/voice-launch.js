@@ -13,7 +13,7 @@ else {
     const note = document.createElement('p');
     note.className = 'voice-browser-note';
     note.setAttribute('role', 'status');
-    note.textContent = 'Call Brain works best in Chrome. ';
+    note.textContent = 'Call Jose works best in Chrome. ';
     const button = document.createElement('button');
     button.type = 'button';
     if (kind === 'ios') {

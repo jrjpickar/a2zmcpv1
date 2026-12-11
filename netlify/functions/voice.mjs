@@ -1,4 +1,4 @@
-import { loadDirectory, resolveActor } from './lib/users.mjs';
+import { loadDirectory, resolveActor, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
@@ -32,9 +32,16 @@ function assertSession(session, env) {
 }
 
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
-function voiceAccess(session, env) {
+export function voiceAccess(session, env, directory) {
   if (session.dashboard) return { admin: true, mailbox: true };
-  return marketplaceIdentity(session, env) || { admin: false, mailbox: false };
+  const access = marketplaceIdentity(session, env);
+  if (!access) return { admin: false, mailbox: false };
+  // Only signed, still-linked Slack sessions may use the existing Slack admin allowlist.
+  // Marketplace-only sessions retain their own permissions. Desk writes are further narrowed by resolveActor.
+  const slackId = session.slackId;
+  const linked = slackId && linkedIdentity(env, slackId)?.userId === session.userId;
+  const slackAdmin = linked && slackAdmins(directory, env).includes(slackId.split(':')[1]);
+  return { ...access, admin: Boolean(access.admin || slackAdmin) };
 }
 // Extraction only picks the job and the change out of the sentence, and Jose reads the result back before anything is written.
 // A slow provider is not worth waiting for: past this budget Jose falls back to its pattern matching.
@@ -173,8 +180,17 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
     if (wav) emit?.({ type: 'transcript', text: transcript });
     await currentTurn();
-    const access = voiceAccess(session, env);
-    const who = resolveActor(access, env, await loadDirectory({ env, openStore: ctx.openStore }));
+    if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) {
+      const answer = 'Yes, I received your words. What do you need?';
+      const ttsStart = performance.now();
+      const { audio, ...spoken } = await audioOut(answer);
+      await currentTurn();
+      return json({ answer, transcript, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', audio, ...spoken,
+        timings: { sttMs, mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
+    }
+    const directory = await loadDirectory({ env, openStore: ctx.openStore });
+    const access = voiceAccess(session, env, directory);
+    const who = resolveActor(access, env, directory);
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
     const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
@@ -263,7 +279,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
 
 export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore } = {}, isAsk = false) {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
-  if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Brain is disabled.' }, 503);
+  if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Jose is disabled.' }, 503);
   try {
     if (request.headers.get('origin') !== (voiceOrigin ?? origin(env))) throw fault(403, 'Unapproved voice origin.');
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');

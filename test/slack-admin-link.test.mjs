@@ -56,4 +56,5 @@ test('Slack Socket Mode acknowledges /call-a2z with a private launch link', asyn
     payload: { command: '/call-a2z', api_app_id: 'A99', team_id: 'T01', user_id: 'U01' } })));
   assert.equal(socket.sent[0].payload.response_type, 'ephemeral');
   assert.match(socket.sent[0].payload.text, /https:\/\/ops\.a2z\.test\/voice\.html#launch=/);
+  assert.match(socket.sent[0].payload.text, /Open Call Jose/);
 });
