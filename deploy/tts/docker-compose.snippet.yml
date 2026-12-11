@@ -11,9 +11,10 @@
       - ./deploy/tts/models:/models:ro
     mem_limit: 1536m          # raise or lower after the benchmark
     memswap_limit: 1536m      # no swap: swapping makes speech stutter
-    cpus: 1.5                 # leaves half a core for a2z-mcp and LCP
+    cpus: 1.0                 # one core remains for the other applications
     read_only: true
-    tmpfs: [/tmp:size=64m]
+    tmpfs: [/tmp:size=128m,exec,mode=1777]
+    pids_limit: 96
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     # No ports: published. a2z-mcp reaches it at http://a2z-tts:8880/ on the compose network.

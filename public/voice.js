@@ -332,7 +332,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     status(input.audio ? 'Transcribing…' : 'Thinking…');
     get('timings').textContent = '';
     controls();
-    let shown = Boolean(input.text);
+    let shown = Boolean(input.text), shownAnswer = false;
     let ackJob = null, sentenceJob = null, sentenceOwner = null, sentenceFailed = false, sentenceStarted = false, completedResult = null, pieceTiming = '';
     let chunkJob = null, chunkOwner = null, answered = false, firstSoundMs = null;
     function stopAck() {
@@ -398,6 +398,9 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         shown = true;
         addLine('You', event.text);
         status('Thinking…');
+      } else if (event.type === 'answer' && event.answer && !shownAnswer) {
+        shownAnswer = true;
+        addLine('Jose', event.answer, event.deskLinks);
       } else if (event.type === 'sentence' && event.text) {
         if (kokoro && !get('fastvoice').checked && get('speak').checked && !sentenceFailed) {
           spoken = answered ? spoken + ' ' + event.text : event.text;
@@ -436,7 +439,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
       spoken = result.answer;
-      addLine('Jose', result.answer, result.deskLinks);
+      if (!shownAnswer) addLine('Jose', result.answer, result.deskLinks);
       preset = result.preset;
       if (result.timings.lookupMs == null) {
         history = [...history, { role: 'user', content: result.transcript }, { role: 'assistant', content: result.answer }].slice(-6);
@@ -462,10 +465,20 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (chunkJob && result.audioChunks > 0) {
         const owner = chunkOwner;
         chunkJob.end();
-        void chunkJob.done.then(() => { if (playback === owner) { playback = null; idle(); } });
+        void chunkJob.done.then(() => {
+          if (playback !== owner) return;
+          playback = null;
+          if (result.audioComplete === false) { status('Reply ready · Jose’s voice was interrupted'); controls(); }
+          else idle();
+        });
         return;
       }
       chunkJob?.stop();
+      if (serverTts && !get('fastvoice').checked && get('speak').checked && !result.audio) {
+        status('Reply ready · Jose’s voice is unavailable');
+        controls();
+        return;
+      }
       speak(result, at);
     } catch (error) {
       stopAck();

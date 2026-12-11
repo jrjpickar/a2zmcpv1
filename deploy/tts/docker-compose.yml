@@ -11,17 +11,18 @@ services:
     environment:
       TTS_VOICE: am_michael
       TTS_KEY: ${VOICE_TTS_KEY:-}
+      NUMBA_CACHE_DIR: /tmp/numba
     volumes:
-      NUMBA_CACHE_DIR: /tmp/numba   # read_only rootfs: numba needs a writable cache or the container crash-loops
       - ./models:/models:ro
     ports:
       - "127.0.0.1:8880:8880"
     networks: [a2z]
     mem_limit: 1536m
     memswap_limit: 1536m
-    cpus: 1.5
+    cpus: 1.0
     read_only: true
-    tmpfs: ["/tmp:size=64m,exec"]   # exec: numba/librosa load compiled cache from /tmp
+    tmpfs: ["/tmp:size=128m,exec,mode=1777"]
+    pids_limit: 96
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     logging:

@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 // Exercise the actual page controller with a small DOM/audio boundary, without downloading a model.
-async function page() {
+async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }) {
   const source = (await readFile(new URL('../public/voice.js', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '').replace('export function mountVoice', 'function mountVoice');
   const elements = new Map();
@@ -23,7 +23,7 @@ async function page() {
   const utterances = [], saved = new Map();
   const window = { addEventListener(type, fn) { events.set(type, fn); }, speechSynthesis: {
     getVoices: () => [{ localService: true, lang: 'en-US' }], cancel() {}, speak(utterance) { utterances.push(utterance); },
-  }, localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) } };
+  }, localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }, AudioContext: class { async resume() {} } };
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: element, createTextNode: value => value };
   const fakeJob = () => {
     const { promise: done, resolve } = Promise.withResolvers();
@@ -43,7 +43,7 @@ async function page() {
     const body = JSON.parse(options.body);
     requests.push(body);
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
-    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: [], tts: { engine: 'kokoro', voice: 'am_michael', device: 'wasm' } });
+    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: [], tts });
   };
   const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'SpeechSynthesisUtterance', source + '\nreturn mountVoice;')
     (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, class { constructor(text) { this.text = text; } });
@@ -129,4 +129,21 @@ test('fast local voice bypasses Kokoro and server synthesis and speaks the ready
   await flush();
   assert.equal(p.engines[0].jobs.length, 0);
   assert.deepEqual(p.utterances.map(item => item.text), ['Cash is healthy.']);
+});
+
+test('server speech shows ready text before audio and reports service failure without changing the voice', async t => {
+  const p = await page({ engine: 'server', stream: true });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  await p.send();
+  p.emit({ type: 'answer', answer: 'Cash is healthy.' });
+  await flush();
+  assert.equal(p.get('log').children.length, 2, 'answer is visible before audio generation completes');
+  p.emit({ type: 'result', answer: 'Cash is healthy.', transcript: 'What is our runway?', preset: 'mtd', audioChunks: 0, audioComplete: false, timings: { sttMs: 0, mcpMs: 2, reasoningMs: 10 } });
+  p.finish();
+  await flush();
+  assert.equal(p.get('log').children.length, 2, 'final result does not duplicate the answer');
+  assert.equal(p.engines.length, 0, 'server mode never loads browser Kokoro');
+  assert.equal(p.utterances.length, 0, 'a failed service does not silently substitute an OS voice');
+  assert.match(p.get('status').textContent, /voice is unavailable/);
 });

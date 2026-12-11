@@ -1,0 +1,11 @@
+# Tested on the existing Intel Mac with Python 3.12. GPU inference is not used.
+torch==2.2.2
+numpy==1.26.4
+kokoro==0.9.4
+misaki==0.9.4
+transformers==4.48.3
+huggingface-hub==0.28.1
+loguru==0.7.3
+spacy==3.8.21
+fastapi==0.115.6
+uvicorn==0.34.0

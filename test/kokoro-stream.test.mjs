@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createKokoro } from '../public/kokoro-tts.mjs';
-import { cleanGpuAudio } from '../public/kokoro-audio.mjs';
 
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -102,7 +101,7 @@ test('the real worker serializes inference and skips canceled sentences before s
     active--;
     return { audio: new Float32Array(100).fill(0.2), sampling_rate: 1000 };
   } }; } } });
-  const state = new Function('self', 'library', 'cleanGpuAudio', source + '\nreturn {wait:()=>queue,cancelled};')(self, library, cleanGpuAudio);
+  const state = new Function('self', 'library', source + '\nreturn {wait:()=>queue,cancelled};')(self, library);
   const send = data => self.onmessage({ data });
   await send({ type: 'load', voice: 'am_michael', device: 'wasm' });
   await send({ type: 'speak', id: 1, chunks: ['Slow ack.'] });
@@ -122,13 +121,13 @@ test('the real worker serializes inference and skips canceled sentences before s
   assert.equal(events.find(event => event.type === 'chunk' && event.id === 3).generationMs, 0);
 });
 
-test('GPU selection falls back to q8 when no adapter exists or warm-up fails, retaining the voice', async () => {
+test('stale GPU settings use q8 CPU without requesting a GPU adapter, retaining the voice', async () => {
   const source = (await readFile(new URL('../public/kokoro-worker.mjs', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '').replace(/^const LIBRARY = .*;$/m, "const LIBRARY = 'test';").replace('await import(LIBRARY)', 'await library()');
   for (const gpuPresent of [false, true]) {
     const configurations = [], voices = [], events = [];
-    let disposed = false;
-    const self = { navigator: gpuPresent ? { gpu: { requestAdapter: async () => ({}) } } : {}, postMessage: event => events.push(event) };
+    let disposed = false, adapterRequests = 0;
+    const self = { navigator: gpuPresent ? { gpu: { requestAdapter: async () => { adapterRequests++; return {}; } } } : {}, postMessage: event => events.push(event) };
     const library = async () => ({ KokoroTTS: { async from_pretrained(_model, options) {
       configurations.push(options);
       return { model: { async dispose() { disposed = true; } }, async generate(_text, { voice }) {
@@ -137,11 +136,13 @@ test('GPU selection falls back to q8 when no adapter exists or warm-up fails, re
         return { audio: new Float32Array(100).fill(0.1), sampling_rate: 24000 };
       } };
     } } });
-    new Function('self', 'library', 'cleanGpuAudio', source)(self, library, cleanGpuAudio);
+    new Function('self', 'library', source)(self, library);
     await self.onmessage({ data: { type: 'load', device: 'auto', dtype: 'fp32', voice: 'am_michael' } });
     assert.deepEqual(configurations.at(-1), { device: 'wasm', dtype: 'q8' });
     assert.ok(voices.every(voice => voice === 'am_michael'));
     assert.equal(events.at(-1).type, 'ready');
-    assert.equal(disposed, gpuPresent);
+    assert.equal(disposed, false);
+    assert.equal(adapterRequests, 0);
+    assert.equal(configurations.length, 1);
   }
 });

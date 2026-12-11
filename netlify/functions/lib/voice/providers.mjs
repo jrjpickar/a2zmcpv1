@@ -38,11 +38,11 @@ import { speechChunks } from '../../../../public/kokoro-tts.mjs';
 export function kokoroConfig(env) {
   const voice = env.VOICE_KOKORO_VOICE?.trim();
   if (!voice || !/^[a-z]{2}_[a-z]+$/.test(voice)) return null;
-  // Empty dtype lets the browser pick: q8 on CPU, fp32 on WebGPU.
-  const dtype = ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
-  // CPU remains the compatible default. WebGPU opts in to faster inference with worker-side artifact cleanup.
-  const device = env.VOICE_KOKORO_DEVICE === 'webgpu' ? 'auto' : 'wasm';
-  return { engine: 'kokoro', voice, dtype, device };
+  // GPU audio cleanup proved unreliable on the caller's device. Block that path, including
+  // previously recommended webgpu/fp32 env settings, and retain the same Kokoro voice on CPU.
+  const gpuRequested = ['webgpu', 'auto'].includes(env.VOICE_KOKORO_DEVICE);
+  const dtype = gpuRequested ? 'q8' : ['fp32', 'fp16', 'q8', 'q4', 'q4f16'].includes(env.VOICE_KOKORO_DTYPE) ? env.VOICE_KOKORO_DTYPE : '';
+  return { engine: 'kokoro', voice, dtype, device: 'wasm' };
 }
 
 // Server-side speech: VOICE_TTS_URL is the local text-to-speech service, VOICE_TTS_STREAM=1 turns on sentence-by-sentence
@@ -67,12 +67,34 @@ function adapterSignal(signal, env) {
 
 async function requestProvider(ctx, url, options) {
   ctx.signal.throwIfAborted();
-  const response = await ctx.fetchImpl(url, { method: 'POST', redirect: 'error', ...options, signal: adapterSignal(ctx.signal, ctx.env) });
+  const privateSpeech = String(url).startsWith('unix:');
+  const signal = privateSpeech ? AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]) : adapterSignal(ctx.signal, ctx.env);
+  const init = { method: 'POST', redirect: 'error', ...options, signal };
+  const response = await (privateSpeech ? requestUnixSpeech(url, init) : ctx.fetchImpl(url, init));
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw fault(response.status === 429 ? 429 : 502, 'Voice provider unavailable.');
   }
   return response;
+}
+
+// A reverse SSH forward can expose the local Mac service as a private Unix socket on the VM.
+// There is no public speech port or provider account, and the normal timeout/cancellation still applies.
+async function requestUnixSpeech(url, options) {
+  const target = new URL(url);
+  const socketPath = decodeURIComponent(target.pathname);
+  if (target.host || target.search || target.hash || !socketPath.startsWith('/') || !socketPath.endsWith('.sock') || socketPath.split('/').includes('..') || typeof options.body !== 'string') {
+    throw new Error('Invalid private speech socket.');
+  }
+  const [{ request }, { Readable }] = await Promise.all([import('node:http'), import('node:stream')]);
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, path: '/', method: 'POST', headers: options.headers, signal: options.signal }, response => {
+      try { resolve(new Response(Readable.toWeb(response), { status: response.statusCode, headers: response.headers })); }
+      catch (error) { response.destroy(); reject(error); }
+    });
+    req.once('error', reject);
+    req.end(options.body);
+  });
 }
 
 async function tryProviders(ctx, adapters) {
@@ -221,7 +243,13 @@ export async function synthesize(ctx, text) {
 // sent, so audio starts quickly and does not gap. A failed piece ends the reply there; nothing is skipped mid-sentence.
 // Returns { sent, complete }.
 export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
-  const pieces = speechChunks(text).slice(0, 40);
+  const pieces = speechChunks(text).flatMap(chunk => {
+    const words = chunk.split(' ');
+    const parts = [];
+    // Keep native CPU pieces small enough for the two-request look-ahead and provider timeout.
+    for (let i = 0; i < words.length; i += 8) parts.push(words.slice(i, i + 8).join(' '));
+    return parts;
+  }).slice(0, 40);
   const jobs = [];
   const start = i => {
     if (i < pieces.length) jobs[i] ??= synthesize(ctx, pieces[i]).catch(() => null);
@@ -240,4 +268,35 @@ export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
     sent++;
   }
   return { sent, complete: true };
+}
+
+// Feed model sentences into speech as they arrive. Only one sentence's two-piece look-ahead
+// reaches the service at a time; later sentences cannot overtake it or create an unbounded service queue.
+export function createSpeechStream(ctx, onChunk, { before } = {}) {
+  const controller = new AbortController();
+  const speechCtx = { ...ctx, signal: AbortSignal.any([ctx.signal, controller.signal]) };
+  let chain = Promise.resolve(), sent = 0, complete = true, failure = null, stopped = false;
+  let started = null, firstMs = null;
+  return {
+    push(text) {
+      if (stopped) return;
+      started ??= performance.now();
+      chain = chain.then(async () => {
+        if (stopped || !complete) return;
+        const result = await synthesizeStream(speechCtx, text, chunk => {
+          if (stopped) return;
+          firstMs ??= Math.round(performance.now() - started);
+          onChunk({ ...chunk, seq: sent++ });
+        }, { before });
+        complete = result.complete;
+      }).catch(error => { failure = error; complete = false; });
+    },
+    async finish() {
+      await chain;
+      if (failure) throw failure;
+      return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: firstMs,
+        ttsMs: started == null ? null : Math.round(performance.now() - started) };
+    },
+    cancel() { stopped = true; controller.abort(); },
+  };
 }

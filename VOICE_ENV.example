@@ -32,6 +32,8 @@ VOICE_BROWSER_STT_APPROVED=1
 # Optional text-to-speech. Without a URL, the browser uses a local English voice when available.
 VOICE_TTS_URL=
 VOICE_TTS_KEY=
+VOICE_TTS_VOICE=am_michael
+VOICE_TTS_STREAM=0
 VOICE_EXTERNAL_TTS_APPROVED=0
 VOICE_EXTERNAL_TTS_URL=
 VOICE_EXTERNAL_TTS_KEY=
@@ -60,6 +62,6 @@ GHL_MARKETPLACE_ALLOWED_USERS=
 VOICE_KOKORO_VOICE=
 # Empty selects q8 on CPU (fp32 with webgpu).
 VOICE_KOKORO_DTYPE=
-# CPU by default. webgpu opts into faster GPU inference with clock-tone cleanup.
-# Use VOICE_KOKORO_DTYPE=fp32 with webgpu; unsupported GPUs fall back to q8 CPU.
+# Browser Kokoro is CPU-only. GPU mode is disabled due audible output artifacts.
+# For native server Kokoro, use the existing VOICE_TTS_* settings above.
 VOICE_KOKORO_DEVICE=

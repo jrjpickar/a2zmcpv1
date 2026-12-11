@@ -1,4 +1,10 @@
 fastapi==0.115.6
 uvicorn==0.34.0
 kokoro-onnx==0.3.6
-numpy
+onnxruntime==1.23.2
+numpy==2.2.6
+numba==0.61.2
+llvmlite==0.44.0
+librosa==1.0.1
+espeakng-loader==0.2.4
+phonemizer-fork==3.3.1

@@ -9,7 +9,7 @@ test('kokoroConfig is off by default and validates voice and dtype', () => {
   assert.deepEqual(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael' }), { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'wasm' });
   // Whine regression: auto and unknown values stay on CPU; only explicit webgpu reaches the GPU path.
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'auto' }).device, 'wasm');
-  assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'webgpu' }).device, 'auto');
+  assert.deepEqual(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'webgpu', VOICE_KOKORO_DTYPE: 'fp32' }), { engine: 'kokoro', voice: 'am_michael', dtype: 'q8', device: 'wasm' });
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DEVICE: 'wasm' }).device, 'wasm');
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DTYPE: 'fp32' }).dtype, 'fp32');
   assert.equal(kokoroConfig({ VOICE_KOKORO_VOICE: 'am_michael', VOICE_KOKORO_DTYPE: 'nope' }).dtype, '');

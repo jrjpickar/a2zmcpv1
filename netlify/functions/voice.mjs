@@ -3,7 +3,7 @@ import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-rea
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
-import { isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
+import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 
@@ -155,6 +155,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   }
   // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
   const streamAudio = emit && body.speak === true && body.audioStream === true && ttsStreaming(env);
+  let sentenceAudio = null;
   async function audioOut(answer) {
     if (body.speak !== true) return { audio: null };
     if (!streamAudio) return { audio: await synthesize(ctx, answer) };
@@ -182,6 +183,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     await currentTurn();
     if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) {
       const answer = 'Yes, I received your words. What do you need?';
+      if (streamAudio) emit({ type: 'answer', answer });
       const ttsStart = performance.now();
       const { audio, ...spoken } = await audioOut(answer);
       await currentTurn();
@@ -197,7 +199,6 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const ack = emit ? ackFor(transcript, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
     if (ack) {
       emit({ type: 'ack', text: ack });
-      if (streamAudio) void synthesize(ctx, ack).then(audio => audio && emit({ type: 'audio', kind: 'ack', seq: 0, text: ack, audio })).catch(() => {});
     }
     const deskStarted = performance.now();
     const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
@@ -220,6 +221,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         deskContext: lookup || desk.state ? desk.state : context,
       }));
       const storageMs = Math.round(performance.now() - storageStarted);
+      if (streamAudio) emit({ type: 'answer', answer: desk.answer, deskLinks: desk.links });
       const ttsStart = performance.now();
       const { audio, ...spoken } = await audioOut(desk.answer);
       await currentTurn();
@@ -231,10 +233,21 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     // Opt-in only: old clients and server TTS retain their existing response format.
     const textStream = emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro';
+    if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
     const result = await askVoice({ ...ctx, beforeReasoning: currentTurn,
-      ...(textStream ? { onSentence: async text => { await currentTurn(); emit({ type: 'sentence', text }); } } : {}),
+      ...(textStream || sentenceAudio ? { onSentence: async text => {
+        await currentTurn();
+        if (sentenceAudio) sentenceAudio.push(text);
+        else emit({ type: 'sentence', text });
+      } } : {}),
     }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
     await currentTurn();
+    if (sentenceAudio) {
+      emit({ type: 'answer', answer: result.answer });
+      const { ttsMs, ...spoken } = await sentenceAudio.finish();
+      await currentTurn();
+      return json({ ...result, transcript, ...spoken, timings: { ...result.timings, sttMs, ttsMs } });
+    }
     const ttsStart = performance.now();
     const { audio, ...spoken } = await audioOut(result.answer);
     await currentTurn();
@@ -244,6 +257,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (signal.aborted && !error.status) throw fault(504, 'Voice turn timed out.');
     throw error;
   } finally {
+    sentenceAudio?.cancel();
     running.delete(runKey);
   }
 }

@@ -39,7 +39,7 @@ function fixture(overrides = {}, tts = async () => new Response(new Uint8Array([
     assert.equal(result.status, 200);
     return (await result.text()).trim().split('\n').map(line => JSON.parse(line));
   };
-  return { env, ttsBodies, start, turn };
+  return { env, context, ttsBodies, start, turn };
 }
 
 test('server speech is only advertised when the stream flag and the TTS URL are both set', () => {
@@ -70,6 +70,46 @@ test('without audioStream the reply is one audio blob, as before', async () => {
   const events = await f.turn(await f.start());
   assert.equal(events.filter(event => event.type === 'audio').length, 0);
   assert.ok(events.at(-1).audio.base64);
+});
+
+test('native speech starts on the first model sentence while the model stream is still open', async () => {
+  const f = fixture();
+  let model;
+  const encoder = new TextEncoder();
+  const original = f.context.fetchImpl;
+  f.context.fetchImpl = async (url, options) => {
+    if (url === f.env.VOICE_TTS_URL) return original(url, options);
+    assert.equal(JSON.parse(options.body).stream, true);
+    return new Response(new ReadableStream({ start(controller) {
+      model = controller;
+      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"First sentence. "}}]}\n\n'));
+    } }), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const auth = await f.start();
+  const response = await ask(new Request(base + '/api/ask', { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json', ...auth },
+    body: JSON.stringify({ action: 'turn', id: randomUUID(), text: 'What is our runway?', history: [], stream: true, speak: true, audioStream: true }),
+  }), f.context);
+  const reader = response.body.getReader();
+  let text = '';
+  while (!text.includes('"type":"audio"')) {
+    const chunk = await reader.read();
+    assert.equal(chunk.done, false);
+    text += new TextDecoder().decode(chunk.value);
+  }
+  assert.deepEqual(f.ttsBodies.map(body => body.text), ['First sentence.']);
+  assert.ok(!text.includes('"type":"result"'), 'first speech precedes model completion');
+  model.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Second sentence."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+  model.close();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += new TextDecoder().decode(value);
+  }
+  const events = text.trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.filter(event => event.type === 'audio').map(event => event.seq), [0, 1]);
+  assert.deepEqual(f.ttsBodies.map(body => body.text), ['First sentence.', 'Second sentence.']);
+  assert.equal(events.find(event => event.type === 'answer').answer, 'First sentence. Second sentence.');
+  assert.equal(events.at(-1).audioChunks, 2);
 });
 
 test('a piece that fails ends the speech there instead of skipping into the next sentence', async () => {

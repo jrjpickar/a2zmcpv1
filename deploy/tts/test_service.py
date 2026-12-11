@@ -1,0 +1,171 @@
+import asyncio
+import io
+import os
+import threading
+import unittest
+import wave
+from unittest.mock import patch
+from contextlib import redirect_stdout
+
+import numpy as np
+from fastapi import HTTPException
+
+from app import Speak, create_app
+from engine import SpeechEngine
+import benchmark
+
+
+class FakeModel:
+    calls = 0
+
+    def get_voices(self):
+        return ["am_michael"]
+
+    def create(self, text, **options):
+        self.calls += 1
+        return np.sin(np.arange(2400) * 0.1).astype(np.float32) * 0.2, 24000
+
+
+class EngineTests(unittest.TestCase):
+    def test_pcm_and_bounded_cache(self):
+        model = FakeModel()
+        engine = SpeechEngine(model=model)
+        audio, cached = engine.synthesize("Test reply.", "am_michael")
+        self.assertFalse(cached)
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, 24000))
+        self.assertEqual(engine.synthesize(" Test   reply. ", "am_michael"), (audio, True))
+        self.assertEqual(model.calls, 1)
+        for n in range(40):
+            engine.synthesize("Reply " + str(n), "am_michael")
+        self.assertLessEqual(len(engine.cache), 32)
+        self.assertLessEqual(engine.cache_bytes, 8 * 1024 * 1024)
+
+    def test_invalid_inference_is_rejected(self):
+        for data in [np.array([np.nan]), np.array([np.inf]), np.array([1.2]), np.array([]), np.zeros(1000)]:
+            model = FakeModel()
+            model.create = lambda *args, **kwargs: (data, 24000)
+            with self.assertRaises(ValueError):
+                SpeechEngine(model=model).synthesize("Test.", "am_michael")
+
+    def test_model_padding_is_trimmed_with_speech_margins(self):
+        model = FakeModel()
+        speech = np.sin(np.arange(2400) * 0.1).astype(np.float32) * 0.2
+        model.create = lambda *args, **kwargs: (np.concatenate([np.zeros(24000), speech, np.zeros(24000)]), 24000)
+        audio, _ = SpeechEngine(model=model).synthesize("Test.", "am_michael")
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            self.assertGreaterEqual(wav.getnframes(), 2400)
+            self.assertLessEqual(wav.getnframes(), 2400 + 480 + 1920)
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_gate_rejects_cached_or_slow_samples(self):
+        for cached, ms, expected in [(True, 1, 1), (False, 751, 1), (False, 200, 0)]:
+            row = {"cached": cached, "ms": ms, "audioMs": 1000, "realTimeFactor": ms / 1000}
+            long = {"cached": False, "ms": 500, "audioMs": 2000, "realTimeFactor": 0.25}
+            with patch("sys.argv", ["benchmark.py"]), patch.object(benchmark, "measure", side_effect=[dict(row) for _ in benchmark.SHORT] + [long]), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    benchmark.main()
+                self.assertEqual(result.exception.code, expected)
+
+    def test_measurement_failure_cannot_qualify_activation(self):
+        output = io.StringIO()
+        with patch("sys.argv", ["benchmark.py"]), patch.object(benchmark, "measure", side_effect=TimeoutError), redirect_stdout(output):
+            with self.assertRaises(SystemExit) as result:
+                benchmark.main()
+        self.assertEqual(result.exception.code, 1)
+        self.assertIn('"passed": false', output.getvalue())
+        self.assertIn('"measurementError": "TimeoutError"', output.getvalue())
+
+
+class Request:
+    disconnected = False
+
+    async def is_disconnected(self):
+        return self.disconnected
+
+
+class BlockingEngine:
+    voices = {"am_michael"}
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def warm(self):
+        pass
+
+    def synthesize(self, text, voice):
+        self.calls += 1
+        self.started.set()
+        if not self.release.wait(3):
+            raise RuntimeError("Test inference not released")
+        return b"test-audio", False
+
+
+def endpoint(app, path, method):
+    return next(route.endpoint for route in app.routes if route.path == path and method in route.methods)
+
+
+class ServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ready_auth_and_input_validation(self):
+        engine = SpeechEngine(model=FakeModel())
+        app = create_app(lambda: engine)
+        async with app.router.lifespan_context(app):
+            self.assertEqual((await endpoint(app, "/health", "GET")()).status_code, 200)
+            speak = endpoint(app, "/", "POST")
+            with patch.dict(os.environ, {"TTS_KEY": "test-key"}):
+                with self.assertRaises(HTTPException) as denied:
+                    await speak(Speak(text="Ready."), Request(), authorization="Bearer wrong")
+                self.assertEqual(denied.exception.status_code, 401)
+                reply = await speak(Speak(text="Ready."), Request(), authorization="Bearer test-key")
+                self.assertEqual(reply.media_type, "audio/wav")
+                self.assertEqual(reply.headers["cache-control"], "no-store")
+            for body in [Speak(text=" "), Speak(text="Ready.", voice="am_missing")]:
+                with self.assertRaises(HTTPException) as invalid:
+                    await speak(body, Request(), authorization="")
+                self.assertEqual(invalid.exception.status_code, 422)
+
+    async def test_queue_is_bounded_and_disconnected_work_does_not_run(self):
+        engine = BlockingEngine()
+        app = create_app(lambda: engine)
+        async with app.router.lifespan_context(app):
+            speak = endpoint(app, "/", "POST")
+            first = asyncio.create_task(speak(Speak(text="First."), Request(), authorization=""))
+            await asyncio.to_thread(engine.started.wait, 1)
+            request = Request()
+            second = asyncio.create_task(speak(Speak(text="Canceled."), request, authorization=""))
+            third = asyncio.create_task(speak(Speak(text="Third."), Request(), authorization=""))
+            await asyncio.sleep(0.02)
+            with self.assertRaises(HTTPException) as busy:
+                await speak(Speak(text="Fourth."), Request(), authorization="")
+            self.assertEqual(busy.exception.status_code, 503)
+            request.disconnected = True
+            with self.assertRaises(HTTPException) as canceled:
+                await second
+            self.assertEqual(canceled.exception.status_code, 499)
+            engine.release.set()
+            await asyncio.gather(first, third)
+            self.assertEqual(engine.calls, 2)
+            self.assertEqual(app.state.pending, 0)
+
+    async def test_cancellation_keeps_lock_until_native_inference_finishes(self):
+        engine = BlockingEngine()
+        app = create_app(lambda: engine)
+        async with app.router.lifespan_context(app):
+            speak = endpoint(app, "/", "POST")
+            first = asyncio.create_task(speak(Speak(text="First."), Request(), authorization=""))
+            await asyncio.to_thread(engine.started.wait, 1)
+            first.cancel()
+            await asyncio.sleep(0.02)
+            self.assertTrue(app.state.lock.locked())
+            engine.release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertFalse(app.state.lock.locked())
+            self.assertEqual(app.state.pending, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
