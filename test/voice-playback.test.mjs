@@ -148,3 +148,22 @@ test('server speech shows ready text before audio and reports service failure wi
   assert.equal(p.utterances.length, 0, 'a failed service does not silently substitute an OS voice');
   assert.match(p.get('status').textContent, /voice is unavailable/);
 });
+
+test('call state shown on screen follows real events and never claims the mic is on', async t => {
+  const p = await page();
+  t.after(() => p.call.unavailable());
+  const attrs = {};
+  p.get('stage').setAttribute = (name, value) => { attrs[name] = value; };
+  await p.start();
+  assert.equal(attrs['data-state'], 'ready', 'connected with the mic off is not "listening"');
+  assert.equal(attrs['data-mic-state'], 'off');
+  assert.match(p.get('help').textContent, /cannot hear you/i);
+  await p.send();
+  assert.equal(attrs['data-state'], 'thinking');
+  p.emit({ type: 'answer', answer: 'About four months.' });
+  p.finish();
+  p.call.unavailable();
+  assert.equal(attrs['data-state'], 'error');
+  assert.match(p.get('help').textContent, /call-a2z/);
+  assert.equal(attrs['data-mic-state'], 'off');
+});

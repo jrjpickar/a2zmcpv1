@@ -165,6 +165,19 @@ test('server serves every module the dashboard imports', async t => {
   assert.equal((await fetch(server.base + '/../package.json', { headers: { 'x-a2z-key': key } })).status, 404);
 });
 
+test('admin sign-in page assets load without sign-in and carry no inline styles or tokens', async t => {
+  const server = await start();
+  t.after(server.stop);
+  for (const file of ['/admin-link.html', '/admin-link.mjs', '/admin-link.css']) {
+    assert.equal((await fetch(server.base + file)).status, 200, file);
+  }
+  const html = await (await fetch(server.base + '/admin-link.html')).text();
+  assert.doesNotMatch(html, /\sstyle=|<style/i, 'the CSP only allows stylesheet files');
+  assert.match(html, /<h1[^>]*>/);
+  const script = await (await fetch(server.base + '/admin-link.mjs')).text();
+  assert.doesNotMatch(script, /console\.|innerHTML|localStorage|sessionStorage/, 'the link token must not reach logs, markup or storage');
+});
+
 test('voice page assets load without sign-in while app files and the dashboard stay protected', async t => {
   const server = await start();
   t.after(server.stop);
