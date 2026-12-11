@@ -1,4 +1,5 @@
 import { addressIn, detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
+import { capabilityAnswer, classifyFailure, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
 
 export { addressIn };
 
@@ -78,6 +79,11 @@ export function deskRequest(prompt, previous, state) {
 
 function deskRequestFor(prompt, previous, state) {
   const t = prompt.trim().replace(/[‘’]/g, "'");
+  // A new request ("pull all active jobs", "look on the dispatch board") does not inherit the job or the query from the last one,
+  // and a lookup that already came back empty is not repeated by a later turn that names nothing.
+  const fresh = isNewRequest(t) && Boolean(parseLookup(t).list || /\b(?:all|every|awarded|active)\s+(?:the\s+)?(?:\w+\s+)?(?:jobs?|bids?|proposals?|change[- ]orders?)\b/i.test(t));
+  const carry = fresh ? null : state;
+  if (isDispatchQuestion(t)) return null;
   const intent = detectIntent(t);
   if (outsideDesk.test(t) || intent === 'texts' || /^(?:\/|(?:ask|delegate to)\s)/i.test(t)) return null;
   if (/^(?:confirm|confirmed|cancel|yes|no|do it|go ahead)[.!?]*$/i.test(t)) return null;
@@ -94,7 +100,7 @@ function deskRequestFor(prompt, previous, state) {
   const addressed = Boolean(address && (prior || deskWords.test(t) || intent === 'lookup' || /^\d|^it(?:'s| is)/i.test(t)));
   const namedStatus = /^(?:where are we on|check on|what(?:'s| is) (?:the )?status (?:of|on))\s+\S/i.test(t)
     && !/\b(?:netlify|make(?:.com)?|groq|metrics|dashboard|deployments?|automation|system|pipeline health|highlevel)\b/i.test(t);
-  const clarifyingName = state && !state.jobId && /^(?:the )?[\p{L}\p{N}][\p{L}\p{N} &.'_-]{1,60}$/u.test(t)
+  const clarifyingName = carry && !carry.jobId && !carry.missing && !/^(?:the )?(?:most recent|latest|newest|last)\b/i.test(t) && /^(?:the )?[\p{L}\p{N}][\p{L}\p{N} &.'_-]{1,60}$/u.test(t)
     && !/^(?:this|that)(?: one)?$/i.test(t);
   const relevant = addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || /^(?:(?:option|number) )?[1-5][.!?]*$/i.test(t))) || (prior && requestedView);
   if (!relevant) return null;
@@ -110,15 +116,16 @@ function deskRequestFor(prompt, previous, state) {
   if (!requestedView && !address && !state) view = 'status';
   if (explicitId) return { view, jobId: explicitId };
   if (query) return { view, query };
-  if (state?.jobId) return { view, jobId: state.jobId };
-  if (state?.choices?.length) return { choicesPending: true, state };
-  if (state?.query && !state.choices?.length) return { view, query: state.query };
+  if (carry?.jobId) return { view, jobId: carry.jobId };
+  if (carry?.choices?.length) return { choicesPending: true, state: carry };
+  // After a miss the old query is not reused: the caller has to name something new.
+  if (carry?.query && !carry.choices?.length && !carry.missing) return { view, query: carry.query };
   return { view };
 }
 
-export async function deskRead(args, { env, fetchImpl, actor, signal }) {
+export async function deskRead(args, { env, fetchImpl, actor, signal, capabilities }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), offset: args.offset || 0 };
-  if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. I can create a lead, draft a change order, start the estimate, fill the cost sheet, generate the proposal or CO, and move a job to Contacted or In Progress. Just ask.", state: null };
+  if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
   if (!actor) return { answer: 'Desk access is not configured for this browser sign-in.', state: null };
   if (args.choicesPending) return { answer: 'Which Desk record do you mean? Reply with its number or give me a more specific job name.', state: args.state };
@@ -126,7 +133,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal }) {
   const pinnedState = { ...state, ...(args.jobId ? { jobId: args.jobId } : {}) };
   const failed = (answer, code) => {
     console.info('Jose Desk lookup failed', { reason: code });
-    return { answer, state: pinnedState };
+    return { answer, state: pinnedState, reason: classifyFailure({ code }) };
   };
   let base;
   try {
@@ -141,7 +148,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal }) {
       body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => name !== 'next' && name !== 'flow')) }), redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(10500), ...(signal ? [signal] : [])]),
     });
-    if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null };
+    if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null, reason: 'denied' };
     if (!response.ok) {
       const body = await response.json().catch(() => null);
       const messages = {
@@ -161,7 +168,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal }) {
       throw new Error();
     }
     const result = await response.json();
-    if (result.missing) return { answer: 'I could not find a matching record in the Estimating Desk. What is the job name or street address?', state };
+    if (result.missing) return { answer: 'I searched the Estimating Desk for ' + (args.query || 'that') + ' and found no matching record. Give me the street address or another spelling, or ask for the awarded jobs.', state: { ...state, missing: true }, reason: 'no_results' };
     const choices = result.matches || result.page;
     if (choices?.length) {
       const lines = choices.map((row, i) => (i + 1) + '. ' + [row.name, row.project, row.kind, row.company].filter(Boolean).join(' · '));

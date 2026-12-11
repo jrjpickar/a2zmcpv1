@@ -65,3 +65,6 @@ VOICE_KOKORO_DTYPE=
 # Browser Kokoro is CPU-only. GPU mode is disabled due audible output artifacts.
 # For native server Kokoro, use the existing VOICE_TTS_* settings above.
 VOICE_KOKORO_DEVICE=
+
+# Jose email drafts by voice: people Jose may address a draft to (JSON list). Recent mailbox senders and staff names are also used.
+# JOSE_EMAIL_CONTACTS=[{"name":"Example Person","email":"person@example.com"}]

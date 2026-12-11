@@ -119,7 +119,9 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args), now = ()
 
   async function searchJobs(env, ctx, body) {
     const query = typeof body.query === 'string' ? body.query.trim() : '';
-    if (query.length < 2 || query.length > 120) throw fault(400, 'query must be 2 to 120 characters.');
+    // list: true (with won: true) lists awarded jobs without a search term. Newest first, never more than 10.
+    const list = body.list === true && body.won === true && query === '';
+    if (!list && (query.length < 2 || query.length > 120)) throw fault(400, 'query must be 2 to 120 characters.');
     const wanted = body.pipelines === undefined ? PIPELINE_KEYS : body.pipelines;
     if (!Array.isArray(wanted) || !wanted.length || wanted.some(key => !PIPELINE_KEYS.includes(key))) throw fault(400, 'pipelines must be a list of ' + PIPELINE_KEYS.join(', ') + '.');
     const limit = Math.min(Math.max(Number(body.limit) || 5, 1), 10);
@@ -145,7 +147,7 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args), now = ()
     }));
     const jobs = results.flat().map(row => ({ ...row, stage: stages[row.stageId] || '', score: score(query, row.name) }))
       .filter(row => !won || row.status === 'won' || WON.includes(String(row.stage).toLowerCase()))
-      .sort((a, b) => b.score - a.score || String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .sort((a, b) => (list ? 0 : b.score - a.score) || String(b.updatedAt).localeCompare(String(a.updatedAt)))
       .slice(0, limit)
       .map(({ stageId, ...row }) => row);
     return { jobs, pipelines: keys, cache };

@@ -398,7 +398,8 @@ const CONFIRM_HELD = /^\s*(?:(?:ok(?:ay)?|yeah|yes|yep|yup|sure|please)[,\s]+)*(
 // pending: the stored preview (or null to clear it). The caller saves it per session or per user.
 export async function joseDesk(text, pending, input) {
   const ctx = { now: Date.now, ...input };
-  const live = pending && pending.expires > ctx.now() ? pending : null;
+  // A preview set aside because the caller moved on to something else is not confirmed by a later "confirm".
+  const live = pending && pending.expires > ctx.now() && !pending.suspended ? pending : null;
   const confirmed = ctx.scoped ? CONFIRM_HELD.test(text) : confirmWords.test(text);
   if (live && confirmed) {
     if (!ctx.access?.admin) return { answer: "I can only do that for admins.", pending: null };
@@ -427,7 +428,7 @@ export async function joseDesk(text, pending, input) {
   // not a new lead. A lead needs an address or the word lead in the sentence, or no other request in progress.
   if (intent === 'lead' && follow && follow !== 'lead' && !addressIn(text) && !/\bleads?\b/i.test(text)) intent = follow;
   if (!intent) {
-    if (pending && !live && confirmed) return { answer: "That preview timed out. Ask me again and I'll rebuild it.", pending: null };
+    if (pending && !live && confirmed) return { answer: pending.suspended ? "I set that preview aside when you moved on to something else, so I didn't confirm it. Ask me again and I'll rebuild it." : "That preview timed out. Ask me again and I'll rebuild it.", pending: null };
     return null;
   }
   if (intent === 'send') {

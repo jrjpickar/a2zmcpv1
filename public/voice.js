@@ -1,6 +1,7 @@
 import { createKokoro } from './kokoro-tts.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
+import { createTurnJoiner } from './voice-endpoint.mjs';
 
 const panel = `
   <h1 id="voice-title">Call Jose</h1>
@@ -155,6 +156,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     const { type, ...result } = final;
     return result;
   }
+  // Unfinished sentences: the audio path holds them on the server's word (heldText), the browser path in the joiner.
+  const HELD_WAIT_MS = 2500;
+  let heldText = '', heldTimer = null;
+  function releaseHeld() { clearTimeout(heldTimer); heldTimer = null; heldText = ''; get('partial').textContent = ''; }
+  const joiner = createTurnJoiner({ flush: text => { if (ready) void send({ text, force: true }); } });
   function stopPlayback() {
     const current = playback;
     playback = null;
@@ -170,6 +176,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
     stopPlayback();
     window.speechSynthesis?.cancel();
+    if (showStatus) { joiner.cancel(); releaseHeld(); }
     if (showStatus && ready) idle();
     controls();
   }
@@ -436,6 +443,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       completedResult = result;
       stopAck();
       pending = null;
+      if (result.held) {
+        // The sentence stopped mid-way. Wait for the rest; if nothing comes, answer what was said.
+        heldText = result.transcript;
+        get('partial').textContent = heldText + ' …';
+        clearTimeout(heldTimer);
+        heldTimer = setTimeout(() => { const text = heldText; releaseHeld(); if (text && ready) void send({ text, force: true }); }, HELD_WAIT_MS);
+        return idle();
+      }
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
       spoken = result.answer;
@@ -528,7 +543,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
             interrupt(false);
             status('Hearing you…');
           }
-          if (text && !isNoiseTranscript(text)) void send({ text });
+          if (text && !isNoiseTranscript(text)) joiner.add(text);
         };
         recognition.onerror = event => {
           if (mic !== current || event.error === 'no-speech') return;
@@ -586,7 +601,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           } else if (data.type === 'utterance') {
             // Speaking over the reply (or while Jose is still working) interrupts it and starts the new turn.
             const endedAt = performance.now() - Math.max(0, context.currentTime - data.endedAt) * 1000;
-            void send({ audio: wavBase64(data.samples) }, endedAt);
+            // Words held from an unfinished sentence go with the next piece so the server hears one sentence.
+            const prefix = heldText;
+            releaseHeld();
+            void send({ audio: wavBase64(data.samples), ...(prefix ? { prefix } : {}) }, endedAt);
           }
         };
         for (const track of stream.getTracks()) track.onended = () => {

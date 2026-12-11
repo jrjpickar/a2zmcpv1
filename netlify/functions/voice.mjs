@@ -1,13 +1,20 @@
 import { loadDirectory, resolveActor, slackAdmins } from './lib/users.mjs';
-import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
+import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
+import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
+import { capabilityAnswer, isNewRequest } from './lib/jose-task.mjs';
+import { readDeskGuarded, routeTurn, taskAfterDesk } from './lib/jose-router.mjs';
+import { diagnostics } from './lib/jose-diagnostics.mjs';
+import { createLookupCache, scopeOf, wantsFresh } from './lib/lookup-cache.mjs';
 
 const running = new Map();
+// Shared by every call on this instance. Keys carry the user, permission scope, source and query, so entries never cross people.
+export const lookupCache = createLookupCache();
 const maxAudio = 44 + 16000 * 2 * 12;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'];
@@ -121,19 +128,22 @@ function turnInput(body) {
         typeof item.content !== 'string' || item.content.length > 1600)) throw fault(400, 'Invalid conversation history.');
   const history = body.history.map(({ role, content }) => ({ role, content }));
   if ((typeof body.text === 'string') === (typeof body.audio === 'string')) throw fault(400, 'Supply text or audio.');
+  // prefix: words the caller already said that Jose held back because the sentence was unfinished. force: answer now, do not hold.
+  const prefix = typeof body.prefix === 'string' ? body.prefix.trim().slice(0, 1000) : '';
+  const force = body.force === true;
   if (typeof body.text === 'string') {
     if (!body.text.trim() || body.text.length > 1000) throw fault(400, 'Invalid question.');
-    return { text: body.text.trim(), history };
+    return { text: body.text.trim(), history, prefix, force };
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body.audio)) throw fault(400, 'Invalid audio.');
   const wav = Buffer.from(body.audio, 'base64');
   if (wav.length > maxAudio) throw fault(413, 'Audio is too long.');
   validateWav(wav);
-  return { wav, history };
+  return { wav, history, prefix, force };
 }
 
 async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null) {
-  const { text, wav, history } = turnInput(body);
+  const { text, wav, history, prefix, force } = turnInput(body);
   const modes = speechModes(env);
   if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
   const session = await update(store, key, current => {
@@ -172,15 +182,27 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     await currentTurn();
     const started = performance.now();
     const transcriptionSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-    const transcript = text ?? await transcribe({ ...ctx, signal: transcriptionSignal }, wav, modes).catch(error => {
+    const said = text ?? await transcribe({ ...ctx, signal: transcriptionSignal }, wav, modes).catch(error => {
       signal.throwIfAborted();
       if (transcriptionSignal.aborted) throw fault(504, 'Speech transcription timed out. Try again.');
       throw fault(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
     });
     const sttMs = wav ? Math.round(performance.now() - started) : 0;
-    if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
-    if (wav) emit?.({ type: 'transcript', text: transcript });
+    if (!said || (wav && isNoiseTranscript(said))) return json({ transcript: '', answer: '', timings: { sttMs } });
+    // Words held from an unfinished sentence continue into this one.
+    const transcript = prefix && text === undefined ? joinFragments(prefix, said) : said;
+    const heard = transcript;
     await currentTurn();
+    // A sentence that stops mid-way ("I need you to draft...") is not a turn. Say nothing, give the turn back, and let the page
+    // wait for the rest. The page sends force after a short wait, so a caller who really stopped is still answered.
+    if (wav && !force && completeness(heard) === 'hard') {
+      await update(store, key, current => ({ ...current, turns: current.turns.filter(id => id !== body.id), active: current.active === body.id ? null : current.active }));
+      diagnostics.record('held_sentence', { user: session.userId || 'dashboard' });
+      emit?.({ type: 'held', text: heard });
+      return json({ transcript: heard, answer: '', held: true, timings: { sttMs } });
+    }
+    if (force) diagnostics.record('forced_after_hold', { user: session.userId || 'dashboard' });
+    if (wav) emit?.({ type: 'transcript', text: heard });
     if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) {
       const answer = 'Yes, I received your words. What do you need?';
       if (streamAudio) emit({ type: 'answer', answer });
@@ -195,31 +217,62 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const who = resolveActor(access, env, directory);
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
-    const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
-    const ack = emit ? ackFor(transcript, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
+    const user = operator || session.userId || 'dashboard';
+    const now = Date.now();
+    const deps = { env, fetchImpl, signal, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
+    const route = await routeTurn(transcript, deps);
+    await currentTurn();
+    const request = route?.rewrite || transcript;
+    const skipDesk = Boolean(route?.skipDesk);
+    const lookup = !skipDesk && route?.answer === undefined && operator && access.admin ? deskRequest(request, '', context) : null;
+    const ack = emit && route?.answer === undefined ? ackFor(request, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
     if (ack) {
       emit({ type: 'ack', text: ack });
     }
     const deskStarted = performance.now();
-    const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
-    const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
-      env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
-      access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
-      resolveJob: operator ? (text, job) => {
-        const query = addressIn(text) || job || projectIn(text);
-        return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });
-      } : null,
+    let task = route?.task === undefined ? (session.task ?? null) : route.task;
+    const read = async options => {
+      const out = await readDeskGuarded(options, deps, task, now);
+      task = out.task;
+      return out.result;
+    };
+    const confirming = Boolean(session.pending) && CONFIRM.test(transcript);
+    const desk = route?.answer !== undefined ? { answer: route.answer, routed: true }
+      : skipDesk ? null
+      : lookup ? await read(lookup)
+      : await joseDesk(request, (session.deskActor ?? null) === operator ? session.pending : null, {
+        env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
+        access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
+        resolveJob: operator ? (text, job) => {
+          const query = addressIn(text) || job || projectIn(text);
+          return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });
+        } : null,
+      });
+    if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
+    if (desk?.reason) diagnostics.record('lookup_' + desk.reason, { user, source: route?.source || 'estimating', reason: desk.reason });
+    if (route?.source && isNewRequest(transcript) && session.pending) diagnostics.record('task_switch', { user, source: route.source });
+    if (confirming) lookupCache.invalidate(user);
+    // Saved only if this turn is still the live one, so a late result from an earlier turn cannot overwrite the current task.
+    const saveState = mutate => update(store, key, current => {
+      assertSession(current, env);
+      if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
+      return mutate(current);
     });
     if (desk) {
       await currentTurn();
       const deskMs = Math.round(performance.now() - deskStarted);
       const lookupMs = lookup ? deskMs : null;
       const storageStarted = performance.now();
-      await update(store, key, current => ({ ...assertSession(current, env),
-        pending: lookup && session.deskActor === operator ? current.pending : desk.pending || null,
-        deskActor: operator,
-        deskContext: lookup || desk.state ? desk.state : context,
-      }));
+      // A new request about something else sets any held preview aside, so a later "confirm" cannot confirm it by mistake.
+      const aside = Boolean(route?.source) && isNewRequest(transcript);
+      await saveState(current => {
+        const kept = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
+        return { ...current,
+          pending: kept && aside && !kept.suspended ? { ...kept, suspended: true } : kept,
+          deskActor: operator,
+          deskContext: lookup || desk.state ? desk.state : context,
+          task: taskAfterDesk(task, desk.state, now) ?? null };
+      });
       const storageMs = Math.round(performance.now() - storageStarted);
       if (streamAudio) emit({ type: 'answer', answer: desk.answer, deskLinks: desk.links });
       const ttsStart = performance.now();
@@ -230,6 +283,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
+    if (route?.task !== undefined) await saveState(current => ({ ...current, task: route.task }));
+    diagnostics.record('turn_latency', { user, source: route?.source || 'report', ms: Math.round(performance.now() - deskStarted) });
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     // Opt-in only: old clients and server TTS retain their existing response format.
     const textStream = emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro';
@@ -240,7 +295,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         if (sentenceAudio) sentenceAudio.push(text);
         else emit({ type: 'sentence', text });
       } } : {}),
-    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
+    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access) });
     await currentTurn();
     if (sentenceAudio) {
       emit({ type: 'answer', answer: result.answer });
@@ -299,7 +354,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
-    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
     if (body.action === 'prepare') {
@@ -314,6 +369,13 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (body.action === 'resume') {
       const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
       return json({ expires, stt: speechModes(env), tts: ttsConfig(env) });
+    }
+    if (body.action === 'feedback') {
+      const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+      // Explicit feedback from the caller about one turn. Wording is kept only if the caller typed a note.
+      const ok = diagnostics.feedback(session.userId || 'dashboard', String(body.id || '').slice(0, 40), body.kind, body.note);
+      if (!ok) throw fault(400, 'Unknown feedback kind.');
+      return json({ ok: true });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
     if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore) : await turn(request, body, env, store, key, fetchImpl, openStore);

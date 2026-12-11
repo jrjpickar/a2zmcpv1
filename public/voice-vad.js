@@ -53,7 +53,7 @@ class VoiceCapture extends AudioWorkletProcessor {
       this.buffer.copyWithin(0, this.position - 2400, this.position);
       this.position = 2400;
     }
-    if (this.speaking && (this.quiet >= sampleRate * 0.36 || this.position === this.buffer.length)) {
+    if (this.speaking && (this.quiet >= sampleRate * 0.5 || this.position === this.buffer.length)) {
       const full = this.position === this.buffer.length;
       const average = this.frames ? this.level / this.frames : 0;
       if (full) {
