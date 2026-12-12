@@ -24,5 +24,6 @@ export async function edge(path, body, { env = process.env, fetchImpl = fetch, s
 }
 
 // pipelines: any of demo, labor, containers, change_orders (default all four).
-export const findJobs = (query, { won = false, limit = 3, pipelines } = {}, options) => edge('/v1/jobs/search', { query, won, limit, ...(pipelines ? { pipelines } : {}) }, options);
+// list: true with won: true lists awarded jobs with no search term (newest first).
+export const findJobs = (query, { won = false, limit = 3, pipelines, list = false } = {}, options) => edge('/v1/jobs/search', { query, won, limit, ...(pipelines ? { pipelines } : {}), ...(list ? { list: true } : {}) }, options);
 export const readTexts = (input, options) => edge('/v1/texts', input, options);

@@ -7,9 +7,11 @@ import { report } from './report.mjs';
 import { draftInput, mailFeed } from './mail-feed.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
 import { emailTool } from './email-mcp.mjs';
+import { joseActions } from './jose-mcp.mjs';
+import { reportToolMeta } from './dashboard-widget.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
-export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:write', 'core:read'];
+export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read'];
 const readHints = { readOnlyHint: true, openWorldHint: true };
 const string = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -30,7 +32,7 @@ export const actions = [
       from: { type: 'string', description: 'Pacific date YYYY-MM-DD. Requires to.' },
       to: { type: 'string', description: 'Pacific date YYYY-MM-DD. Requires from.' },
     } },
-    scope: 'report:read', risk: 'read', mcp: true, enabled: () => true,
+    scope: 'report:read', risk: 'read', mcp: true, enabled: () => true, meta: reportToolMeta,
     run: (args, { env }) => report(args, env),
   },
   {
@@ -142,7 +144,10 @@ actions.push(
   coreRead('core_sync_health', 'Core sync status per source: last run, last success, failures and counts.', {}, [], syncHealth),
 );
 
+// Jose over chat (Claude, ChatGPT). Desk reads need the Desk bridge; writes also need MCP_DESK_WRITE=on.
+actions.push(...joseActions);
+
 export const action = name => actions.find(entry => entry.name === name) || null;
 export const allowed = (entry, scopes) => scopes.has('*') || scopes.has(entry.scope);
 // What tools/list returns: the MCP fields only, in the original key order.
-export const mcpTool = ({ name, description, annotations, inputSchema }) => ({ name, description, annotations, inputSchema });
+export const mcpTool = ({ name, description, annotations, inputSchema, meta }) => ({ name, description, annotations, inputSchema, ...(meta && { _meta: meta }) });

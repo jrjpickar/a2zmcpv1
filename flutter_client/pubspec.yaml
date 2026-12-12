@@ -1,0 +1,24 @@
+name: a2z_jose
+description: Call Jose on a Mac or phone. Speech runs on the device. Sign-in is one person per Slack /call-a2z link.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.22.0"
+# UNVERIFIED: versions below were not resolved. Run `flutter pub get` and pin what resolves before any build.
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+  crypto: ^3.0.3
+  path_provider: ^2.1.0
+  permission_handler: ^11.3.0
+  app_links: ^6.1.0
+  record: ^5.1.0
+  sherpa_onnx: ^1.10.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+flutter:
+  uses-material-design: true

@@ -129,3 +129,15 @@ test('auth, config and input are enforced before any GHL call', async () => {
 test('score prefers the exact street number', () => {
   assert.ok(score('123 Main', '123 Main St') > score('123 Main', '1123 Main St'));
 });
+
+test('list: true with won: true lists awarded jobs with no search term; an empty query without it is refused', async () => {
+  const { calls, fetchImpl } = ghl({ '/opportunities/pipelines': pipelines, '/opportunities/search': search });
+  const worker = createWorker({ fetchImpl });
+  const e = env();
+  const listed = await call(worker, e, '/v1/jobs/search', { query: '', won: true, list: true, pipelines: ['demo'], limit: 5 });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.data.jobs.map(j => j.id).sort(), ['a', 'b']);
+  assert.equal(calls.filter(c => c.path === '/opportunities/search').length, 1, 'one search for one pipeline');
+  assert.equal((await call(worker, e, '/v1/jobs/search', { query: '', won: true, pipelines: ['demo'] })).status, 400);
+  assert.equal((await call(worker, e, '/v1/jobs/search', { query: '', list: true, pipelines: ['demo'] })).status, 400, 'list needs won');
+});

@@ -1,6 +1,6 @@
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
-import { loadDirectory, resolveActor, UNLINKED_SLACK } from './lib/users.mjs';
+import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
 import { modelLogger } from './lib/model-log.mjs';
@@ -65,6 +65,8 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
 
     const requestStarted = performance.now();
     const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+    if (who.denied) return json({ error: identityRefusal(who) }, 403);
+    const refusal = identityRefusal(who);
     const operator = who.deskActor;
     const chatIdentity = who.chatIdentity;
     // Chat mode loads the thread, learned memory, company memory and bots. Custom bots always need storage.
@@ -89,7 +91,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       ? deskRequest(prompt, previousUser, deskState) : null;
     if (deskInput) {
       const lookupStarted = performance.now();
-      const result = who.unlinked ? { answer: UNLINKED_SLACK, links: [], state: null }
+      const result = refusal ? { answer: refusal, links: [], state: null }
         : await deskRead(deskInput, { env, fetchImpl, actor: operator, signal: request.signal });
       const lookupFinished = performance.now();
       const payload = { answer: result.answer, trace: ['main', 'estimating'], agent: 'main', deskLinks: result.links,
@@ -201,7 +203,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         let pendingStore = store;
         try { pendingStore ||= await openStore(); } catch { pendingStore = null; }
         const saved = pendingStore ? await pendingStore.getWithMetadata(pendingKey, { type: 'json' }).catch(() => null) : null;
-        const desk = who.unlinked ? (detectIntent(prompt) ? { answer: UNLINKED_SLACK, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
+        const desk = refusal ? (detectIntent(prompt) ? { answer: refusal, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
           env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator), lastState: deskState,
           resolveJob: operator ? (text, job) => {
             const query = addressIn(text) || job || projectIn(text);

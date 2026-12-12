@@ -7,6 +7,8 @@ import { randomBytes } from 'node:crypto';
 
 export const UID_PATTERN = /^u_[a-z2-7]{10}$/;
 export const UNLINKED_SLACK = 'Your Slack account is not linked to an A2Z user. Ask an admin to add you.';
+export const SHARED_KEY_DENIED = 'The shared dashboard key is not a person. Sign in as yourself (HighLevel or your Slack link) to do this.';
+export const REVOKED = 'This A2Z user is deactivated. Ask an admin if you need access back.';
 const SLACK_ID = /^[UW][A-Z0-9]{2,20}$/;
 const GHL_ID = /^[\w-]{1,100}$/;
 const ROLE = /^[a-z][a-z0-9-]{0,30}$/;
@@ -52,6 +54,10 @@ export function createDirectory(users = []) {
   const byUid = index('uid'), bySlack = index('slackUserId'), byGhl = index('ghlUserId');
   const live = user => (user?.active ? user : null);
   return {
+    // Deactivated people stay in the directory so a revoked ID is never mistaken for an unknown one.
+    revokedGhl: id => byGhl.get(id)?.active === false,
+    revokedSlack: id => bySlack.get(id)?.active === false,
+    activeAdmins: () => users.filter(user => user.active && user.roles.includes('admin')),
     users,
     empty: users.length === 0,
     userByUid: id => live(byUid.get(id)),
@@ -89,6 +95,10 @@ export async function loadDirectory({ env = process.env, openStore, now = Date.n
   return directory;
 }
 
+// Once the directory has users, the shared dashboard key no longer stands in for a person on Desk actions and voice.
+// A2Z_LEGACY_SHARED_KEY=1 is the explicit, temporary opt-out. An empty directory (not yet rolled out) keeps the old behavior.
+export const sharedKeyAllowed = (directory, env) => directory.empty || env.A2Z_LEGACY_SHARED_KEY === '1';
+
 const envIds = value => (value || '').split(/[\s,]+/).filter(id => SLACK_ID.test(id));
 
 // Slack users who may talk to JARVIS: directory users with a Slack ID, plus SLACK_ALLOWED_USERS (unlinked, read only).
@@ -111,20 +121,44 @@ export function resolveActor(access, env, directory = createDirectory()) {
   const dashboardId = GHL_ID.test(configured || '') ? configured : null;
   const mapped = (user, deskActor) => ({ uid: user.uid, deskActor, chatIdentity: user.uid, unlinked: false, logKey: user.uid,
     deskAccess: { ...access, admin: Boolean(access?.admin && user.deskAdmin) } });
-  const legacy = (deskActor, chatIdentity) => ({ uid: null, deskActor, chatIdentity, deskAccess: access, unlinked: false,
+  const legacy = (deskActor, chatIdentity, shared = false) => ({ uid: null, deskActor, chatIdentity, deskAccess: access, unlinked: false,
+    shared, sharedAllowed: sharedKeyAllowed(directory, env),
     logKey: chatIdentity ? (chatIdentity.startsWith('dashboard:') ? 'dashboard' : 'highlevel') : 'anonymous' });
+  const revoked = () => ({ uid: null, deskActor: null, chatIdentity: null, unlinked: false, denied: 'revoked', logKey: 'revoked',
+    deskAccess: { ...access, admin: false, mailbox: false } });
 
   if (access?.userId) {
+    if (directory.revokedGhl(access.userId)) return revoked();
     const user = directory.userByGhl(access.userId);
     return user ? mapped(user, access.userId) : legacy(access.userId, access.userId);
   }
   if (access?.slackUserId && !directory.empty) {
+    if (directory.revokedSlack(access.slackUserId)) return { ...revoked(), unlinked: true }; // still unlinked for existing callers
     const user = directory.userBySlack(access.slackUserId);
     if (user) return mapped(user, user.ghlUserId);
     return { uid: null, deskActor: null, chatIdentity: 'slack:' + access.slackUserId, unlinked: true, logKey: 'slack-unlinked',
       deskAccess: { ...access, admin: false } };
   }
   const deskActor = access?.admin && dashboardId ? dashboardId : null;
+  if (deskActor && directory.revokedGhl(deskActor)) return revoked();
   const user = deskActor && directory.userByGhl(deskActor);
-  return user ? mapped(user, deskActor) : legacy(deskActor, deskActor && 'dashboard:' + deskActor);
+  return user ? mapped(user, deskActor) : legacy(deskActor, deskActor && 'dashboard:' + deskActor, true);
 }
+
+// What this resolved person may do, in one place. Each flag is the existing per-system rule, not a new tier:
+// report = the same operating report the dashboard shows any signed-in person; deskRead = Desk access list (any role);
+// deskWrite = Jose admin AND the directory deskAdmin flag; mailbox = the sign-in's own mailbox flag.
+// A role named senior-admin grants nothing here: Jose has no definition for it (see docs/MULTI-USER-ROLLOUT.md).
+export function permissionsOf(who, access = {}) {
+  const blocked = Boolean(who.denied || who.unlinked || (who.shared && !who.sharedAllowed));
+  return {
+    report: !who.denied && !who.unlinked && !(who.shared && !who.sharedAllowed),
+    deskRead: !blocked && Boolean(who.deskActor),
+    deskWrite: !blocked && Boolean(who.deskActor) && Boolean(who.deskAccess?.admin),
+    mailbox: !who.denied && !who.unlinked && Boolean(access?.mailbox),
+  };
+}
+
+// The sentence to show when an action is refused for identity reasons, or null when the person may proceed.
+export const identityRefusal = who => who.denied ? REVOKED : who.unlinked ? UNLINKED_SLACK
+  : who.shared && !who.sharedAllowed ? SHARED_KEY_DENIED : null;

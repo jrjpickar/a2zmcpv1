@@ -83,7 +83,7 @@ const discovery = new Map();
 export function createRegistry({ env = process.env, fetchImpl = fetch, store = null, services = {}, readTools, now = Date.now } = {}) {
   // services: { web, knowledge, facts, dev } supplied by the caller (keeps this module free of storage wiring).
   const builtin = [
-    ...actions.filter(tool => tool.risk === 'read' && tool.enabled(env)).map(tool => ({ name: tool.name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
+    ...actions.filter(tool => tool.risk === 'read' && !tool.chatOnly && tool.enabled(env)).map(tool => ({ name: tool.name, title: tool.title, description: tool.description, inputSchema: tool.inputSchema,
       source: 'a2z', capability: 'operational', risk: 'read', requires: [], authoritative: true,
       run: args => tool.run(args, { env, fetchImpl }) })),
     { name: 'web_search', title: 'Web search', description: 'Search the public web (self-hosted SearXNG), GitHub, npm or Wikipedia. Returns titles, URLs, snippets and retrieval times.',

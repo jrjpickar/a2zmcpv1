@@ -2,9 +2,51 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d100e">
+  <meta name="robots" content="noindex">
   <title>A2Z admin sign-in</title>
+  <link rel="stylesheet" href="/admin-link.css">
   <script type="module" src="/admin-link.mjs"></script>
 </head>
-<body><main><h1>A2Z admin sign-in</h1><p id="status" role="status">Opening dashboard…</p></main></body>
+<body>
+  <main class="gate">
+    <div class="brand"><span class="mark">A<span>2</span>Z</span><span class="brand-name">A2Z Operations</span></div>
+    <section class="card" id="card" data-state="checking" aria-labelledby="gate-title" aria-busy="true">
+      <svg class="jose" viewBox="0 0 200 200" aria-hidden="true" focusable="false">
+        <defs><clipPath id="gate-clip"><circle cx="100" cy="100" r="92"/></clipPath></defs>
+        <circle class="halo" cx="100" cy="100" r="94" fill="none" stroke-width="3"/>
+        <circle class="ring" cx="100" cy="100" r="94" fill="none" stroke-width="3"/>
+        <g clip-path="url(#gate-clip)">
+          <circle cx="100" cy="100" r="92" fill="#1a211c"/>
+          <path d="M24 200C24 160 66 150 100 150s76 10 76 50z" fill="#1f9d8f"/>
+          <path d="M84 150l16 30 16-30z" fill="#f7f8fb"/>
+          <path d="M95 160h10l4 34h-18z" fill="#d94235"/>
+          <rect x="88" y="128" width="24" height="26" rx="8" fill="#a8734a"/>
+          <circle cx="60" cy="108" r="7" fill="#b9814f"/><circle cx="140" cy="108" r="7" fill="#b9814f"/>
+          <ellipse cx="100" cy="106" rx="40" ry="46" fill="#c98e5f"/>
+          <path d="M62 92c0-10 5-14 5-14h66s5 4 5 14c-8-8-18-10-38-10s-30 2-38 10z" fill="#120d0a"/>
+          <path d="M73 97q10-5 20 0M107 97q10-5 20 0" fill="none" stroke="#120d0a" stroke-width="4" stroke-linecap="round"/>
+          <ellipse cx="84" cy="110" rx="4.5" ry="5.5" fill="#120d0a"/><ellipse cx="116" cy="110" rx="4.5" ry="5.5" fill="#120d0a"/>
+          <path d="M97 114q-4 12 0 14h6q4-2 0-14" fill="#b9814f"/>
+          <path class="smile" d="M90 141q10 6 20 0" fill="none" stroke="#7a2f26" stroke-width="3" stroke-linecap="round"/>
+          <path d="M76 132q12-10 24-4 12-6 24 4-12 7-24 3-12 4-24-3z" fill="#120d0a"/>
+          <ellipse cx="100" cy="76" rx="90" ry="15" fill="#f2c75a" stroke="#d94235" stroke-width="3"/>
+          <path d="M72 76C70 36 130 36 128 76z" fill="#f2c75a"/>
+          <path d="M71 66h58l1 10H71z" fill="#d94235"/>
+        </g>
+      </svg>
+      <h1 id="gate-title" tabindex="-1">Verifying your admin link</h1>
+      <p id="status" role="status" aria-live="polite">One moment. This takes a few seconds.</p>
+      <div class="actions" id="actions" hidden>
+        <button type="button" id="retry" hidden>Try again</button>
+        <a class="button" id="dashboard" href="/">Go to dashboard</a>
+      </div>
+    </section>
+    <p class="foot">Admin links are single use and expire quickly. A2Z never shows or stores the link in this page.</p>
+  </main>
+  <noscript><p class="foot">Admin sign-in needs JavaScript. Enable it and open your Slack link again.</p></noscript>
+</body>
 </html>

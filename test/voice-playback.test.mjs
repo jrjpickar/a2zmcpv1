@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createTurnJoiner } from '../public/voice-endpoint.mjs';
 
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -45,8 +46,8 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
     return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: [], tts });
   };
-  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'SpeechSynthesisUtterance', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, class { constructor(text) { this.text = text; } });
+  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', source + '\nreturn mountVoice;')
+    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } });
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
@@ -146,4 +147,23 @@ test('server speech shows ready text before audio and reports service failure wi
   assert.equal(p.engines.length, 0, 'server mode never loads browser Kokoro');
   assert.equal(p.utterances.length, 0, 'a failed service does not silently substitute an OS voice');
   assert.match(p.get('status').textContent, /voice is unavailable/);
+});
+
+test('call state shown on screen follows real events and never claims the mic is on', async t => {
+  const p = await page();
+  t.after(() => p.call.unavailable());
+  const attrs = {};
+  p.get('stage').setAttribute = (name, value) => { attrs[name] = value; };
+  await p.start();
+  assert.equal(attrs['data-state'], 'ready', 'connected with the mic off is not "listening"');
+  assert.equal(attrs['data-mic-state'], 'off');
+  assert.match(p.get('help').textContent, /cannot hear you/i);
+  await p.send();
+  assert.equal(attrs['data-state'], 'thinking');
+  p.emit({ type: 'answer', answer: 'About four months.' });
+  p.finish();
+  p.call.unavailable();
+  assert.equal(attrs['data-state'], 'error');
+  assert.match(p.get('help').textContent, /call-a2z/);
+  assert.equal(attrs['data-mic-state'], 'off');
 });

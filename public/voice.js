@@ -1,26 +1,67 @@
 import { createKokoro } from './kokoro-tts.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
+import { createTurnJoiner } from './voice-endpoint.mjs';
 
 const panel = `
-  <h1 id="voice-title">Call Jose</h1>
-  <p data-status role="status">Ready to connect</p>
-  <p class="voice-meta"><span data-duration>00:00</span><span data-timings></span></p>
-  <div class="voice-controls">
-    <button type="button" data-start>Start call</button>
-    <button type="button" data-mic disabled>Enable mic</button>
-    <button type="button" data-browser hidden>Use browser recognition</button>
-    <button type="button" data-interrupt disabled>Interrupt</button>
-    <button type="button" data-end disabled>Hang up</button>
+  <div class="call" data-stage data-state="idle" data-mic-state="off">
+    <header class="call-head">
+      <h1 id="voice-title">Call Jose</h1>
+      <p class="voice-meta"><span data-micstate class="micchip">Mic off</span><span data-duration>00:00</span><span data-timings></span></p>
+    </header>
+    <div class="avatar-wrap">
+      <svg class="jose" viewBox="0 0 200 200" role="img" aria-label="Jose, your A2Z assistant" focusable="false">
+        <defs><clipPath id="jose-clip"><circle cx="100" cy="100" r="92"/></clipPath></defs>
+        <circle class="halo" cx="100" cy="100" r="94" fill="none" stroke-width="3"/>
+        <circle class="ring" cx="100" cy="100" r="94" fill="none" stroke-width="3"/>
+        <g clip-path="url(#jose-clip)">
+          <circle cx="100" cy="100" r="92" fill="#1a211c"/>
+          <g class="avatar">
+            <path d="M24 200C24 160 66 150 100 150s76 10 76 50z" fill="#1f9d8f"/>
+            <path d="M84 150l16 30 16-30z" fill="#f7f8fb"/>
+            <path d="M95 160h10l4 34h-18z" fill="#d94235"/>
+            <rect x="88" y="128" width="24" height="26" rx="8" fill="#a8734a"/>
+            <g class="head">
+              <circle cx="60" cy="108" r="7" fill="#b9814f"/><circle cx="140" cy="108" r="7" fill="#b9814f"/>
+              <ellipse cx="100" cy="106" rx="40" ry="46" fill="#c98e5f"/>
+              <path d="M62 92c0-10 5-14 5-14h66s5 4 5 14c-8-8-18-10-38-10s-30 2-38 10z" fill="#120d0a"/>
+              <path class="brow brow-l" d="M73 97q10-5 20 0" fill="none" stroke="#120d0a" stroke-width="4" stroke-linecap="round"/>
+              <path class="brow brow-r" d="M107 97q10-5 20 0" fill="none" stroke="#120d0a" stroke-width="4" stroke-linecap="round"/>
+              <g class="eyes"><ellipse cx="84" cy="110" rx="4.5" ry="5.5" fill="#120d0a"/><ellipse cx="116" cy="110" rx="4.5" ry="5.5" fill="#120d0a"/></g>
+              <path d="M97 114q-4 12 0 14h6q4-2 0-14" fill="#b9814f"/>
+              <ellipse class="mouth" cx="100" cy="140" rx="8" ry="3" fill="#7a2f26"/>
+              <path d="M76 132q12-10 24-4 12-6 24 4-12 7-24 3-12 4-24-3z" fill="#120d0a"/>
+              <g class="hat">
+                <ellipse cx="100" cy="76" rx="90" ry="15" fill="#f2c75a" stroke="#d94235" stroke-width="3"/>
+                <path d="M72 76C70 36 130 36 128 76z" fill="#f2c75a"/>
+                <path d="M71 66h58l1 10H71z" fill="#d94235"/>
+              </g>
+            </g>
+          </g>
+        </g>
+      </svg>
+      <span class="pill" data-pill aria-hidden="true">Ready to connect</span>
+    </div>
+    <p class="call-caption" data-status role="status">Ready to connect</p>
+    <p class="call-help" data-help hidden></p>
+    <p data-partial class="voice-meta call-partial"></p>
+    <div class="voice-log" data-log role="log" aria-label="Conversation"></div>
+    <form class="voice-text">
+      <label for="voice-question">Message Jose</label>
+      <div><input id="voice-question" data-text maxlength="1000" enterkeyhint="send" disabled required><button disabled>Send</button></div>
+    </form>
+    <div class="voice-options">
+      <label class="voice-option"><input type="checkbox" data-speak checked> Speak replies</label>
+      <label class="voice-option"><input type="checkbox" data-fastvoice> Use fast local voice</label>
+    </div>
+    <div class="voice-controls" role="group" aria-label="Call controls">
+      <button type="button" class="btn-start" data-start>Start call</button>
+      <button type="button" class="btn-mic" data-mic disabled>Enable mic</button>
+      <button type="button" data-browser hidden>Use browser recognition</button>
+      <button type="button" data-interrupt disabled>Interrupt</button>
+      <button type="button" class="btn-end" data-end disabled>End call</button>
+    </div>
   </div>
-  <label class="voice-option"><input type="checkbox" data-speak checked> Speak replies</label>
-  <label class="voice-option"><input type="checkbox" data-fastvoice> Use fast local voice</label>
-  <div class="voice-log" data-log role="log" aria-label="Conversation"></div>
-  <p data-partial class="voice-meta"></p>
-  <form class="voice-text">
-    <label for="voice-question">Message Jose</label>
-    <div><input id="voice-question" data-text maxlength="1000" enterkeyhint="send" disabled required><button disabled>Send</button></div>
-  </form>
 `;
 
 function wavBase64(samples) {
@@ -51,13 +92,45 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
   let voiceConfig = '', voiceState = '', configuredTts = null, closed = false;
+  // Presentation state. Every value here is set from a real call event, never from a timer.
+  let failure = null, micIssue = '', hearing = false;
 
-  const status = text => { get('status').textContent = text; };
+  const LABELS = { idle: 'Ready to connect', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Disconnected',
+    ready: 'Connected · mic off', listening: 'Listening', hearing: 'Hearing you', thinking: 'Thinking', speaking: 'Speaking', error: 'Connection problem' };
+  function stateOf() {
+    if (failure) return 'error';
+    if (connection) return token ? 'reconnecting' : 'connecting';
+    if (!ready) return token ? 'offline' : 'idle';
+    if (playback) return 'speaking';
+    if (pending) return 'thinking';
+    if (mic) return hearing ? 'hearing' : 'listening';
+    return 'ready';
+  }
+  function render() {
+    const state = stateOf();
+    const micState = mic ? 'on' : openingMic ? 'opening' : micIssue ? 'blocked' : 'off';
+    const stage = get('stage');
+    stage.setAttribute?.('data-state', state === 'hearing' ? 'listening' : state);
+    stage.setAttribute?.('data-hearing', state === 'hearing' ? 'true' : 'false');
+    stage.setAttribute?.('data-mic-state', micState);
+    get('pill').textContent = LABELS[state];
+    get('micstate').textContent = { on: 'Mic on', opening: 'Opening mic…', blocked: 'Mic blocked', off: 'Mic off' }[micState];
+    const help = failure?.help || micIssue || (state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
+    get('help').textContent = help;
+    get('help').hidden = !help;
+  }
+  // opts.error marks a failure the avatar must show as such. opts.help adds a next step under it.
+  const status = (text, opts) => {
+    get('status').textContent = text;
+    failure = opts?.error ? { help: opts.help || '' } : null;
+    render();
+  };
   function controls() {
     get('start').disabled = Boolean(connection) || ready || Boolean(!token && launch === '');
     get('start').textContent = ready ? 'Call connected' : token ? 'Reconnect' : 'Start call';
+    get('start').hidden = ready;
     get('mic').disabled = !ready || !modes.length || Boolean(openingMic);
-    get('mic').textContent = mic ? 'Mute mic' : openingMic ? 'Opening mic…' : 'Enable mic';
+    get('mic').textContent = mic ? 'Mute mic' : openingMic ? 'Opening mic…' : micIssue ? 'Try mic again' : 'Enable mic';
     get('browser').hidden = !(ready && Recognition && modes.includes('browser') && modes.some(mode => mode !== 'browser'));
     get('browser').disabled = Boolean(openingMic) || mic?.type === 'browser';
     get('end').disabled = !token && !connection;
@@ -67,6 +140,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       mic?.port?.postMessage({ type: 'playback', on: vadPlaying });
     }
     get('text').disabled = form.querySelector('button').disabled = !ready;
+    render();
   }
   function addLine(who, value, links = []) {
     const line = document.createElement('p');
@@ -155,6 +229,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     const { type, ...result } = final;
     return result;
   }
+  // Unfinished sentences: the audio path holds them on the server's word (heldText), the browser path in the joiner.
+  const HELD_WAIT_MS = 2500;
+  let heldText = '', heldTimer = null;
+  function releaseHeld() { clearTimeout(heldTimer); heldTimer = null; heldText = ''; get('partial').textContent = ''; }
+  const joiner = createTurnJoiner({ flush: text => { if (ready) void send({ text, force: true }); } });
   function stopPlayback() {
     const current = playback;
     playback = null;
@@ -170,6 +249,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
     stopPlayback();
     window.speechSynthesis?.cancel();
+    if (showStatus) { joiner.cancel(); releaseHeld(); }
     if (showStatus && ready) idle();
     controls();
   }
@@ -181,9 +261,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     mic = null;
     current?.stop();
     get('partial').textContent = '';
+    hearing = false;
     controls();
   }
-  function disconnect(message, clearToken = false) {
+  function disconnect(message, clearToken = false, opts) {
     ready = false;
     interrupt(false);
     stopMic();
@@ -192,13 +273,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       history = [];
       get('log').replaceChildren();
     }
-    status(message);
+    status(message, opts);
     controls();
   }
   function end() {
     connection?.abort();
     connection = null;
     if (token) void request('end', {}, { keepalive: true }).catch(() => {});
+    micIssue = '';
     disconnect(launch === '' ? 'Call ended. Run /call-a2z for a new link.' : 'Call ended.', true);
     history = [];
     get('log').replaceChildren();
@@ -238,10 +320,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       idle();
     } catch (error) {
       if (connection === controller) {
-        if (error.status === 401 && token) disconnect('Session expired. Start a new call.', true);
-        else if (error.name === 'TimeoutError') status('Voice connection timed out. Try again.');
-        else if (error instanceof TypeError) status('Network error. Try connecting again.');
-        else status(error.message || 'Connection failed.');
+        if (error.status === 401 && token) disconnect('Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
+        else if (error.name === 'TimeoutError') status('Voice connection timed out. Try again.', { error: true, help: 'Jose did not answer in time. Check your network, then press ' + (token ? 'Reconnect.' : 'Start call.') });
+        else if (error instanceof TypeError) status('Network error. Try connecting again.', { error: true, help: 'The request never reached Jose. Check your Wi-Fi or data connection, then try again.' });
+        else status(error.message || 'Connection failed.', { error: true, help: 'If this keeps happening, open a fresh link with /call-a2z in Slack.' });
       }
     } finally {
       if (connection === controller) connection = null;
@@ -436,6 +518,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       completedResult = result;
       stopAck();
       pending = null;
+      if (result.held) {
+        // The sentence stopped mid-way. Wait for the rest; if nothing comes, answer what was said.
+        heldText = result.transcript;
+        get('partial').textContent = heldText + ' …';
+        clearTimeout(heldTimer);
+        heldTimer = setTimeout(() => { const text = heldText; releaseHeld(); if (text && ready) void send({ text, force: true }); }, HELD_WAIT_MS);
+        return idle();
+      }
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
       spoken = result.answer;
@@ -486,20 +576,21 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
-      if (error.status === 401) return disconnect(error.message, true);
-      if (error.name === 'TimeoutError') return disconnect('Voice request timed out. Reconnect to continue.');
-      if (!error.status) return disconnect('Network error. Reconnect to continue.');
-      status(error.message);
+      if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
+      if (error.name === 'TimeoutError') return disconnect('Voice request timed out. Reconnect to continue.', false, { error: true, help: 'Jose took too long to reply. Press Reconnect to keep going.' });
+      if (!error.status) return disconnect('Network error. Reconnect to continue.', false, { error: true, help: 'Your connection dropped. Press Reconnect when you are back online.' });
+      status(error.message, { error: true, help: 'Jose could not finish that request. You can send it again.' });
       controls();
     }
   }
   async function enableMic(forceBrowser = false) {
     if (!ready || openingMic) return;
-    if (!window.isSecureContext) return status('Microphone requires a secure HTTPS connection.');
+    if (!window.isSecureContext) { micIssue = 'The microphone only works on a secure HTTPS page. You can still type to Jose.'; return status('Microphone requires a secure HTTPS connection.'); }
     const server = modes.some(mode => mode !== 'browser');
     const browser = (forceBrowser || !server) && modes.includes('browser') && Recognition;
-    if (!server && !browser) return status('Speech recognition is unavailable. You can type a message.');
+    if (!server && !browser) { micIssue = 'Voice input is not available in this browser. Type a message instead.'; return status('Speech recognition is unavailable. You can type a message.'); }
     stopMic();
+    micIssue = '';
     const attempt = {};
     let timer;
     openingMic = attempt;
@@ -526,9 +617,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
             // Speaking over Jose (or while he works) interrupts him. Echo of his own reply and one-word blips do not.
             if (!isInterruption(text || partial.join(' '), spoken)) return;
             interrupt(false);
+            hearing = true;
             status('Hearing you…');
           }
-          if (text && !isNoiseTranscript(text)) void send({ text });
+          if (text && !isNoiseTranscript(text)) joiner.add(text);
         };
         recognition.onerror = event => {
           if (mic !== current || event.error === 'no-speech') return;
@@ -538,6 +630,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
             'audio-capture': 'No microphone found. Connect a device or use text.',
             network: 'Speech recognition network error. Try again or use text.',
           };
+          const helpers = {
+            'not-allowed': 'Allow the microphone for this site in your browser, then press Try mic again.',
+            'audio-capture': 'Plug in or turn on a microphone, then press Try mic again.',
+            network: 'Speech recognition needs a network connection. Check it and try again.',
+          };
+          micIssue = helpers[event.error] || 'Browser speech recognition is unavailable. Type a message instead.';
           status(problems[event.error] || 'Browser recognition unavailable. You can type a message.');
         };
         recognition.onend = () => {
@@ -580,18 +678,24 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         processor.port.onmessage = ({ data }) => {
           if (mic !== current) return;
           if (data.type === 'onset') {
-            if (!pending && !playback) status('Hearing you…');
+            if (!pending && !playback) { hearing = true; status('Hearing you…'); }
           } else if (data.type === 'noise') {
+            hearing = false;
             if (!pending && !playback) idle();
           } else if (data.type === 'utterance') {
+            hearing = false;
             // Speaking over the reply (or while Jose is still working) interrupts it and starts the new turn.
             const endedAt = performance.now() - Math.max(0, context.currentTime - data.endedAt) * 1000;
-            void send({ audio: wavBase64(data.samples) }, endedAt);
+            // Words held from an unfinished sentence go with the next piece so the server hears one sentence.
+            const prefix = heldText;
+            releaseHeld();
+            void send({ audio: wavBase64(data.samples), ...(prefix ? { prefix } : {}) }, endedAt);
           }
         };
         for (const track of stream.getTracks()) track.onended = () => {
           if (mic !== current) return;
           stopMic();
+          micIssue = 'The microphone was unplugged or taken by another app. Reconnect it, then press Enable mic.';
           status('Microphone disconnected. Re-enable it or use text.');
         };
         mic = current;
@@ -607,6 +711,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           NotFoundError: 'No microphone found. Connect a device or use text.',
           NotReadableError: 'Microphone is busy or unavailable. Check your device or use text.',
         };
+        const helpers = {
+          NotAllowedError: 'Allow the microphone for this site: tap the lock or settings icon beside the address, switch Microphone on, then press Try mic again.',
+          NotFoundError: 'Plug in or turn on a microphone, then press Try mic again.',
+          NotReadableError: 'Close other apps or tabs that are using the microphone, then press Try mic again.',
+        };
+        micIssue = helpers[error.name] || 'The microphone could not start. You can type a message instead.';
         status(messages[error.name] || error.message);
       }
     } finally {
@@ -648,7 +758,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     if (!started || document.hidden) return;
     const seconds = Math.floor((Math.min(Date.now(), expires) - started) / 1000);
     get('duration').textContent = [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
-    if (token && Date.now() >= expires) disconnect(launch === '' ? 'Session expired. Run /call-a2z again.' : 'Session expired. Start a new call.', true);
+    if (token && Date.now() >= expires) disconnect(launch === '' ? 'Session expired. Run /call-a2z again.' : 'Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
   }
   let clock;
   function scheduleClock() {
@@ -659,12 +769,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   }
   document.addEventListener('visibilitychange', scheduleClock);
   scheduleClock();
-  window.addEventListener('offline', () => { if (ready) disconnect('Offline. Reconnect when your connection returns.'); });
+  window.addEventListener('offline', () => { if (ready) disconnect('Offline. Reconnect when your connection returns.', false, { error: true, help: 'You are offline. Press Reconnect once your connection is back.' }); });
   window.addEventListener('pagehide', () => { end(); kokoro?.dispose(); kokoro = null; });
   root.addEventListener('close', end);
   controls();
   // Loading is independent of the call session. A launch link is redeemed only by Start.
   if (launch !== '') void request('prepare', { ...(launch ? { launch } : {}) }, { headers: getHeaders() })
     .then(response => { if (!closed && !ready && !connection) prepareVoice(response.tts); }).catch(() => {});
-  return { unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.'); } };
+  return { unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.', { error: true, help: 'This page needs a call link. Run /call-a2z in Slack to get one.' }); } };
 }

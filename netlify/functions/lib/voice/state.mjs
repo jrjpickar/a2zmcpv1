@@ -19,9 +19,17 @@ export function origin(env) {
   return url.origin;
 }
 
-export function linkedIdentity(env, slackId) {
-  const links = JSON.parse(env.VOICE_SLACK_LINKS || '{}');
-  const userId = Object.hasOwn(links, slackId) ? links[slackId] : null;
+// slackId is "TEAM:USER". When the user directory has people it is the only source of Slack-to-person links:
+// VOICE_SLACK_LINKS is then ignored, so deactivating or unlinking a person in the directory ends their voice access.
+// With an empty directory (not yet rolled out) the old VOICE_SLACK_LINKS map still applies.
+export function linkedIdentity(env, slackId, directory = null) {
+  let userId = null;
+  if (directory && !directory.empty) {
+    userId = directory.userBySlack(String(slackId).split(':')[1])?.ghlUserId ?? null;
+  } else {
+    const links = JSON.parse(env.VOICE_SLACK_LINKS || '{}');
+    userId = Object.hasOwn(links, slackId) ? links[slackId] : null;
+  }
   return marketplaceIdentity({ userId, companyId: env.GHL_MARKETPLACE_COMPANY_ID, activeLocation: env.GHL_LOCATION_ID }, env);
 }
 
@@ -68,11 +76,14 @@ export function stateStore(env) {
   return getStore({ name: 'a2z-voice', consistency: 'strong' });
 }
 
+// Optimistic update. Many people starting calls at once all write the same daily quota record, so a lost race
+// waits a short random time before retrying. Bounded: 24 tries, at most about 1.5 s of waiting in total.
 export async function update(store, key, mutate) {
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 24; attempt++) {
     const old = await store.getWithMetadata(key, { type: 'json' });
     const value = mutate(old?.data);
     if ((await store.setJSON(key, value, old ? { onlyIfMatch: old.etag } : { onlyIfNew: true })).modified) return value;
+    await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(120, 5 + attempt * 8)));
   }
   throw fault(503, 'Voice storage is busy. Try again.');
 }

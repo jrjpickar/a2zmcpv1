@@ -1,38 +1,48 @@
-import { loadDirectory, resolveActor, slackAdmins } from './lib/users.mjs';
-import { addressIn, deskRead, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
+import { identityRefusal, loadDirectory, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
+import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
+import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
+import { capabilityAnswer, isNewRequest } from './lib/jose-task.mjs';
+import { readDeskGuarded, routeTurn, taskAfterDesk } from './lib/jose-router.mjs';
+import { diagnostics } from './lib/jose-diagnostics.mjs';
+import { createLookupCache, scopeOf, wantsFresh } from './lib/lookup-cache.mjs';
 
 const running = new Map();
+// Shared by every call on this instance. Keys carry the user, permission scope, source and query, so entries never cross people.
+export const lookupCache = createLookupCache();
 const maxAudio = 44 + 16000 * 2 * 12;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'];
 const invalidSession = () => fault(401, 'Voice session expired or ended. Reconnect to continue.');
 
-function launchIdentity(env, token) {
+function launchIdentity(env, token, directory) {
   const match = typeof token === 'string' && /^([\w-]{1,1024})\.([\w-]{43})$/.exec(token);
   if (!match || !env.SLACK_SIGNING_SECRET || !safeEqual(Buffer.from(match[2], 'base64url'), signLaunch(env, match[1]))) throw invalidSession();
   const launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
   if (launch.expires <= Date.now() || !Number.isSafeInteger(launch.expires) || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
-  const identity = linkedIdentity(env, launch.slackId);
+  const identity = linkedIdentity(env, launch.slackId, directory);
   if (!identity) throw invalidSession();
   return { identity, slackId: launch.slackId, launchId: launch.id };
 }
 
-function assertSession(session, env) {
+// Every turn re-checks the live directory, so deactivating or unlinking a person ends their call on the next turn.
+function assertSession(session, env, directory) {
   if (!session || session.ended || session.expires <= Date.now()) throw invalidSession();
-  if (session.slackId && linkedIdentity(env, session.slackId)?.userId !== session.userId) throw invalidSession();
+  if (session.slackId && linkedIdentity(env, session.slackId, directory)?.userId !== session.userId) throw invalidSession();
   if (session.userId && !marketplaceIdentity(session, env)) throw invalidSession();
-  if (session.dashboard && session.dashboard !== digest(env.DASHBOARD_KEY || '')) throw invalidSession();
+  if (session.userId && (directory.revokedGhl(session.userId) || (session.uid && directory.userByUid(session.uid)?.ghlUserId !== session.userId))) throw invalidSession();
+  if (session.dashboard && (session.dashboard !== digest(env.DASHBOARD_KEY || '') || !sharedKeyAllowed(directory, env))) throw invalidSession();
   return session;
 }
 
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
+  // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1.
   if (session.dashboard) return { admin: true, mailbox: true };
   const access = marketplaceIdentity(session, env);
   if (!access) return { admin: false, mailbox: false };
@@ -88,10 +98,13 @@ function validateWav(wav) {
   }
 }
 
-async function begin(request, body, env, store, openStore) {
-  const launch = body.launch ? launchIdentity(env, body.launch) : null;
+async function begin(request, body, env, store, openStore, directory) {
+  const launch = body.launch ? launchIdentity(env, body.launch, directory) : null;
   const identity = launch?.identity || dashboardAccess(request, env);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
+  // A shared key is not a person. Once users exist it cannot open a call unless A2Z_LEGACY_SHARED_KEY=1.
+  if (!identity.userId && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
+  if (identity.userId && directory.revokedGhl(identity.userId)) throw fault(403, 'This A2Z user is deactivated.');
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
@@ -102,15 +115,14 @@ async function begin(request, body, env, store, openStore) {
   const session = { expires, turns: [], active: null };
   if (identity.userId) {
     const { userId, companyId, activeLocation } = identity;
-    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId });
+    const person = directory.userByGhl(userId);
+    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
   }
   const token = nonce();
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
-  // Load the user directory now, so the first spoken turn does not pay for it.
-  void loadDirectory({ env, openStore }).catch(() => {});
   void warmVoiceInstructions(env, openStore);
   return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
 }
@@ -121,23 +133,26 @@ function turnInput(body) {
         typeof item.content !== 'string' || item.content.length > 1600)) throw fault(400, 'Invalid conversation history.');
   const history = body.history.map(({ role, content }) => ({ role, content }));
   if ((typeof body.text === 'string') === (typeof body.audio === 'string')) throw fault(400, 'Supply text or audio.');
+  // prefix: words the caller already said that Jose held back because the sentence was unfinished. force: answer now, do not hold.
+  const prefix = typeof body.prefix === 'string' ? body.prefix.trim().slice(0, 1000) : '';
+  const force = body.force === true;
   if (typeof body.text === 'string') {
     if (!body.text.trim() || body.text.length > 1000) throw fault(400, 'Invalid question.');
-    return { text: body.text.trim(), history };
+    return { text: body.text.trim(), history, prefix, force };
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body.audio)) throw fault(400, 'Invalid audio.');
   const wav = Buffer.from(body.audio, 'base64');
   if (wav.length > maxAudio) throw fault(413, 'Audio is too long.');
   validateWav(wav);
-  return { wav, history };
+  return { wav, history, prefix, force };
 }
 
-async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null) {
-  const { text, wav, history } = turnInput(body);
+async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory) {
+  const { text, wav, history, prefix, force } = turnInput(body);
   const modes = speechModes(env);
   if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
   const session = await update(store, key, current => {
-    assertSession(current, env);
+    assertSession(current, env, directory);
     if (current.turns.includes(body.id)) throw fault(409, 'This turn was already accepted. Send a new turn to continue.');
     if (current.turns.length >= limit(env, 'VOICE_SESSION_TURNS', 20, 60)) throw fault(429, 'Session turn limit reached.');
     return { ...current, turns: [...current.turns, body.id], active: body.id };
@@ -150,7 +165,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   const ctx = { env, signal, fetchImpl, openStore };
   async function currentTurn() {
     signal.throwIfAborted();
-    const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+    const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
     if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
   }
   // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
@@ -172,15 +187,27 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     await currentTurn();
     const started = performance.now();
     const transcriptionSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-    const transcript = text ?? await transcribe({ ...ctx, signal: transcriptionSignal }, wav, modes).catch(error => {
+    const said = text ?? await transcribe({ ...ctx, signal: transcriptionSignal }, wav, modes).catch(error => {
       signal.throwIfAborted();
       if (transcriptionSignal.aborted) throw fault(504, 'Speech transcription timed out. Try again.');
       throw fault(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
     });
     const sttMs = wav ? Math.round(performance.now() - started) : 0;
-    if (!transcript || (wav && isNoiseTranscript(transcript))) return json({ transcript: '', answer: '', timings: { sttMs } });
-    if (wav) emit?.({ type: 'transcript', text: transcript });
+    if (!said || (wav && isNoiseTranscript(said))) return json({ transcript: '', answer: '', timings: { sttMs } });
+    // Words held from an unfinished sentence continue into this one.
+    const transcript = prefix && text === undefined ? joinFragments(prefix, said) : said;
+    const heard = transcript;
     await currentTurn();
+    // A sentence that stops mid-way ("I need you to draft...") is not a turn. Say nothing, give the turn back, and let the page
+    // wait for the rest. The page sends force after a short wait, so a caller who really stopped is still answered.
+    if (wav && !force && completeness(heard) === 'hard') {
+      await update(store, key, current => ({ ...current, turns: current.turns.filter(id => id !== body.id), active: current.active === body.id ? null : current.active }));
+      diagnostics.record('held_sentence', { user: session.userId || 'dashboard' });
+      emit?.({ type: 'held', text: heard });
+      return json({ transcript: heard, answer: '', held: true, timings: { sttMs } });
+    }
+    if (force) diagnostics.record('forced_after_hold', { user: session.userId || 'dashboard' });
+    if (wav) emit?.({ type: 'transcript', text: heard });
     if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) {
       const answer = 'Yes, I received your words. What do you need?';
       if (streamAudio) emit({ type: 'answer', answer });
@@ -190,36 +217,68 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       return json({ answer, transcript, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', audio, ...spoken,
         timings: { sttMs, mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
     }
-    const directory = await loadDirectory({ env, openStore: ctx.openStore });
     const access = voiceAccess(session, env, directory);
     const who = resolveActor(access, env, directory);
+    const refusal = identityRefusal(who);
+    if (refusal) throw fault(403, refusal);
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
-    const lookup = operator && access.admin ? deskRequest(transcript, '', context) : null;
-    const ack = emit ? ackFor(transcript, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
+    const user = operator || session.userId || 'dashboard';
+    const now = Date.now();
+    const deps = { env, fetchImpl, signal, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
+    const route = await routeTurn(transcript, deps);
+    await currentTurn();
+    const request = route?.rewrite || transcript;
+    const skipDesk = Boolean(route?.skipDesk);
+    const lookup = !skipDesk && route?.answer === undefined && operator && access.admin ? deskRequest(request, '', context) : null;
+    const ack = emit && route?.answer === undefined ? ackFor(request, { pick: rotating, lookup, pending: session.deskActor === operator ? session.pending : null, context }) : '';
     if (ack) {
       emit({ type: 'ack', text: ack });
     }
     const deskStarted = performance.now();
-    const read = options => deskRead(options, { env, fetchImpl, signal, actor: operator });
-    const desk = lookup ? await read(lookup) : await joseDesk(transcript, (session.deskActor ?? null) === operator ? session.pending : null, {
-      env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
-      access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
-      resolveJob: operator ? (text, job) => {
-        const query = addressIn(text) || job || projectIn(text);
-        return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });
-      } : null,
+    let task = route?.task === undefined ? (session.task ?? null) : route.task;
+    const read = async options => {
+      const out = await readDeskGuarded(options, deps, task, now);
+      task = out.task;
+      return out.result;
+    };
+    const confirming = Boolean(session.pending) && CONFIRM.test(transcript);
+    const desk = route?.answer !== undefined ? { answer: route.answer, routed: true }
+      : skipDesk ? null
+      : lookup ? await read(lookup)
+      : await joseDesk(request, (session.deskActor ?? null) === operator ? session.pending : null, {
+        env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
+        access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
+        resolveJob: operator ? (text, job) => {
+          const query = addressIn(text) || job || projectIn(text);
+          return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });
+        } : null,
+      });
+    if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
+    if (desk?.reason) diagnostics.record('lookup_' + desk.reason, { user, source: route?.source || 'estimating', reason: desk.reason });
+    if (route?.source && isNewRequest(transcript) && session.pending) diagnostics.record('task_switch', { user, source: route.source });
+    if (confirming) lookupCache.invalidate(user);
+    // Saved only if this turn is still the live one, so a late result from an earlier turn cannot overwrite the current task.
+    const saveState = mutate => update(store, key, current => {
+      assertSession(current, env, directory);
+      if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
+      return mutate(current);
     });
     if (desk) {
       await currentTurn();
       const deskMs = Math.round(performance.now() - deskStarted);
       const lookupMs = lookup ? deskMs : null;
       const storageStarted = performance.now();
-      await update(store, key, current => ({ ...assertSession(current, env),
-        pending: lookup && session.deskActor === operator ? current.pending : desk.pending || null,
-        deskActor: operator,
-        deskContext: lookup || desk.state ? desk.state : context,
-      }));
+      // A new request about something else sets any held preview aside, so a later "confirm" cannot confirm it by mistake.
+      const aside = Boolean(route?.source) && isNewRequest(transcript);
+      await saveState(current => {
+        const kept = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
+        return { ...current,
+          pending: kept && aside && !kept.suspended ? { ...kept, suspended: true } : kept,
+          deskActor: operator,
+          deskContext: lookup || desk.state ? desk.state : context,
+          task: taskAfterDesk(task, desk.state, now) ?? null };
+      });
       const storageMs = Math.round(performance.now() - storageStarted);
       if (streamAudio) emit({ type: 'answer', answer: desk.answer, deskLinks: desk.links });
       const ttsStart = performance.now();
@@ -230,9 +289,13 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
+    if (route?.task !== undefined) await saveState(current => ({ ...current, task: route.task }));
+    diagnostics.record('turn_latency', { user, source: route?.source || 'report', ms: Math.round(performance.now() - deskStarted) });
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     // Opt-in only: old clients and server TTS retain their existing response format.
-    const textStream = emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro';
+    // clientSpeech: the app (Flutter) speaks on its own device. It gets each model sentence as it arrives and never server audio.
+    const clientSpeech = Boolean(emit) && body.clientSpeech === true && body.speak !== true;
+    const textStream = clientSpeech || (emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro');
     if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
     const result = await askVoice({ ...ctx, beforeReasoning: currentTurn,
       ...(textStream || sentenceAudio ? { onSentence: async text => {
@@ -240,7 +303,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         if (sentenceAudio) sentenceAudio.push(text);
         else emit({ type: 'sentence', text });
       } } : {}),
-    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd');
+    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access) });
     await currentTurn();
     if (sentenceAudio) {
       emit({ type: 'answer', answer: result.answer });
@@ -267,7 +330,7 @@ const failureOf = error => ({ status: error instanceof SyntaxError ? 400 : error
 
 // Same turn, sent as newline-delimited JSON events as it goes: transcript, ack, then the result (or an error).
 // The caller opts in with { stream: true }. Without it nothing changes.
-function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
+function streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) {
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream({
@@ -277,7 +340,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
         try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); } catch { closed = true; }
       };
       try {
-        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit);
+        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit, directory);
         emit({ type: 'result', ...(await response.json()) });
       } catch (error) {
         emit({ type: 'error', ...failureOf(error) });
@@ -299,26 +362,35 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
-    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
+    const directory = await loadDirectory({ env, openStore });
     if (body.action === 'prepare') {
-      if (!(body.launch ? launchIdentity(env, body.launch)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
+      if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
+      if (!body.launch && !dashboardAccess(request, env)?.userId && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       return json({ tts: ttsConfig(env) });
     }
     store ||= stateStore(env);
-    if (body.action === 'start') return await begin(request, body, env, store, openStore);
+    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory);
     const token = request.headers.get('x-a2z-voice') || '';
     if (!issueKey.test(token)) throw invalidSession();
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
-      const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+      const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
       return json({ expires, stt: speechModes(env), tts: ttsConfig(env) });
     }
+    if (body.action === 'feedback') {
+      const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
+      // Explicit feedback from the caller about one turn. Wording is kept only if the caller typed a note.
+      const ok = diagnostics.feedback(session.userId || 'dashboard', String(body.id || '').slice(0, 40), body.kind, body.note);
+      if (!ok) throw fault(400, 'Unknown feedback kind.');
+      return json({ ok: true });
+    }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
-    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore) : await turn(request, body, env, store, key, fetchImpl, openStore);
+    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) : await turn(request, body, env, store, key, fetchImpl, openStore, null, directory);
     await update(store, key, session => {
-      assertSession(session, env);
+      assertSession(session, env, directory);
       if (body.action === 'end') return { ...session, ended: true, active: null };
       return session.active === body.id ? { ...session, active: null } : session;
     });

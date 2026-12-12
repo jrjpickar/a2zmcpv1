@@ -1,6 +1,7 @@
 import { voiceLaunchText } from '../netlify/functions/slack-voice.mjs';
 import { digest } from '../netlify/functions/lib/voice/state.mjs';
 import { WebSocket } from 'ws';
+import { loadDirectory } from '../netlify/functions/lib/users.mjs';
 import { createSlackWorker, slackApi } from '../netlify/functions/lib/slack.mjs';
 
 export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebSocketImpl = WebSocket, fetchImpl = fetch }) {
@@ -29,7 +30,7 @@ export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebS
       }
       current.on('open', resetHeartbeat);
       current.on('ping', resetHeartbeat);
-      current.on('message', raw => {
+      current.on('message', async raw => {
         resetHeartbeat();
         let envelope;
         try { envelope = JSON.parse(raw.toString()); } catch { return; }
@@ -42,7 +43,8 @@ export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebS
           try {
             if (fields.command === '/call-a2z') {
               text = voiceLaunchText(env, fields, { expires: Date.now() + 120000,
-                id: digest(fields.trigger_id || envelope.envelope_id) });
+                id: digest(fields.trigger_id || envelope.envelope_id),
+                directory: await loadDirectory({ env, openStore }).catch(() => null) });
             }
           } catch { text = 'Call Brain is unavailable. Check VOICE_ORIGIN on the server.'; }
           current.send(JSON.stringify({ envelope_id: envelope.envelope_id,

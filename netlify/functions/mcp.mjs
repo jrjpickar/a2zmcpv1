@@ -1,6 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { authorized, json } from './lib/http.mjs';
 import { actions, allowed, mcpTool, SCOPES } from './lib/actions.mjs';
+import { readResource, resources } from './lib/dashboard-widget.mjs';
+import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
+import { ExposedError } from './lib/http.mjs';
 
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
@@ -17,12 +20,17 @@ export function scopesFor(request, env) {
   const digest = createHash('sha256').update(supplied).digest();
   for (const entry of entries) {
     if (typeof entry?.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(entry.sha256) || !Array.isArray(entry.scopes)) continue;
-    if (timingSafeEqual(digest, Buffer.from(entry.sha256, 'hex'))) return new Set(entry.scopes.filter(scope => SCOPES.includes(scope)));
+    if (timingSafeEqual(digest, Buffer.from(entry.sha256, 'hex'))) {
+      const scopes = new Set(entry.scopes.filter(scope => SCOPES.includes(scope)));
+      // Optional: the HighLevel user ID of the person this token belongs to. Jose Desk tools act as that person.
+      if (typeof entry.ghlUserId === 'string' && /^[\w-]{1,100}$/.test(entry.ghlUserId)) scopes.person = entry.ghlUserId;
+      return scopes;
+    }
   }
   return null;
 }
 
-export default async (request, { env = process.env, fetchImpl = fetch } = {}) => {
+export default async (request, { env = process.env, fetchImpl = fetch, openStore } = {}) => {
   const scopes = scopesFor(request, env);
   if (!scopes) {
     return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
@@ -45,9 +53,17 @@ export default async (request, { env = process.env, fetchImpl = fetch } = {}) =>
   const version = msg.params?.protocolVersion;
   switch (msg.method) {
     case 'initialize': return respond({ protocolVersion: protocols.includes(version) ? version : protocols[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'a2z-mcp', version: '1.0.0' } });
+      capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'a2z-mcp', version: '1.0.0' },
+      ...(tools.some(tool => tool.name.startsWith('jose_')) && { instructions: INSTRUCTIONS }) });
     case 'ping': return respond({});
     case 'tools/list': return respond({ tools: tools.map(mcpTool) });
+    // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
+    case 'resources/list': return respond({ resources: resources(env) });
+    case 'resources/templates/list': return respond({ resourceTemplates: [] });
+    case 'resources/read': {
+      const content = typeof msg.params?.uri === 'string' ? readResource(msg.params.uri, env) : null;
+      return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
+    }
     case 'tools/call': {
       const name = msg.params?.name;
       const entry = tools.find(item => item.name === name);
@@ -55,10 +71,12 @@ export default async (request, { env = process.env, fetchImpl = fetch } = {}) =>
       const args = msg.params.arguments ?? {};
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail(-32602, 'Invalid arguments');
       try {
-        const data = await entry.run(args, { env, fetchImpl });
+        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person });
         return respond({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
       } catch (error) {
-        const message = entry.name === 'a2z_operating_report'
+        const message = (error instanceof ExposedError || (entry.chatOnly && error instanceof RangeError)) ? error.message
+          : entry.chatOnly ? 'That request failed. Nothing was written.'
+          : entry.name === 'a2z_operating_report'
           ? (error instanceof RangeError ? error.message : 'Report unavailable')
           : entry.name === 'metric_history' ? (error instanceof RangeError ? error.message : 'Metric history unavailable')
           : entry.scope === 'core:read' ? (error instanceof RangeError ? error.message : 'Core storage unavailable')
