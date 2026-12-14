@@ -56,6 +56,12 @@ Tests: 452 pass, 0 fail (full suite). Not tried on live Desk. Not tried in real 
 - `docs/ENV-CHECKLIST.md` new env vars
 - Tests: `jose-desk-next`, `alert-scheduler-status`, `donut-key`
 
+## Merge fix (after failed Netlify build)
+- First zip overwrote two newer changes already on main. Build failed 4 tests.
+- `jose-desk-read.mjs` lost Jose grounding branch edits (3 tests). `server/index.mjs` + `test/server.test.mjs` lost voice-endpoint asset fix (1 test).
+- Now merged. This zip has both. 463 pass, 0 fail, same 463 tests as Netlify.
+- Also in zip now: `jose-desk.mjs`, `voice/brain.mjs`, `test/jose-grounding.test.mjs` from the grounding branch.
+
 ## Not done / still to check
 - Real Desk: try "what's next on <job ID>" and company name on live Proposal Sent job.
 - Real browser: Idle badge, sign-in button, owner login on VM.

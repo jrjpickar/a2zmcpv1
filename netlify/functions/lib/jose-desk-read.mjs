@@ -1,4 +1,4 @@
-import { addressIn, detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
+import { addressIn, choiceIn, detectIntent, followUpIntent, isReferent, WRITE_INTENTS } from './jose-desk.mjs';
 import { capabilityAnswer, classifyFailure, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
 
 export { addressIn };
@@ -106,15 +106,15 @@ function deskRequestFor(prompt, previous, state) {
   const namedStatus = /^(?:where are we on|check on|what(?:'s| is) (?:the )?status (?:of|on))\s+\S/i.test(t)
     && !/\b(?:netlify|make(?:.com)?|groq|metrics|dashboard|deployments?|automation|system|pipeline health|highlevel)\b/i.test(t);
   const clarifyingName = carry && !carry.jobId && !carry.missing && !/^(?:the )?(?:most recent|latest|newest|last)\b/i.test(t) && /^(?:the )?[\p{L}\p{N}][\p{L}\p{N} &.'_-]{1,60}$/u.test(t)
-    && !/^(?:this|that)(?: one)?$/i.test(t);
+    && !/^(?:this|that)(?: one)?$/i.test(t) && !isReferent(t) && !choiceIn(t);
   const nextTarget = nextOn.exec(t)?.[1]?.replace(/^(?:job|opportunity)\s+(?:id\s*)?[: ]*/i, '').replace(/\s+(?:job|bid|project|proposal|estimate)$/i, '').trim().slice(0, 250) || '';
-  const relevant = Boolean(nextTarget) || addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || /^(?:(?:option|number) )?[1-5][.!?]*$/i.test(t))) || (prior && requestedView);
+  const relevant = Boolean(nextTarget) || addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || choiceIn(t) || isReferent(t))) || (prior && requestedView);
   if (!relevant) return null;
   if (writing) return { unsupported: true };
   const next = /^\s*(?:next(?: page)?|more results)[.!?]*\s*$/i.test(t);
   if (next && state?.hasMore) return { view: state.view, ...(state.jobId ? { jobId: state.jobId } : state.query ? { query: state.query } : {}), offset: state.offset + 5 };
-  const picked = /^(?:option\s+|number\s+)?([1-5])[.!?]*$/i.exec(t);
-  if (picked && state?.choices?.[Number(picked[1]) - 1]) return { view: prior?.startsWith('list_') ? 'status' : prior, jobId: state.choices[Number(picked[1]) - 1], ...(state.next ? { next: true } : {}) };
+  const picked = choiceIn(t);
+  if (picked && state?.choices?.[picked - 1]) return { view: prior?.startsWith('list_') ? 'status' : prior, jobId: state.choices[picked - 1], ...(state.next ? { next: true } : {}) };
   const explicitId = /\b(?:job|opportunity) ID[ :]+([\w-]{1,64})\b/i.exec(t)?.[1];
   if (nextTarget && !explicitId && looksLikeJobId(nextTarget)) return { view: requestedView || 'status', jobId: nextTarget, next: true };
   const query = address || nextTarget || projectIn(t) || (clarifyingName && !requestedView ? t.replace(/^the /i, '') : '');
@@ -125,6 +125,7 @@ function deskRequestFor(prompt, previous, state) {
   if (query) return { view, query };
   if (carry?.jobId) return { view, jobId: carry.jobId };
   if (carry?.choices?.length) return { choicesPending: true, state: carry };
+  if (isReferent(t)) return { noFocus: true, state: carry };
   // After a miss the old query is not reused: the caller has to name something new.
   if (carry?.query && !carry.choices?.length && !carry.missing) return { view, query: carry.query };
   return { view };
@@ -135,6 +136,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal, capabiliti
   if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
   if (!actor) return { answer: 'Desk access is not configured for this browser sign-in.', state: null };
+  if (args.noFocus) return { answer: "I don't have a job in focus yet. Give me the street address or pick one from the list.", state: args.state ?? null };
   if (args.choicesPending) return { answer: 'Which Desk record do you mean? Reply with its number or give me a more specific job name.', state: args.state };
   if (!args.query && !args.jobId && !args.view.startsWith('list_')) return { answer: 'Which job? Give me the name or street address.', state };
   const pinnedState = { ...state, ...(args.jobId ? { jobId: args.jobId } : {}) };
