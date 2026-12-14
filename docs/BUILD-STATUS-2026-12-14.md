@@ -56,6 +56,12 @@ Tests: 452 pass, 0 fail (full suite). Not tried on live Desk. Not tried in real 
 - `docs/ENV-CHECKLIST.md` new env vars
 - Tests: `jose-desk-next`, `alert-scheduler-status`, `donut-key`
 
+### 6. DONUT_KEY on /mcp
+- DONUT_KEY as Bearer on `/mcp`: all tools, Jose Desk tools act as `ESTIMATING_DASHBOARD_USER_ID`.
+- Directory rules still apply: operator must be active; Desk write needs `deskAdmin` and `MCP_DESK_WRITE=on`.
+- `MCP_KEY` unchanged. Still no Desk once users exist.
+- VM: put `DONUT_KEY` in the VM `.env`, restart container.
+
 ## Merge fix (after failed Netlify build)
 - First zip overwrote two newer changes already on main. Build failed 4 tests.
 - `jose-desk-read.mjs` lost Jose grounding branch edits (3 tests). `server/index.mjs` + `test/server.test.mjs` lost voice-endpoint asset fix (1 test).
@@ -66,7 +72,7 @@ Tests: 452 pass, 0 fail (full suite). Not tried on live Desk. Not tried in real 
 - Real Desk: try "what's next on <job ID>" and company name on live Proposal Sent job.
 - Real browser: Idle badge, sign-in button, owner login on VM.
 - Real Slack: owner admin link, then Call Jose from that view.
-- `/mcp` (`MCP_KEY`, `MCP_TOKENS`): DONUT_KEY not wired. Not asked.
+- Real `/mcp` client: try DONUT_KEY as Bearer on the VM after `.env` update and restart.
 - `dist/sandbox.html` and sandbox fixture still say old "setup" wording.
 - `repos/a2zmcpv1-main` lacks multi-user code. This work must merge forward from the new branch.
 - Set `A2Z_SIGNIN_URL` if you want the button to link.

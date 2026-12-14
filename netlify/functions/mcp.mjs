@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { authorized, json } from './lib/http.mjs';
+import { donutKey } from './lib/dashboard-auth.mjs';
 import { actions, allowed, mcpTool, SCOPES } from './lib/actions.mjs';
 import { readResource, resources } from './lib/dashboard-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
@@ -12,6 +13,15 @@ const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 // Only token hashes are stored. A broken MCP_TOKENS value is ignored, so the main key always works.
 export function scopesFor(request, env) {
   if (authorized(request, env.MCP_KEY, 'authorization')) return new Set(['*']);
+  // DONUT_KEY (owner key, 32+ hex) as the bearer: every tool, and the Jose Desk tools act as ESTIMATING_DASHBOARD_USER_ID,
+  // so a directory person (and deskAdmin for writes) still applies. Same revocation checks as a named token.
+  const owner = donutKey(env);
+  if (owner && authorized(request, owner, 'authorization')) {
+    const all = new Set(['*']);
+    const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
+    if (/^[\w-]{1,100}$/.test(operator || '')) all.person = operator;
+    return all;
+  }
   const supplied = /^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
   if (supplied.length < 16 || !env.MCP_TOKENS) return null;
   let entries;

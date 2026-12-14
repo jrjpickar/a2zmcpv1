@@ -237,3 +237,39 @@ test('Call Jose prepare: the owner key passes the warm up step; the shared key i
   assert.equal((await f.call('prepare', {}, { 'x-a2z-key': DONUT })).status, 200);
   assert.equal((await f.call('prepare', {}, { 'x-a2z-key': f.env.DASHBOARD_KEY })).status, 401);
 });
+
+// ---- /mcp ----
+import mcp from '../netlify/functions/mcp.mjs';
+
+test('MCP: the owner key as bearer opens every tool and acts as the operator; a wrong or invalid key does not', async () => {
+  clearUsersCache();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : {};
+    calls.push({ url: String(url), body });
+    if (String(url).includes('jarvis-actions')) return Response.json({ job: { id: 'j1', name: '123 Main St' }, facts: [{ label: 'Current Desk stage', value: 'Contacted', source: 'GHL' }], total: 1 });
+    throw new Error('unexpected ' + url);
+  };
+  const env = baseEnv({ MCP_KEY: 'separate-mcp-key-0123456789', MCP_DESK_WRITE: 'on' });
+  const rpc = (method, params, token, e = env) => mcp(new Request('https://ops.test/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }), { env: e, fetchImpl });
+  const names = async token => (await (await rpc('tools/list', {}, token)).json()).result.tools.map(t => t.name);
+  assert.equal((await rpc('tools/list', {}, DONUT.replace(/.$/, '1'))).status, 401);
+  assert.equal((await rpc('tools/list', {}, DONUT, { ...env, DONUT_KEY: 'short' })).status, 401);
+  assert.equal((await rpc('tools/list', {}, DONUT, { ...env, DONUT_KEY: undefined })).status, 401);
+  const owner = await names(DONUT);
+  assert.ok(owner.includes('jose_desk_read') && owner.includes('jose_desk_preview') && owner.includes('jose_desk_confirm'), 'read and write tools');
+  assert.deepEqual(owner, await names(env.MCP_KEY), 'same tool set as the main MCP key');
+  const text = r => r.result.content[0].text;
+  const read = await (await rpc('tools/call', { name: 'jose_desk_read', arguments: { query: '123 Main St' } }, DONUT)).json();
+  assert.match(text(read), /Contacted/);
+  assert.equal(calls.at(-1).body.actor, 'owner-ghl', 'Desk read runs as the configured operator');
+  // The shared MCP key still has no Desk access once users exist.
+  assert.match(text(await (await rpc('tools/call', { name: 'jose_desk_read', arguments: { query: 'x' } }, env.MCP_KEY)).json()), /not linked to a person/);
+  // A non-admin operator can read but not write; a deactivated operator can do neither.
+  const reader = { ...env, ESTIMATING_DASHBOARD_USER_ID: 'other-ghl' };
+  assert.match(text(await (await rpc('tools/call', { name: 'jose_desk_preview', arguments: { action: 'move_stage', args: { jobId: 'j1', stage: 'contacted' } } }, DONUT, reader)).json()), /not a Desk admin/);
+  clearUsersCache();
+  const gone = { ...env, A2Z_USERS: JSON.stringify(USERS.map(u => (u.uid === 'u_aaaaaaaaaa' ? { ...u, active: false } : u))) };
+  assert.match(text(await (await rpc('tools/call', { name: 'jose_desk_read', arguments: { query: 'x' } }, DONUT, gone)).json()), /not active/);
+});
