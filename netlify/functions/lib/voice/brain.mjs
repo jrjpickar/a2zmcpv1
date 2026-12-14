@@ -21,7 +21,7 @@ export function warmVoiceInstructions(env, openStore) {
   return record.promise;
 }
 
-const system = [
+export const VOICE_SYSTEM = [
   'You are Jose, the A2Z voice assistant, answering operating-report questions in short conversational sentences.',
   'The caller is speaking to you. Their messages arrive as speech transcriptions or typed text. If they ask whether you can hear them, confirm you received their words. Do not say you can only read text.',
   'Default to one or two short sentences. Give more detail only when the caller asks for it. Use plain spoken text without markdown.',
@@ -66,7 +66,7 @@ export async function askVoice(ctx, question, history, priorPreset, hints = {}) 
   const rules = (hints.capabilities ? ' What you can do right now: ' + hints.capabilities : '') +
     (hints.source === 'dispatch' ? ' The caller is asking about the dispatch board. Answer only from dispatchToday and say so if it does not hold what they asked for. Do not claim Estimating Desk results.' : '') +
     ' Words the caller typed or said in this call were received. Never say you received a text, Slack message or email unless a result in this conversation shows it.';
-  const answer = await reason(ctx, [{ role: 'system', content: (custom ? system + '\n\n' + custom + '\nKeep spoken answers short.' : system) + rules }, ...history, {
+  const answer = await reason(ctx, [{ role: 'system', content: (custom ? VOICE_SYSTEM + '\n\n' + custom + '\nKeep spoken answers short.' : VOICE_SYSTEM) + rules }, ...history, {
     role: 'user', content: JSON.stringify({ operatingReport: metrics, question, ...(hints.source ? { source: hints.source } : {}) }),
   }], { onSentence: ctx.onSentence, maxTokens: /\b(detail|details|explain|longer|breakdown|step.by.step)\b/i.test(question) ? 256 : 128 });
   return { ...answer, preset, timings: { mcpMs, reasoningMs: Math.round(performance.now() - reasoningStart) } };
