@@ -154,7 +154,7 @@ function rows(values) {
 }
 
 function badge(status, text) {
-  const tone = { ok: 'ok', ready: 'ok', setup: 'warn', building: 'warn', enqueued: 'warn', error: 'bad' }[status] || 'bad';
+  const tone = { ok: 'ok', ready: 'ok', idle: 'ok', setup: 'warn', building: 'warn', enqueued: 'warn', error: 'bad' }[status] || 'bad';
   return node('span', text, 'badge ' + tone);
 }
 
@@ -737,6 +737,17 @@ function agentMessage(message, agent) {
       }
     } catch { /* Skip invalid result URLs. */ }
   }
+  if (message.signIn?.kind === 'personal') {
+    const line = node('p');
+    try {
+      const url = new URL(message.signIn.url || '');
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
+      const anchor = node('a', message.signIn.label || 'Sign in as yourself', 'sign-in-action');
+      anchor.href = url.href; anchor.rel = 'noopener noreferrer';
+      line.append(anchor);
+    } catch { line.append(node('strong', 'Sign in as yourself to read Desk jobs.')); }
+    item.append(line);
+  }
   if (message.note) item.append(node('small', message.note));
   if (message.plan) item.append(planCard(message, agent));
   if (message.id && message.role === 'assistant' && !message.error && !message.deskOwner) item.append(rateBar(message, agent));
@@ -911,7 +922,7 @@ async function sendToAgent(agent, text) {
     for (let i = 0; i < trace.length - 1; i++) { map.agentFlow?.(trace[i], trace[i + 1], delay); map.agentState?.(trace[i + 1], 'busy'); delay += 0.9; }
     for (let i = trace.length - 1; i > 0; i--) { map.agentFlow?.(trace[i], trace[i - 1], delay); delay += 0.9; }
     const route = trace.slice(1).map(agentName);
-    const message = { id: data.messageId, role: 'assistant', deskLinks: data.deskLinks, deskOwner: data.deskOwner, content: data.answer || data.error || 'No answer.',
+    const message = { id: data.messageId, role: 'assistant', deskLinks: data.deskLinks, signIn: data.signIn, deskOwner: data.deskOwner, content: data.answer || data.error || 'No answer.',
       note: [route.length ? 'Via ' + route.join(' > ') : '', data.memoryError || ''].filter(Boolean).join(' · '),
       plan: data.plan && data.planHash && data.validation?.ok !== false ? data.plan : null, planHash: data.planHash, approved: data.approved };
     setTimeout(() => {
@@ -1334,7 +1345,7 @@ async function loadJarvis() {
 
 // ---------------- diagnostics ----------------
 let healthBusy = false;
-const healthTone = s => ({ ok: 'ok', setup: 'warn' }[s] || 'bad');
+const healthTone = s => ({ ok: 'ok', idle: 'ok', setup: 'warn' }[s] || 'bad');
 const ago = iso => { if (!iso) return 'never'; const s = Math.round((Date.now() - Date.parse(iso)) / 1000); return s < 90 ? s + 's ago' : s < 5400 ? Math.round(s / 60) + 'm ago' : Math.round(s / 3600) + 'h ago'; };
 async function loadHealth(fresh = false) {
   if (healthBusy) return;
@@ -1376,7 +1387,7 @@ function renderHealth(d) {
     for (const c of d.checks.filter(x => x.group === group).sort((a, b) => ['bad', 'warn', 'ok'].indexOf(healthTone(a.status)) - ['bad', 'warn', 'ok'].indexOf(healthTone(b.status)))) {
       const row = node('div', undefined, 'check ' + healthTone(c.status));
       const head = node('div', undefined, 'check-head');
-      head.append(node('span', c.label, 'check-name'), badge(c.status, c.status === 'ok' ? 'Healthy' : c.status === 'setup' ? 'Setup needed' : 'Failing'));
+      head.append(node('span', c.label, 'check-name'), badge(c.status, c.status === 'ok' ? 'Healthy' : c.status === 'idle' ? 'Idle' : c.status === 'setup' ? 'Setup needed' : 'Failing'));
       row.append(head);
       if (c.detail) row.append(node('p', c.detail, 'check-detail'));
       const meta = node('div', undefined, 'check-meta');

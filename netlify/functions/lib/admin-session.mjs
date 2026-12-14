@@ -25,7 +25,8 @@ export async function issueAdminLink(store, env, user) {
   return { link: origin + '/admin-link.html#ticket=' + token };
 }
 
-export async function redeemAdminLink(store, key, token, allowed) {
+// signingKey(user) lets the caller sign the owner's session with the owner signing key instead of the dashboard key.
+export async function redeemAdminLink(store, key, token, allowed, signingKey = () => key) {
   const [, user] = /^([UW][A-Z0-9]{2,20})\.[A-Za-z0-9_-]{43}$/.exec(String(token || '')) || [];
   if (!allowed.includes(user)) return null;
   const name = 'admin-link/' + user;
@@ -33,7 +34,7 @@ export async function redeemAdminLink(store, key, token, allowed) {
   if (!entry?.data?.digest || entry.data.expiresAt < Date.now() || !equal(entry.data.digest, hash(token))) return null;
   const result = await store.setJSON(name, {}, { onlyIfMatch: entry.etag });
   if (result?.modified !== true) return null;
-  return newAdminSession(key);
+  return newAdminSession(signingKey(user));
 }
 
 export function newAdminSession(key) {

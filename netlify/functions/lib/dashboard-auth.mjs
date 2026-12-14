@@ -64,10 +64,20 @@ export function marketplaceSession(request, env = process.env, now = Date.now())
   }
 }
 
+// DONUT_KEY: the owner's read and write key. 32 to 128 hex characters, set by the owner and never logged or stored by the app.
+// It opens the full dashboard (admin view) and Call Jose, and acts as the configured Desk operator (ESTIMATING_DASHBOARD_USER_ID),
+// so unlike the shared DASHBOARD_KEY it counts as a person. Not set or not valid hex: it does nothing.
+export const donutKey = env => (/^[0-9a-f]{32,128}$/i.test(env?.DONUT_KEY || '') ? env.DONUT_KEY : null);
+
+// Admin sessions for the owner are signed with this derived key, so a dashboard-key session can never pass as the owner and the reverse.
+export const ownerSigningKey = env => (donutKey(env) ? 'donut-session:' + donutKey(env) : null);
+
 export function dashboardAccess(request, env = process.env) {
   if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env);
   const adminCookie = env.DASHBOARD_KEY?.length >= 24 && adminSessionAuthorized(request, env.DASHBOARD_KEY);
   const keyed = authorized(request, env.DASHBOARD_KEY, 'x-a2z-key');
+  const owner = donutKey(env);
+  if (!adminCookie && !keyed && owner && (authorized(request, owner, 'x-a2z-key') || adminSessionAuthorized(request, ownerSigningKey(env)))) return { admin: true, mailbox: true, donut: true };
   if (!adminCookie && !keyed) return null;
   // The Slack worker calls JARVIS with the dashboard key and names the sender. Only a keyed call may name one.
   const slackUserId = keyed && request.headers.get('x-a2z-slack-user');

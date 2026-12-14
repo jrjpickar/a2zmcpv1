@@ -17,7 +17,8 @@ export default async (request, { env = process.env, openStore = () => openJarvis
         const directory = await loadDirectory({ env, openStore });
         const who = resolveActor(access, env, directory);
         if (who.denied) return json({ error: 'This A2Z user is deactivated.' }, 403);
-        if (!directory.empty && !access.userId && !sharedKeyAllowed(directory, env)) {
+        // The owner key (DONUT_KEY) counts when its operator is a named person in the directory, so the change is still recorded against them.
+        if (!directory.empty && !access.userId && !(access.donut && who.uid) && !sharedKeyAllowed(directory, env)) {
           return json({ error: 'Changing users needs an individual admin sign-in, not the shared dashboard key.' }, 403);
         }
         by = who.uid || (access.userId ? 'ghl:' + access.userId : 'shared-key');

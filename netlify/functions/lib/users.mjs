@@ -127,6 +127,13 @@ export function resolveActor(access, env, directory = createDirectory()) {
   const revoked = () => ({ uid: null, deskActor: null, chatIdentity: null, unlinked: false, denied: 'revoked', logKey: 'revoked',
     deskAccess: { ...access, admin: false, mailbox: false } });
 
+  // The owner key (DONUT_KEY) acts as the configured Desk operator. Not shared, so it is not refused like the dashboard key.
+  // A revoked operator is still denied. With no operator configured there is no Desk identity, same as before.
+  if (access?.donut) {
+    if (dashboardId && directory.revokedGhl(dashboardId)) return revoked();
+    const owner = dashboardId && directory.userByGhl(dashboardId);
+    return owner ? mapped(owner, dashboardId) : legacy(dashboardId, dashboardId && 'dashboard:' + dashboardId);
+  }
   if (access?.userId) {
     if (directory.revokedGhl(access.userId)) return revoked();
     const user = directory.userByGhl(access.userId);
@@ -162,3 +169,14 @@ export function permissionsOf(who, access = {}) {
 // The sentence to show when an action is refused for identity reasons, or null when the person may proceed.
 export const identityRefusal = who => who.denied ? REVOKED : who.unlinked ? UNLINKED_SLACK
   : who.shared && !who.sharedAllowed ? SHARED_KEY_DENIED : null;
+
+// For a shared-key session refused for identity, the action the chat shows so the person can sign in as themselves.
+// A2Z_SIGNIN_URL (optional, https only) is where that sign-in starts, for example the HighLevel Custom Page. Without it the text says where to go.
+// Revoked or unlinked people get no action: an admin has to change their access first.
+export function signInAction(who, env = {}) {
+  if (!(who?.shared && !who.sharedAllowed)) return null;
+  let url = null;
+  try { const parsed = new URL(env.A2Z_SIGNIN_URL || ''); if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) url = parsed.href; } catch { /* no URL configured */ }
+  return { kind: 'personal', label: 'Sign in as yourself', ...(url ? { url } : {}),
+    text: 'This browser is using the shared dashboard key, so I cannot read your Desk jobs. Open A2Z Operations from its HighLevel Custom Page, or use your Slack link, then ask again.' };
+}

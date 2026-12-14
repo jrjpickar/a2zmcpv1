@@ -1,6 +1,6 @@
 import { identityRefusal, loadDirectory, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
-import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
+import { dashboardAccess, donutKey, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
@@ -36,6 +36,7 @@ function assertSession(session, env, directory) {
   if (session.slackId && linkedIdentity(env, session.slackId, directory)?.userId !== session.userId) throw invalidSession();
   if (session.userId && !marketplaceIdentity(session, env)) throw invalidSession();
   if (session.userId && (directory.revokedGhl(session.userId) || (session.uid && directory.userByUid(session.uid)?.ghlUserId !== session.userId))) throw invalidSession();
+  if (session.donut && (!donutKey(env) || session.donut !== digest(env.DONUT_KEY))) throw invalidSession();
   if (session.dashboard && (session.dashboard !== digest(env.DASHBOARD_KEY || '') || !sharedKeyAllowed(directory, env))) throw invalidSession();
   return session;
 }
@@ -43,6 +44,7 @@ function assertSession(session, env, directory) {
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
   // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1.
+  if (session.donut) return { admin: true, mailbox: true, donut: true };
   if (session.dashboard) return { admin: true, mailbox: true };
   const access = marketplaceIdentity(session, env);
   if (!access) return { admin: false, mailbox: false };
@@ -103,7 +105,7 @@ async function begin(request, body, env, store, openStore, directory) {
   const identity = launch?.identity || dashboardAccess(request, env);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
   // A shared key is not a person. Once users exist it cannot open a call unless A2Z_LEGACY_SHARED_KEY=1.
-  if (!identity.userId && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
+  if (!identity.userId && !identity.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
   if (identity.userId && directory.revokedGhl(identity.userId)) throw fault(403, 'This A2Z user is deactivated.');
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
@@ -117,6 +119,8 @@ async function begin(request, body, env, store, openStore, directory) {
     const { userId, companyId, activeLocation } = identity;
     const person = directory.userByGhl(userId);
     Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
+  } else if (identity.donut) {
+    session.donut = digest(env.DONUT_KEY);
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
   }
@@ -368,7 +372,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     const directory = await loadDirectory({ env, openStore });
     if (body.action === 'prepare') {
       if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
-      if (!body.launch && !dashboardAccess(request, env)?.userId && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
+      if (!body.launch && !dashboardAccess(request, env)?.userId && !dashboardAccess(request, env)?.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       return json({ tts: ttsConfig(env) });
     }
     store ||= stateStore(env);

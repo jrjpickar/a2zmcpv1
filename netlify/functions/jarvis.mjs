@@ -1,6 +1,6 @@
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
-import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
+import { identityRefusal, loadDirectory, resolveActor, signInAction } from './lib/users.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
 import { modelLogger } from './lib/model-log.mjs';
@@ -91,11 +91,12 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       ? deskRequest(prompt, previousUser, deskState) : null;
     if (deskInput) {
       const lookupStarted = performance.now();
-      const result = refusal ? { answer: refusal, links: [], state: null }
+      const signIn = refusal ? signInAction(who, env) : null;
+      const result = refusal ? { answer: signIn ? refusal + ' ' + signIn.text : refusal, links: [], state: null }
         : await deskRead(deskInput, { env, fetchImpl, actor: operator, signal: request.signal });
       const lookupFinished = performance.now();
       const payload = { answer: result.answer, trace: ['main', 'estimating'], agent: 'main', deskLinks: result.links,
-        deskContext: result.state, deskOwner: owner };
+        deskContext: result.state, deskOwner: owner, ...(signIn ? { signIn } : {}) };
       try {
         return await reply(payload);
       } finally {

@@ -24,6 +24,8 @@ Keys: generate each one on its own with `openssl rand -hex 32`. 16 characters mi
 - [ ] `ESTIMATING_EXPORT_KEY`, `DISPATCH_EXPORT_KEY`, `LEDGER_EXPORT_KEY` (N): each must equal that site's `METRICS_EXPORT_KEY`.
 - [ ] `ESTIMATING_ACTION_KEY` (N, VM): must equal the Desk's `JARVIS_ACTION_KEY`. **Jose's lead, CO and proposal actions fail without it** ("Check ESTIMATING_URL and ESTIMATING_ACTION_KEY").
 - [ ] `ESTIMATING_DASHBOARD_USER_ID` (N): optional. The Desk user that dashboard actions run as.
+- [ ] `DONUT_KEY` (N): optional owner key, read and write. 32 to 128 hex characters you choose (for example `openssl rand -hex 16` or `-hex 32`). Enter it where the dashboard asks for the access key to open the full admin view and Call Jose. It acts as the Desk operator named in `ESTIMATING_DASHBOARD_USER_ID`, so set that to your own HighLevel user ID. Not valid hex means the key is off. Rotate by changing the env var.
+- [ ] `A2Z_SIGNIN_URL` (N): optional https URL (for example the HighLevel Custom Page). Jose shows it as a "Sign in as yourself" button when a shared-key browser session asks for Desk jobs. Without it the chat says where to sign in.
 - [ ] `CASH_BALANCE_URL`, `CASH_BALANCE_TOKEN` (N): optional. Live cash tile.
 - [ ] `MONTHLY_CASH_BURN_USD` (N): optional. Overrides the 90-day burn estimate.
 

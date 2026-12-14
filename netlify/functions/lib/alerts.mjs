@@ -188,3 +188,22 @@ async function check({ env = process.env, now = new Date(), store = alertStore()
     return { error: error instanceof RangeError ? error.message : 'Alert check failed' };
   }
 }
+
+// Health of the 15 minute scheduler for Diagnostics. Pure: the caller reads settings and the last run.
+//   ok     rules are enabled and checks are running
+//   idle   alerts are on, no rule is enabled, and the scheduler is still running (nothing to do is not a fault)
+//   setup  alerts are turned off, or no check has run yet
+//   error  settings unreadable, the last check failed, or scheduled checks stopped
+// Rules and notifications are never read or changed here.
+export function schedulerStatus({ settings, run, now = Date.now() }) {
+  if (!settings) return { status: 'error', detail: 'Alert settings could not be read', rulesEnabled: 0 };
+  const rulesEnabled = Object.values(settings.rules || {}).filter(rule => rule.enabled).length;
+  const age = run ? (now - Date.parse(run.at)) / 60000 : null;
+  const base = { rulesEnabled };
+  if (settings.enabled === false) return { ...base, status: 'setup', detail: 'Alerts are turned off' };
+  if (run?.result?.error) return { ...base, status: 'error', detail: run.result.error };
+  if (age == null || Number.isNaN(age)) return { ...base, status: 'setup', detail: 'No check has run yet' };
+  if (age > 35 && !run.manual) return { ...base, status: 'error', detail: 'Last scheduled check ' + Math.round(age) + ' minutes ago' };
+  if (!rulesEnabled) return { ...base, status: 'idle', detail: 'No alert rules enabled. The scheduler is running and has nothing to check' };
+  return { ...base, status: 'ok', detail: run.result?.skipped || (run.result?.sent ? 'Sent ' + run.result.sent : 'Nothing new to send') + ', ' + (run.result?.triggered ?? 0) + ' triggered' };
+}
