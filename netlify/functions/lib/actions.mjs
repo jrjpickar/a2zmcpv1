@@ -8,6 +8,7 @@ import { draftInput, mailFeed } from './mail-feed.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
 import { emailTool } from './email-mcp.mjs';
 import { joseActions } from './jose-mcp.mjs';
+import { donutActions } from './donut-mcp.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
@@ -146,6 +147,9 @@ actions.push(
 
 // Jose over chat (Claude, ChatGPT). Desk reads need the Desk bridge; writes also need MCP_DESK_WRITE=on.
 actions.push(...joseActions);
+
+// Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.
+actions.push(...donutActions);
 
 export const action = name => actions.find(entry => entry.name === name) || null;
 export const allowed = (entry, scopes) => scopes.has('*') || scopes.has(entry.scope);

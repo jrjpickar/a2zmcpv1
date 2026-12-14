@@ -4,6 +4,7 @@ import { donutKey } from './lib/dashboard-auth.mjs';
 import { actions, allowed, mcpTool, SCOPES } from './lib/actions.mjs';
 import { readResource, resources } from './lib/dashboard-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
+import { DONUT_INSTRUCTIONS } from './lib/donut-mcp.mjs';
 import { ExposedError } from './lib/http.mjs';
 
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -18,6 +19,7 @@ export function scopesFor(request, env) {
   const owner = donutKey(env);
   if (owner && authorized(request, owner, 'authorization')) {
     const all = new Set(['*']);
+    all.owner = true; // owner-only tools (donut_*, brain_snapshot) check this flag; MCP_KEY and named tokens never have it
     const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
     if (/^[\w-]{1,100}$/.test(operator || '')) all.person = operator;
     return all;
@@ -59,12 +61,12 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
   const fail = (code, message, status = 200) => json({ jsonrpc: '2.0', id, error: { code, message } }, status);
   if (msg?.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'Invalid request', 400);
   if (msg.id === undefined) return new Response(null, { status: 202 });
-  const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && allowed(entry, scopes));
+  const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && allowed(entry, scopes) && (!entry.ownerOnly || scopes.owner === true));
   const version = msg.params?.protocolVersion;
   switch (msg.method) {
     case 'initialize': return respond({ protocolVersion: protocols.includes(version) ? version : protocols[0],
       capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'a2z-mcp', version: '1.0.0' },
-      ...(tools.some(tool => tool.name.startsWith('jose_')) && { instructions: INSTRUCTIONS }) });
+      ...((tools.some(tool => tool.name.startsWith('jose_')) || scopes.owner) && { instructions: [tools.some(tool => tool.name.startsWith('jose_')) && INSTRUCTIONS, scopes.owner && DONUT_INSTRUCTIONS].filter(Boolean).join(' ') }) });
     case 'ping': return respond({});
     case 'tools/list': return respond({ tools: tools.map(mcpTool) });
     // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
@@ -81,7 +83,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
       const args = msg.params.arguments ?? {};
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail(-32602, 'Invalid arguments');
       try {
-        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person });
+        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person, owner: scopes.owner === true });
         return respond({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
       } catch (error) {
         const message = (error instanceof ExposedError || (entry.chatOnly && error instanceof RangeError)) ? error.message

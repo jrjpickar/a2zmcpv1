@@ -259,7 +259,10 @@ test('MCP: the owner key as bearer opens every tool and acts as the operator; a 
   assert.equal((await rpc('tools/list', {}, DONUT, { ...env, DONUT_KEY: undefined })).status, 401);
   const owner = await names(DONUT);
   assert.ok(owner.includes('jose_desk_read') && owner.includes('jose_desk_preview') && owner.includes('jose_desk_confirm'), 'read and write tools');
-  assert.deepEqual(owner, await names(env.MCP_KEY), 'same tool set as the main MCP key');
+  // The owner key has everything the main key has, plus the owner-only admin tools (test/donut-mcp.test.mjs). The main key never gets those.
+  const shared = await names(env.MCP_KEY);
+  assert.deepEqual(owner.filter(name => shared.includes(name)), shared, 'every tool the main MCP key has');
+  assert.ok(owner.includes('brain_snapshot') && !shared.includes('brain_snapshot') && !shared.some(name => name.startsWith('donut_')));
   const text = r => r.result.content[0].text;
   const read = await (await rpc('tools/call', { name: 'jose_desk_read', arguments: { query: '123 Main St' } }, DONUT)).json();
   assert.match(text(read), /Contacted/);

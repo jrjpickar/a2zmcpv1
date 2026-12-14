@@ -32,10 +32,11 @@ test('broken MCP_TOKENS never locks out the main key', async () => {
 
 test('every action has a scope, a risk level and a run function; MCP writes are chat-only Jose tools', () => {
   for (const entry of actions) {
-    assert.ok(['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read'].includes(entry.scope), entry.name);
+    // owner:admin is not a token scope: those tools are owner-only (DONUT_KEY) and hidden from every other caller.
+    assert.ok(['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', ...(entry.ownerOnly ? ['owner:admin'] : [])].includes(entry.scope), entry.name);
     assert.ok(['read', 'draft', 'write'].includes(entry.risk), entry.name);
     assert.equal(typeof entry.run, 'function');
     // Writes reach MCP only as the Jose preview and confirm pair, which is off unless MCP_DESK_WRITE=on and never reaches JARVIS.
-    if (entry.risk === 'write' && entry.mcp) assert.ok(entry.chatOnly && entry.name.startsWith('jose_desk_'), entry.name);
+    if (entry.risk === 'write' && entry.mcp) assert.ok(entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
   }
 });

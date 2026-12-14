@@ -62,6 +62,18 @@ Tests: 452 pass, 0 fail (full suite). Not tried on live Desk. Not tried in real 
 - `MCP_KEY` unchanged. Still no Desk once users exist.
 - VM: put `DONUT_KEY` in the VM `.env`, restart container.
 
+### 7. Donut parity: the whole admin view through MCP
+- Branch `donut-full-mcp-parity` (local, not pushed). New file `netlify/functions/lib/donut-mcp.mjs`; wired in `lib/actions.mjs` and `mcp.mjs`.
+- Owner-only: `scopesFor` marks the `DONUT_KEY` bearer with an owner flag. Tools marked `ownerOnly` are hidden from `MCP_KEY` and `MCP_TOKENS` callers and check the flag again when they run. Scope `owner:admin` is not a token scope.
+- Reads: `donut_access`, `donut_dashboard_metrics`, `donut_diagnostics`, `donut_alerts_read`, `donut_behavior_read`, `donut_users_read`, `donut_jarvis_memory_read`, `donut_jarvis_instructions_read`, `donut_jarvis_diagnostics`, `donut_jose_runtime_status`, `donut_mail_filters_read`, `donut_mail_stats`, `donut_mail_summary`, `donut_intel_read`, `donut_sandbox_log`, and `brain_snapshot`.
+- `brain_snapshot` is a read-only composite: operating state (30-day KPIs and open alerts), Jose memory (playbook, lessons, company memory, bots) and the Call Brain (voice rules and custom instructions). Each section has its own status; a failed section says unavailable and carries no data.
+- Writes: `donut_admin_preview` then `donut_admin_confirm` (hash, idempotency key, `userConfirmed`). Actions: behavior_save (incl. users, rollback), instructions_save, alerts_save/test/check, mail_filters_save, jarvis_memory (all memory actions), intel (all ops except deep research and knowledge.sync), sandbox (validate, run).
+- Reads and writes call the real endpoint handlers in process with the owner key, so validation and limits are the admin view's own.
+- Guards: writes need `MCP_DESK_WRITE=on`, an active operator and `deskAdmin`; a repeated idempotency key returns the first result; a record that changed since the preview asks again; every confirm is written to the Intel audit log as `donut:<operator>`.
+- Secrets: key-like fields are hidden, configured secret values are masked out of every result, webhook URLs show the host only.
+- Not through MCP (stay in the admin view): deep research and knowledge.sync (need the VM worker dispatcher), Jose runtime commands (POST), JARVIS chat, voice, Slack, sign-in.
+- Tests: `test/donut-mcp.test.mjs` (new), `donut-key` and `mcp-scopes` updated for the owner-only tools.
+
 ## Merge fix (after failed Netlify build)
 - First zip overwrote two newer changes already on main. Build failed 4 tests.
 - `jose-desk-read.mjs` lost Jose grounding branch edits (3 tests). `server/index.mjs` + `test/server.test.mjs` lost voice-endpoint asset fix (1 test).
