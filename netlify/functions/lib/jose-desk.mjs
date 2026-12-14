@@ -29,6 +29,18 @@ export function addressIn(text) {
   return full?.[0].trim() || /^(?:(?:it(?:'s| is)|the address is)\s+)?(\d{1,6}\s+[\p{L}][\p{L}\p{N}.' -]{1,65})[?.!]?$/iu.exec(text)?.[1] || '';
 }
 
+// A pick from a numbered list, typed or spoken: "2", "number one", "the first one", "it's for Desk Record number one".
+const CHOICE_WORDS = { one: 1, first: 1, '1st': 1, two: 2, second: 2, '2nd': 2, three: 3, third: 3, '3rd': 3, four: 4, fourth: 4, '4th': 4, five: 5, fifth: 5, '5th': 5 };
+export function choiceIn(text) {
+  const t = String(text || '').trim().toLowerCase().replace(/[‘’]/g, "'").replace(/[.!?,\s]+$/, '');
+  const m = /^(?:(?:it'?s|it is|that'?s|i mean|i meant|go with|take|pick|choose|select)\s+)?(?:for\s+)?(?:the\s+)?(?:(?:desk\s+)?(?:record|option|number|choice|result|job)\s+)?(?:no\.?\s*|number\s+|#\s*)?([1-5]|one|two|three|four|five|first|second|third|fourth|fifth|[1-5](?:st|nd|rd|th))(?:\s+one)?$/.exec(t);
+  if (!m) return 0;
+  return Number(m[1]) || CHOICE_WORDS[m[1]] || 0;
+}
+
+// "the one we were just talking about", "that job", "the same one": the job already in focus, never a name to search for.
+export const isReferent = text => /^(?:(?:and|so|ok(?:ay)?|well|um)[,\s]+)*(?:(?:the|that|this)\s+(?:one|job|bid|record|opportunity|change order|co|proposal)(?:\s+(?:we|you|i)\b.*|\s+(?:from|before|above)\b.*|\s+(?:just|right)\b.*)?|(?:the\s+)?same\s+(?:one|job|record)|it|(?:the\s+)?one\s+(?:we|you|i)\b.*|(?:the\s+)?(?:last|previous)\s+one)[.!?\s]*$/i.test(String(text || '').trim());
+
 // New lead: the fields Jose can pull out of a sentence for the Desk's create_opportunity preview.
 // Fixed patterns only. The Desk names anything still missing, and the operator hears the read-back before confirming.
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/;
@@ -112,6 +124,12 @@ const when = at => {
 };
 const day = iso => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric' }) : iso);
 
+// Jose never makes up scope, quantities or prices. A request to write them gets a question, not a model's guess.
+const authorAsk = /\b(?:write|draft|come up with|make up|fill in|type up|put together|you (?:write|do|pick|decide))\b[^.?!]{0,30}\b(?:the |a |some )?(?:scope|scope of work|description|price|pricing|cost breakdown|line items?|numbers?|total)\b|^\s*(?:ok(?:ay)?[,\s]+)?(?:the )?(?:scope|description|price)\s*[.?!]*\s*$|^\s*(?:ok(?:ay)?[,\s]+)?(?:you|jose)\s+(?:write|do|pick|decide|choose)(?:\s+(?:it|that|this))?\s*[.?!]*\s*$/i;
+export const isAuthorAsk = text => !question.test(text) && authorAsk.test(String(text || ''));
+const AUTHOR_HELD = "I won't make up the scope or the price. Tell me what changed, like: the change is remove two interior walls. Or want the scope TBD for now? Say confirm to save it as TBD.";
+const AUTHOR_NONE = "I won't make up the scope or the price, and I don't have a change order open. Tell me the job address and what changed. If the change isn't clear yet, I can save the scope as TBD.";
+
 export const WRITE_INTENTS = ['send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change', 'lead'];
 
 export function detectIntent(text) {
@@ -139,7 +157,7 @@ export function followUpIntent(text, state, now = Date.now()) {
   if (followUpWords.test(text)) return state.joseIntent;
   // Jose asked for something it still needs. The answer alone ("234 Test St", "2", "email is a@b.com") continues the same request.
   if (state.joseIntent === 'lead' && state.joseLead && !cancelWords.test(text) && Object.keys(leadFields(text)).length) return 'lead';
-  if (state.joseNeedsJob && !cancelWords.test(text) && (addressIn(text) || (state.choices?.length && /^\s*(?:option |number )?[1-5][.!?]*\s*$/i.test(text)))) return state.joseIntent;
+  if (state.joseNeedsJob && !cancelWords.test(text) && (addressIn(text) || (state.choices?.length && choiceIn(text)))) return state.joseIntent;
   return null;
 }
 const stageTarget = text => /\bcontacted\b/i.test(text) ? 'contacted'
@@ -202,13 +220,13 @@ function readback(preview, args, voice = false) {
     if (preview.action === 'start_proposal') return 'Ready to start the estimate for ' + preview.jobName + '. Say confirm, or cancel.';
     if (preview.action === 'draft_change_order') {
       const tbd = !args.description || /^tbd$/i.test(args.description);
-      return "I'll draft " + preview.coName + '. ' + (tbd ? 'The change is TBD.' : 'The change is: ' + args.description + '.') + ' Say confirm, or cancel.';
+      return "I'll draft " + preview.coName + '. ' + (tbd ? "You haven't told me what changed. Want the scope TBD for now? Say confirm to save it as TBD, or tell me the change." : 'The change is: ' + args.description + '. Say confirm, or cancel.');
     }
   }
   if (preview.action === 'draft_change_order') {
     const tbd = !args.description || /^tbd$/i.test(args.description);
     return "Okay, I'll draft " + preview.coName + ', due ' + day(preview.dueDate) + '. ' +
-      (tbd ? "You haven't told me what changed, so I'll save it as TBD and you can add it before generating." : 'The change is: ' + args.description + '.') +
+      (tbd ? "You haven't told me what changed. Want the scope TBD for now? I'll save it as TBD and you can add it before generating, or tell me the change." : 'The change is: ' + args.description + '.') +
       " Nothing goes to the GC. Say confirm and I'll create it, or cancel.";
   }
   if (preview.action === 'describe_change_order') {
@@ -380,7 +398,8 @@ export function changeEdit(text) {
   const found = new RegExp(lead + '(?:jose[,\\s]+)?(?:please\\s+)?(?:write|put|save|set|make|call|name|label|word|describe|list)\\s+(?:it|this|that|the change(?: order)?|the description|the scope)\\s+(?:as|to|:)\\s*([\\s\\S]+)$', 'i').exec(t)?.[1]
     || new RegExp(lead + '(?:the )?(?:change|scope|description)\\s+(?:is|was|should be|will be)\\s*:?\\s*([\\s\\S]+)$', 'i').exec(t)?.[1]
     || new RegExp(lead + '(?:change|switch) (?:it|this|that) to\\s+([\\s\\S]+)$', 'i').exec(t)?.[1]
-    || new RegExp(lead + '(?:it\'?s|it is) (?:for|about)\\s+([\\s\\S]+)$', 'i').exec(t)?.[1] || '';
+    || new RegExp(lead + '(?:it\'?s|it is) (?:for|about)\\s+([\\s\\S]+)$', 'i').exec(t)?.[1]
+    || new RegExp(lead + 'as\\s+(?!soon\\b|well\\b|long\\b|far\\b)([\\s\\S]+)$', 'i').exec(t)?.[1] || '';
   return clean(unquote(found), 2000);
 }
 // "at 3k", "$3,000", "for 2500 dollars". The Desk contract has no price argument, so Jose says so instead of dropping or inventing it.
@@ -427,6 +446,7 @@ export async function joseDesk(text, pending, input) {
   // "Just create the opportunity, don't write it yet" right after a change order or estimate means that request,
   // not a new lead. A lead needs an address or the word lead in the sentence, or no other request in progress.
   if (intent === 'lead' && follow && follow !== 'lead' && !addressIn(text) && !/\bleads?\b/i.test(text)) intent = follow;
+  if (!intent && isAuthorAsk(text) && (live || ctx.lastState?.joseIntent || ctx.lastState?.jobId || job_.test(text))) return { answer: live?.action === 'draft_change_order' ? AUTHOR_HELD : AUTHOR_NONE, pending: live };
   if (!intent) {
     if (pending && !live && confirmed) return { answer: pending.suspended ? "I set that preview aside when you moved on to something else, so I didn't confirm it. Ask me again and I'll rebuild it." : "That preview timed out. Ask me again and I'll rebuild it.", pending: null };
     return null;
@@ -454,7 +474,7 @@ export async function joseDesk(text, pending, input) {
       return previewLead(args, ctx);
     }
     // With an address in the sentence the Desk lookup does not need the model's answer, so the two run together.
-    const picked = /^\s*(?:option |number )?([1-5])[.!?]*\s*$/i.exec(text)?.[1];
+    const picked = choiceIn(text) || null;
     const chosenId = carried && picked ? carried.choices?.[Number(picked) - 1] : null;
     const early = ctx.resolveJob && !chosenId && (intent === 'change' || intent === 'describe') && addressIn(text) ? ctx.resolveJob(text, '') : null;
     early?.catch(() => {});
