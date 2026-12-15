@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { donutKey } from './dashboard-auth.mjs';
 import { ExposedError } from './http.mjs';
+import { brainToolMeta } from './brain-widget.mjs';
 import { operatorFor } from './jose-mcp.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { update } from './jarvis-memory.mjs';
@@ -184,7 +185,7 @@ export const donutReads = [
       }),
     ]);
     return { asOf: new Date().toISOString(), operating, joseMemory: memory, callBrain };
-  }),
+  }, { meta: brainToolMeta }),
 ];
 
 // ---- writes: preview, then confirm ----------------------------------------------------------------------------------------

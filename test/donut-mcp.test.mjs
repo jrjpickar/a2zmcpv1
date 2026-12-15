@@ -242,3 +242,16 @@ test('existing tools and guards are unchanged for the owner key and the main key
   const owner = await (await rpc('initialize', {}, DONUT)).json();
   assert.match(owner.result.instructions, /donut_admin_preview/);
 });
+
+test('brain_snapshot ships a view page for owner connections only', async () => {
+  const { rpc } = client();
+  const tools = (await (await rpc('tools/list', {}, DONUT)).json()).result.tools;
+  const uri = tools.find(tool => tool.name === 'brain_snapshot')?._meta?.ui?.resourceUri;
+  assert.equal(typeof uri, 'string');
+  const page = (await (await rpc('resources/read', { uri }, DONUT)).json()).result.contents[0];
+  assert.match(page.mimeType, /mcp-app/);
+  assert.match(page.text, /brain_snapshot/);
+  assert.ok((await (await rpc('resources/list', {}, DONUT)).json()).result.resources.some(r => r.uri === uri));
+  assert.ok(!(await (await rpc('resources/list', {}, MCP_KEY)).json()).result.resources.some(r => r.uri === uri));
+  assert.ok((await (await rpc('resources/read', { uri }, MCP_KEY)).json()).error);
+});
