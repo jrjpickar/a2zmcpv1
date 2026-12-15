@@ -14,12 +14,13 @@ const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 // Optional MCP_TOKENS adds scoped tokens: [{ "name": "reports", "sha256": "<hex of the token>", "scopes": ["report:read"] }].
 // Only token hashes are stored. A broken MCP_TOKENS value is ignored, so the main key always works.
 export function scopesFor(request, env) {
-  if (authorized(request, env.MCP_KEY, 'authorization')) return new Set(['*']);
+  if (authorized(request, env.MCP_KEY, 'authorization')) return Object.assign(new Set(['*']), { caller: 'key' });
   // DONUT_KEY (owner key, 32+ hex) as the bearer: every tool, and the Jose Desk tools act as ESTIMATING_DASHBOARD_USER_ID,
   // so a directory person (and deskAdmin for writes) still applies. Same revocation checks as a named token.
   const owner = donutKey(env);
   if (owner && authorized(request, owner, 'authorization')) {
     const all = new Set(['*']);
+    all.caller = 'owner';
     all.owner = true; // owner-only tools (donut_*, brain_snapshot) check this flag; MCP_KEY and named tokens never have it
     const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
     if (/^[\w-]{1,100}$/.test(operator || '')) all.person = operator;
@@ -35,6 +36,7 @@ export function scopesFor(request, env) {
     if (typeof entry?.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(entry.sha256) || !Array.isArray(entry.scopes)) continue;
     if (timingSafeEqual(digest, Buffer.from(entry.sha256, 'hex'))) {
       const scopes = new Set(entry.scopes.filter(scope => SCOPES.includes(scope)));
+      scopes.caller = entry.sha256.slice(0, 16).toLowerCase(); // per token id for rate limits; the hash is not the secret
       // Optional: the HighLevel user ID of the person this token belongs to. Jose Desk tools act as that person.
       if (typeof entry.ghlUserId === 'string' && /^[\w-]{1,100}$/.test(entry.ghlUserId)) scopes.person = entry.ghlUserId;
       return scopes;
@@ -84,7 +86,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
       const args = msg.params.arguments ?? {};
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail(-32602, 'Invalid arguments');
       try {
-        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person, owner: scopes.owner === true });
+        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person, owner: scopes.owner === true, caller: scopes.caller });
         return respond({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
       } catch (error) {
         const message = (error instanceof ExposedError || (entry.chatOnly && error instanceof RangeError)) ? error.message

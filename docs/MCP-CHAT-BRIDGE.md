@@ -36,6 +36,20 @@ Example token entry: `{ "name": "ada-chatgpt", "sha256": "<sha256 of the token>"
 - ChatGPT: custom connectors in developer mode. ChatGPT cannot send a custom Authorization header from its UI as far as I know, so use `MCP_URL_TOKEN=on` and the `https://<host>/mcp/<token>` form (server already supports it), or put OAuth in front. Not verified in a real ChatGPT. Treat the URL as a secret.
 - Reconnect the client after deploy to refresh tools.
 
+## `jose_chat`: talk to Jose in plain words
+
+One tool, `jose_chat`, takes `message` (1 to 2000 chars) and optional `conversationId` and `jobId` (64 chars max, no other free text) and returns `{reply, conversationId, pending: false, ...}`. Scope `desk:read`, same identity rules as the other Jose tools. Marked `readOnlyHint: true`.
+
+How the reply is made: the same path a Call A2Z turn takes, run in process and synchronously. `routeTurn` (capability questions, awarded lists, text checks), then `deskRequest` and `readDeskGuarded` (Desk reads, job search fallback), then `askVoice` (the approved reasoning provider answering from the operating report, no tools). No new provider or cost. `jose-relay` is a command channel for the runtime worker, not a reply channel, so it is not used and there is no pending state.
+
+Read only, enforced on the server: `lib/jose-chat.mjs` never calls a Desk write. Its only Desk request is `read_job`. A message that asks to change something (lead, change order, estimate, cost sheet, proposal, stage), a bare "confirm", an email draft or a send gets a plain-words read-back with `writeRefused: true` and the instruction to use `jose_desk_preview`, then `jose_desk_confirm` after the user says confirm. A test checks the module source and the Desk requests.
+
+Limits: reply 8000 chars (`truncated` says so), 25 s per message (then an error, never an invented reply), 20 messages per minute per token (in memory, per server instance), input over 2000 chars rejected. Errors are sanitized. Logs hold tool, status and duration only. Jose keeps no history between messages: put needed context in the message or pass `jobId`. Free-form questions need an approved reasoning provider and `MCP_KEY`; without them only Desk questions and capability questions answer. Phrases the Desk router does not recognize (for example "status of X" without a Desk word or "what's the status of") fall through to the report model, same as on Call A2Z.
+
+Connect: as above. After deploy, reconnect so tools refresh. Donut caches tool lists for 5 minutes and finds the tool by name; `BOT_TOOL=jose_chat` pins it.
+
+Not verified: no live Desk, no real reasoning provider, no real Claude, ChatGPT or Donut connection. The rate limit is per instance, not global.
+
 ## Changes
 
 New: `lib/jose-mcp.mjs`, `lib/dashboard-widget.mjs`, `test/mcp-jose.test.mjs`. Edited: `mcp.mjs` (resources, instructions, per person token), `lib/actions.mjs` (scope `desk:read`, tool `_meta`), `lib/intel/tools.mjs` (JARVIS ignores `chatOnly` tools), `test/mcp-scopes.test.mjs` (the old rule "no writes on MCP" now allows only the gated Jose pair).
