@@ -3,6 +3,7 @@ import { authorized, json } from './lib/http.mjs';
 import { donutKey } from './lib/dashboard-auth.mjs';
 import { actions, allowed, mcpTool, SCOPES } from './lib/actions.mjs';
 import { readResource, resources } from './lib/dashboard-widget.mjs';
+import { brainResources, readBrainResource } from './lib/brain-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
 import { DONUT_INSTRUCTIONS } from './lib/donut-mcp.mjs';
 import { ExposedError } from './lib/http.mjs';
@@ -70,10 +71,10 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     case 'ping': return respond({});
     case 'tools/list': return respond({ tools: tools.map(mcpTool) });
     // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
-    case 'resources/list': return respond({ resources: resources(env) });
+    case 'resources/list': return respond({ resources: [...resources(env), ...(scopes.owner ? brainResources : [])] });
     case 'resources/templates/list': return respond({ resourceTemplates: [] });
     case 'resources/read': {
-      const content = typeof msg.params?.uri === 'string' ? readResource(msg.params.uri, env) : null;
+      const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (scopes.owner ? readBrainResource(msg.params.uri) : null)) : null;
       return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
     }
     case 'tools/call': {
