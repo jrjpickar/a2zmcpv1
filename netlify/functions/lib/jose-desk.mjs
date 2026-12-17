@@ -160,6 +160,8 @@ export function followUpIntent(text, state, now = Date.now()) {
   if (state.joseNeedsJob && !cancelWords.test(text) && (addressIn(text) || (state.choices?.length && choiceIn(text)))) return state.joseIntent;
   return null;
 }
+// Intents that act on one existing job, so a job in focus carries over when the message names none.
+const FOCUS_INTENTS = ['change', 'describe', 'fill', 'generate', 'proposal', 'stage'];
 const stageTarget = text => /\bcontacted\b/i.test(text) ? 'contacted'
   : /\b(?:co|change[- ]?order)\b/i.test(text) && /\bin progress\b/i.test(text) ? 'in_progress'
   : /\b(?:proposal in progress|reopen|back to (?:in progress|proposal))\b/i.test(text) ? 'proposal_in_progress'
@@ -476,7 +478,13 @@ export async function joseDesk(text, pending, input) {
     // With an address in the sentence the Desk lookup does not need the model's answer, so the two run together.
     const picked = choiceIn(text) || null;
     const chosenId = carried && picked ? carried.choices?.[Number(picked) - 1] : null;
-    const early = ctx.resolveJob && !chosenId && (intent === 'change' || intent === 'describe') && addressIn(text) ? ctx.resolveJob(text, '') : null;
+    // A change order is for a won job: a list of records at the address is narrowed to won jobs before Jose asks which.
+    const eligible = intent === 'change' ? { eligible: 'change_order' } : {};
+    // No address in this message and a job already in focus (just read, or just picked): that job is the one, not a search for the change wording.
+    // The preview names the job and nothing is written until confirm.
+    const sameRequest = !ctx.lastState?.joseIntent; // the last turn was a read, not a request still waiting on something
+    const focusId = !chosenId && !addressIn(text) && FOCUS_INTENTS.includes(intent) && sameRequest ? ctx.lastState?.jobId || null : null;
+    const early = ctx.resolveJob && !chosenId && !focusId && (intent === 'change' || intent === 'describe') && addressIn(text) ? ctx.resolveJob(text, '', eligible) : null;
     early?.catch(() => {});
     const heard = await fields(text, ctx.extract, intent);
     const job = heard.job || addressIn(text);
@@ -497,7 +505,9 @@ export async function joseDesk(text, pending, input) {
       return ['move_stage', { jobId: picked.id, stage: target === 'in_progress_any' ? 'in_progress' : target }];
     };
     if (ctx.resolveJob) {
-      const resolved = chosenId ? { verified: true, state: { view: carried.view, offset: 0, jobId: chosenId } } : await (early || ctx.resolveJob(text, job));
+      const resolved = chosenId ? { verified: true, state: { view: carried.view, offset: 0, jobId: chosenId } }
+        : focusId ? { verified: true, state: { view: ctx.lastState.view || 'status', offset: 0, jobId: focusId } }
+        : await (early || ctx.resolveJob(text, job, eligible));
       const jobId = resolved.verified ? resolved.state?.jobId : null;
       if (!jobId) return { answer: resolved.answer, pending: live, state: remember(resolved.state, { joseNeedsJob: true, ...(change ? { joseChange: change } : {}) }) };
       const [action, args] = actionFor({ id: jobId });

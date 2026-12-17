@@ -18,13 +18,13 @@ export async function source(load) {
   }
 }
 
-export async function exportFeed(env, name, keys, signal) {
+export async function exportFeed(env, name, keys, signal, fetchImpl = fetch) {
   const base = new URL(required(env, name + '_URL'));
   if (base.protocol !== 'https:' || base.username || base.password) throw new Error('Invalid feed URL');
   const key = required(env, name + '_EXPORT_KEY');
   const data = await readJson(new URL('/.netlify/functions/metrics-export', base), {
     headers: { 'x-metrics-key': key }, signal,
-  });
+  }, { fetchImpl });
   if (data?.version !== 1 || keys.some(k => !Array.isArray(data[k]))) throw new Error('Invalid export');
   return data;
 }

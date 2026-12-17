@@ -116,13 +116,13 @@ export function pipelineSales(data, range, containerId, exclude = []) {
 }
 
 const fullName = p => String(p?.name || p?.fullName || p?.contactName || [p?.firstName, p?.lastName].filter(Boolean).join(' ') || '').trim();
-const jobLabel = j => String(j.jobName || j.name || j.title || j.clientName || j.customerName || j.customer?.name || j.jobAddress || j.siteName || j.address || '').trim();
+export const jobLabel = j => String(j.jobName || j.name || j.title || j.clientName || j.customerName || j.customer?.name || j.jobAddress || j.siteName || j.address || '').trim();
 // Dispatch rosters may arrive under different keys. The first array found is used.
 const rosterOf = data => ['workers', 'roster', 'employees', 'crewMembers', 'laborers'].map(k => data[k]).find(Array.isArray) || null;
 
-const jobDate = j => day(j.reportDate || j.date || j.scheduledDate || j.workDate || j.startDate || j.day);
-const jobEnd = j => day(j.reportEndDate || j.endDate || j.untilDate);
-const crewOf = j => ['crew', 'workers', 'assigned', 'assignedWorkers', 'laborers', 'team', 'employees'].map(k => j[k]).find(Array.isArray) || [];
+export const jobDate = j => day(j.reportDate || j.date || j.scheduledDate || j.workDate || j.startDate || j.day);
+export const jobEnd = j => day(j.reportEndDate || j.endDate || j.untilDate);
+export const crewOf = j => ['crew', 'workers', 'assigned', 'assignedWorkers', 'laborers', 'team', 'employees'].map(k => j[k]).find(Array.isArray) || [];
 
 const STALE_DAYS = 21;
 const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);

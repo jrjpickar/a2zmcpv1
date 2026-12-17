@@ -206,10 +206,10 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         const saved = pendingStore ? await pendingStore.getWithMetadata(pendingKey, { type: 'json' }).catch(() => null) : null;
         const desk = refusal ? (detectIntent(prompt) ? { answer: refusal, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
           env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator), lastState: deskState,
-          resolveJob: operator ? (text, job) => {
+          resolveJob: operator ? (text, job, options = {}) => {
             const query = addressIn(text) || job || projectIn(text);
             const target = query ? { query } : deskState?.jobId ? { jobId: deskState.jobId } : {};
-            return deskRead({ view: 'status', ...target }, { env, fetchImpl, actor: operator, signal: request.signal });
+            return deskRead({ view: 'status', ...target, ...(options.eligible && { eligible: options.eligible }) }, { env, fetchImpl, actor: operator, signal: request.signal });
           } : null,
           extract: text => model(EXTRACT_INSTRUCTION, { request: text }, true),
         });

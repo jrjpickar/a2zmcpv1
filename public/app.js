@@ -1,4 +1,5 @@
 import { mountBehavior } from './behavior.mjs';
+import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
 import { setupMap, stations } from './map.js';
@@ -1446,3 +1447,14 @@ behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
   <p role="status"></p>`;
 $('settings').append(behaviorPanel);
 mountBehavior(behaviorPanel, authHeaders);
+
+const keysPanel = document.createElement('details');
+keysPanel.innerHTML = `<summary>Person keys</summary>
+  <form><label>Person <select name="uid" required></select></label>
+    <fieldset name="roles"><legend>Roles (one or more)</legend></fieldset>
+    <label>Expires (optional, default 90 days) <input name="expires" type="date"></label>
+    <label>Label (optional) <input name="label" maxlength="60"></label>
+    <button type="submit">Make key</button></form>
+  <output></output><ul></ul><p role="status"></p>`;
+$('settings').append(keysPanel);
+mountKeys(keysPanel, authHeaders);

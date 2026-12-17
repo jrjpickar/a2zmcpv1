@@ -1,0 +1,193 @@
+// Read adapters for the Donut Ops panels (scope ops:read). Read only. One place maps real source fields to the Donut shapes.
+// Every result is { asOf, source, stale, fetchedAt, ...data }. asOf is the upstream's own timestamp or null (never guessed);
+// stale is null when asOf is unknown. Unknown values stay null, never 0. A failed upstream throws ExposedError, never an empty list.
+//
+// Field map (source field -> Donut field). "none" = the source has no such field today, so the value is always null.
+//   ops_dispatch_jobs   source: Dispatch metrics export (DISPATCH_URL + DISPATCH_EXPORT_KEY), rows from boardJobs()
+//     id         jobId | id | opportunityId
+//     name       jobName | name | title | clientName | ... (metrics.jobLabel)
+//     time       reportTime when it looks like HH:MM, else null
+//     crew       crew member names joined with ", ", null when the job has none
+//     stage      status text: complete/closed/done -> 3, on site/arrived/started/in progress -> 2, en route/traveling -> 1, else 0
+//                (the export has no dedicated en-route or on-site field; stages 1 and 2 appear only when status text says so)
+//     site       { area, lat, lng } only when the job carries numeric lat/lng (lat|latitude, lng|lon|longitude, or site.*); else null.
+//                Nothing geocodes an address here, so most jobs are null today.
+//   ops_estimating_pipeline   source: core database (core_api.jobs, open jobs), owners from the GHL users API
+//     id         job_id
+//     name       name
+//     stage      GHL stage name -> 0 Takeoff (takeoff|estimat|new lead|contacted), 1 Draft (draft|proposal in progress|generat),
+//                2 Review (review|approv), 3 Sent (sent|submitted). A stage that matches none is listed in `unmapped`, not forced.
+//     owner      assigned_to (GHL user id) -> user display name; null when unassigned or the user list is unavailable
+//     value      monetary_value; 0 or missing -> null (GHL stores unset as 0)
+//     takeoff    none (null). proposal: none (null). The Desk does not export these per job yet.
+//   ops_users           source: GHL users API (same call as the Desk's ghl-users.js, without the Estimating access list filter)
+//     id, ghlUserId   user id     display   name (or first + last)
+import { ExposedError, MissingConfiguration, readJson, required } from './http.mjs';
+import { exportFeed } from './sources.mjs';
+import { boardJobs, crewOf, day, jobDate, jobEnd, jobLabel } from './metrics.mjs';
+import { coreEnabled, coreSql, jobsSearch, syncHealth } from './core-store.mjs';
+
+export const BID_STAGES = ['Takeoff', 'Draft', 'Review', 'Sent'];
+const STALE_MS = 15 * 60 * 1000;
+const GHL_USERS_VERSION = '2023-02-21';
+
+const wrap = (source, data, asOf, now) => {
+  const time = typeof asOf === 'string' && Number.isFinite(Date.parse(asOf)) ? new Date(asOf).toISOString() : null;
+  return { asOf: time, source, stale: time ? now - Date.parse(time) > STALE_MS : null, fetchedAt: new Date(now).toISOString(), ...data };
+};
+
+// Turn any upstream failure into a message that is safe to show: no URL, key or body.
+export function fail(source, error) {
+  if (error instanceof ExposedError) return error;
+  if (error instanceof MissingConfiguration) return new ExposedError(source + ' is not configured (' + error.message + ').');
+  const http = /^Upstream HTTP (\d+)$/.exec(error?.message || '');
+  const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+  return new ExposedError(source + ' is unavailable: ' + (http ? 'HTTP ' + http[1] : timeout ? 'timed out' : 'invalid response') + '.');
+}
+
+const text = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+const finite = value => (typeof value === 'number' || (typeof value === 'string' && value.trim()) ? (Number.isFinite(Number(value)) ? Number(value) : null) : null);
+
+// ---------------- users ----------------
+export async function fetchGhlUsers(env, fetchImpl, signal) {
+  const token = required(env, 'GHL_PIT_TOKEN');
+  const location = env.GHL_LOCATION_ID?.trim() || 'QUcu2PEAxPV1sQm1GQCq';
+  const data = await readJson('https://services.leadconnectorhq.com/users/?locationId=' + encodeURIComponent(location),
+    { headers: { Authorization: 'Bearer ' + token, Version: GHL_USERS_VERSION, Accept: 'application/json' }, signal }, { fetchImpl });
+  const rows = Array.isArray(data?.users) ? data.users : Array.isArray(data?.data) ? data.data : null;
+  if (!rows) throw new Error('Invalid users');
+  return rows.filter(user => user?.id && !user.deleted).map(user => ({
+    id: String(user.id),
+    display: text(user.name) || text([user.firstName, user.lastName].filter(Boolean).join(' ')) || null,
+    ghlUserId: String(user.id),
+    email: typeof user.email === 'string' && user.email.includes('@') ? user.email.trim().toLowerCase() : null, // internal: never returned by ops_users
+  }));
+}
+
+// One GHL user id is the key to a person's account in every A2Z system:
+//   Estimating Desk  access list matches on GHL user id (or email)      -> ghlUserId
+//   Dispatch board   users and roles match on the GHL user id           -> ghlUserId
+//   Email Inbox      mailbox is keyed by the person's email, and the Inbox sign-in carries the GHL user id -> email from GHL
+// The email is read live from the GHL users API (cached 5 minutes), not stored in the user directory.
+// This maps the identity. It does not prove the person has access in each system; that stays each system's own rule.
+const emailCache = new Map();
+export async function accountsFor(user, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const id = user?.ghlUserId;
+  if (!id) return null;
+  const linked = { linked: true, ghlUserId: id };
+  let email = { address: null, source: 'ghl-users', lookup: 'not_configured' };
+  if (env.GHL_PIT_TOKEN?.trim()) {
+    const cacheKey = (env.GHL_LOCATION_ID || '') + '|' + id;
+    const hit = emailCache.get(cacheKey);
+    if (hit && hit.until > now) email = hit.value;
+    else {
+      try {
+        const found = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(8000))).find(row => row.id === id);
+        email = { address: found?.email ?? null, source: 'ghl-users', lookup: found ? 'ok' : 'not_found' };
+        emailCache.set(cacheKey, { until: now + 300000, value: email });
+      } catch { email = { address: null, source: 'ghl-users', lookup: 'unavailable' }; }
+    }
+  }
+  return { estimating: linked, dispatch: linked, email };
+}
+
+export async function opsUsers(env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  try {
+    const users = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000))).map(({ email, ...user }) => user);
+    return wrap('ghl-users', { users }, new Date(now).toISOString(), now);
+  } catch (error) { throw fail('GHL users', error); }
+}
+
+// ---------------- dispatch ----------------
+const stageOf = status => {
+  const s = String(status || '');
+  if (/complete|closed|done|finished/i.test(s)) return 3;
+  if (/on[ -]?site|arrived|started|in[ -]?progress/i.test(s)) return 2;
+  if (/en[ -]?route|travel/i.test(s)) return 1;
+  return 0;
+};
+const timeOf = job => { const t = String(job.reportTime || '').trim(); return /^\d{1,2}:\d{2}/.test(t) ? t : null; };
+export function siteOf(job) {
+  const src = job.site && typeof job.site === 'object' ? job.site : job;
+  const lat = finite(src.lat ?? src.latitude), lng = finite(src.lng ?? src.lon ?? src.longitude);
+  if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  return { area: text(src.area) || text(job.area) || text(src.city) || null, lat, lng };
+}
+
+export function mapDispatchJobs(data, date) {
+  const jobs = [], cancelled = [];
+  let undated = 0;
+  for (const job of boardJobs(data)) {
+    const start = jobDate(job);
+    if (!start) { undated++; continue; }
+    const end = jobEnd(job) || start;
+    if (date < start || date > (end < start ? start : end)) continue;
+    if (job.active === false || /cancel/i.test(String(job.status || ''))) { cancelled.push(String(job.jobId)); continue; }
+    const crew = crewOf(job).map(member => text(member?.name || member?.fullName) || null).filter(Boolean);
+    jobs.push({ id: String(job.jobId), name: text(jobLabel(job)), time: timeOf(job), crew: crew.length ? crew.join(', ') : null,
+      stage: stageOf(job.status || job.stage), site: siteOf(job) });
+  }
+  return { date, jobs, skipped: { undated, cancelled: cancelled.length } };
+}
+
+export async function opsDispatchJobs(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const date = args.date === undefined ? day(new Date(now).toISOString()) : args.date;
+  if (typeof date !== 'string' || day(date) !== date) throw new RangeError('date must be YYYY-MM-DD');
+  try {
+    const data = await exportFeed(env, 'DISPATCH', ['jobs'], AbortSignal.timeout(12000), fetchImpl);
+    return wrap('dispatch-export', mapDispatchJobs(data, date), data.serverTime ?? data.generatedAt ?? null, now);
+  } catch (error) { throw fail('Dispatch export', error); }
+}
+
+// ---------------- estimating ----------------
+const BID_PATTERNS = [[0, /takeoff|estimat|new lead|contacted/i], [1, /draft|proposal in progress|generat/i], [2, /review|approv/i], [3, /sent|submitted/i]];
+export const bidStage = name => BID_PATTERNS.find(([, pattern]) => pattern.test(String(name || '')))?.[0] ?? null;
+
+export function mapBids(rows, users) {
+  const names = users ? new Map(users.map(user => [user.id, user.display])) : null;
+  const bids = [], unmapped = [];
+  for (const row of rows) {
+    const stage = bidStage(row.stage);
+    if (stage === null) { unmapped.push({ id: String(row.job_id), stage: text(row.stage) }); continue; }
+    const value = finite(row.monetary_value);
+    bids.push({ id: String(row.job_id), name: text(row.name), takeoff: null, proposal: null, stage,
+      owner: row.assigned_to && names ? names.get(String(row.assigned_to)) ?? null : null, value: value ? value : null });
+  }
+  return { bids, unmapped };
+}
+
+export async function opsEstimatingPipeline(args, env, { fetchImpl = fetch, now = Date.now(), sql, user } = {}) {
+  let wanted = args.owner === undefined ? null : text(args.owner);
+  if (wanted?.toLowerCase() === 'me') { // the caller's own bids, by their linked GHL user id
+    if (!user?.ghlUserId) throw new ExposedError('This sign-in is not linked to a GHL user, so "me" cannot be resolved.');
+    wanted = user.ghlUserId;
+  }
+  if (args.owner !== undefined && !wanted) throw new RangeError('owner must be a name or user id');
+  try {
+    if (!sql && !coreEnabled(env)) throw new MissingConfiguration('core database');
+    const db = sql || await coreSql(env);
+    const names = env.OPS_BID_PIPELINES?.split(',').map(name => name.trim()).filter(Boolean);
+    const found = new Map();
+    let truncated = false;
+    for (const pipeline of names?.length ? names : [undefined]) {
+      const { jobs, count, limit } = await jobsSearch(db, { status: 'open', limit: 50, ...(pipeline && { pipeline }) });
+      for (const job of jobs) found.set(job.job_id, job);
+      if (count >= limit) truncated = true;
+    }
+    // Owners are display names from GHL. If that lookup fails the bids still return with owner null and ownersResolved false.
+    let users = null;
+    try { users = await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000)); } catch { /* reported below */ }
+    if (wanted && !users) throw new ExposedError('The owner filter needs the GHL user list, which is unavailable.');
+    let { bids, unmapped } = mapBids([...found.values()], users);
+    if (wanted) {
+      const names = new Set(users.filter(user => user.id === wanted || user.display?.toLowerCase() === wanted.toLowerCase()).map(user => user.display));
+      bids = bids.filter(bid => bid.owner && names.has(bid.owner));
+    }
+    // asOf is the last good GHL sync into the core database; null when the sync report is unavailable.
+    const synced = await syncHealth(db).then(report => report.sources.find(row => row.source === 'ghl')?.last_success_at ?? null, () => null);
+    return wrap('core-jobs', { stages: BID_STAGES, bids, unmapped, truncated, ownersResolved: Boolean(users) }, synced, now);
+  } catch (error) {
+    if (error instanceof RangeError) throw error;
+    throw fail('Estimating pipeline', error);
+  }
+}

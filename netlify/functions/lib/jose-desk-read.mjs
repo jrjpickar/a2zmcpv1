@@ -131,7 +131,34 @@ function deskRequestFor(prompt, previous, state) {
   return { view };
 }
 
-export async function deskRead(args, { env, fetchImpl, actor, signal, capabilities }) {
+// A change order hangs off a won job: the HighLevel status is won, or the Desk stage is one of the awarded stages.
+// Same stage list the Desk enforces on draft_change_order (jarvis-desk-actions WON). The Desk still has the last word at preview.
+export const AWARDED_STAGES = ['job awarded', 'accepted', 'work in progress', 'job completed'];
+const factOf = (facts, label) => String(facts?.find(row => row.label === label)?.value ?? '').trim().toLowerCase();
+export const isAwarded = facts => factOf(facts, 'Opportunity status') === 'won' || AWARDED_STAGES.includes(factOf(facts, 'Current Desk stage'));
+
+export async function deskRead(args, ctx) {
+  const { choices, ...result } = await deskReadOnce(args, ctx);
+  if (args.eligible !== 'change_order' || !choices) return result;
+  // A change order is only for a won job, so a list of records at the address is narrowed to those before asking.
+  const jobs = choices.rows.filter(row => row.kind === 'Job');
+  if (choices.complete) {
+    const reads = await Promise.all(jobs.map(async row => ({ row, read: await deskReadOnce({ view: 'status', jobId: row.id }, ctx) })));
+    const won = reads.filter(item => item.read.verified && isAwarded(item.read.facts));
+    if (won.length === 1) return won[0].read;
+    if (!won.length) return { answer: 'I found ' + choices.rows.length + ' Desk ' + (choices.rows.length === 1 ? 'record' : 'records') + ' for ' + (args.query || 'that') + ', but none is a won job. Change orders need a won job (Job Awarded through Job Completed), so I didn\'t create anything.',
+      state: { ...result.state, choices: undefined, missing: true }, reason: 'no_eligible' };
+    return listChoices(won.map(item => item.row), 'Which won job do you mean? Reply with the number.', result.state, false);
+  }
+  return result;
+}
+
+function listChoices(rows, heading, state, hasMore) {
+  const lines = rows.map((row, i) => (i + 1) + '. ' + [row.name, row.project, row.kind, row.company].filter(Boolean).join(' · '));
+  return { answer: heading + '\n' + lines.join('\n') + (hasMore ? '\nSay “next page” for more matches.' : ''), state: { ...state, choices: rows.map(row => row.id), hasMore } };
+}
+
+async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), ...(args.next ? { next: true } : {}), offset: args.offset || 0 };
   if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
@@ -154,7 +181,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal, capabiliti
   try {
     const response = await fetchImpl(new URL('/.netlify/functions/jarvis-actions', base), {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis-action-key': env.ESTIMATING_ACTION_KEY },
-      body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => name !== 'next' && name !== 'flow')) }), redirect: 'error',
+      body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => !['next', 'flow', 'eligible'].includes(name))) }), redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(10500), ...(signal ? [signal] : [])]),
     });
     if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null, reason: 'denied' };
@@ -180,10 +207,10 @@ export async function deskRead(args, { env, fetchImpl, actor, signal, capabiliti
     if (result.missing) return { answer: 'I searched the Estimating Desk for ' + (args.query || 'that') + ' and found no matching record. Give me the street address or another spelling, or ask for the awarded jobs.', state: { ...state, missing: true }, reason: 'no_results' };
     const choices = result.matches || result.page;
     if (choices?.length) {
-      const lines = choices.map((row, i) => (i + 1) + '. ' + [row.name, row.project, row.kind, row.company].filter(Boolean).join(' · '));
-      const hasMore = result.total > state.offset + lines.length;
-      return { answer: (result.page ? 'Select a Desk record by number.' : 'Which Desk record do you mean? Reply with the number.') + '\n' + lines.join('\n') + (hasMore ? '\nSay “next page” for more matches.' : ''),
-        state: { ...state, choices: choices.map(row => row.id), hasMore } };
+      const hasMore = result.total > state.offset + choices.length;
+      const listed = listChoices(choices, result.page ? 'Select a Desk record by number.' : 'Which Desk record do you mean? Reply with the number.', state, hasMore);
+      // rows travel with the answer so deskRead can narrow them; it strips this before returning.
+      return result.matches ? { ...listed, choices: { rows: choices, complete: !hasMore && state.offset === 0 } } : listed;
     }
     if (choices) return { answer: 'There are no more matching Desk records on this page.', state };
     if (!result.job?.id || !Array.isArray(result.facts)) throw new Error();
@@ -196,7 +223,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal, capabiliti
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
       catch { return false; }
     }).slice(0, 8);
-    return { answer, links, verified: true, state: { ...state, jobId: result.job.id, hasMore } };
+    return { answer, links, verified: true, facts: result.facts, state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {
     if (error.name === 'TimeoutError') return failed('The Estimating Desk lookup timed out. I could not verify the record.', 'bridge_timeout');
     return failed('The Estimating Desk lookup is unavailable right now. I could not verify the record.', 'bridge_unavailable');
