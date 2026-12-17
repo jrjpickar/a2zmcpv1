@@ -253,9 +253,9 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       : await joseDesk(request, (session.deskActor ?? null) === operator ? session.pending : null, {
         env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
         access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
-        resolveJob: operator ? (text, job) => {
+        resolveJob: operator ? (text, job, options = {}) => {
           const query = addressIn(text) || job || projectIn(text);
-          return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}) });
+          return read({ view: 'status', ...(query ? { query } : context?.jobId ? { jobId: context.jobId } : {}), ...(options.eligible && { eligible: options.eligible }) });
         } : null,
       });
     if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
