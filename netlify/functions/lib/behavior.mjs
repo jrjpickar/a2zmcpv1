@@ -22,7 +22,7 @@ export async function behaviorHistory(store, key) {
   return (await store.getWithMetadata('config:' + key))?.data || empty();
 }
 
-export async function saveBehavior(store, key, value, rollback, scope = store) {
+export async function saveBehavior(store, key, value, rollback, scope = store, by = null) {
   if (!configKeys.includes(key)) throw new RangeError('Unknown configuration key.');
   const { data } = await update(store, 'config:' + key, empty, state => {
     if (rollback !== undefined) {
@@ -33,7 +33,11 @@ export async function saveBehavior(store, key, value, rollback, scope = store) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(value).length > 12000) {
       throw new RangeError('Enter a JSON object under 12 KB.');
     }
-    if (key === 'users') parseUsers(value); // Universal user IDs: validated by lib/users.mjs.
+    if (key === 'users') {
+      // Universal user IDs: validated by lib/users.mjs. Never save a directory nobody can administer.
+      const next = parseUsers(value);
+      if (next.length && !next.some(user => user.active && user.roles.includes('admin'))) throw new RangeError('Keep at least one active user with the admin role.');
+    }
     else for (const [name, setting] of Object.entries(value)) {
       const valid = key === 'flags' ? typeof setting === 'boolean'
         : key === 'prompts' ? typeof setting === 'string'
@@ -45,7 +49,7 @@ export async function saveBehavior(store, key, value, rollback, scope = store) {
       if (!/^[\w -]{1,80}$/.test(name) || !valid) throw new RangeError('Invalid setting for ' + key + '.');
     }
     state.version++;
-    state.versions.unshift({ version: state.version, at: new Date().toISOString(), value });
+    state.versions.unshift({ version: state.version, at: new Date().toISOString(), value, ...(by ? { by } : {}) });
     state.versions.length = Math.min(20, state.versions.length);
   });
   cache.delete(scope);

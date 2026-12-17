@@ -1,6 +1,6 @@
-import { loadDirectory, resolveActor, slackAdmins } from './lib/users.mjs';
+import { identityRefusal, loadDirectory, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
-import { dashboardAccess, marketplaceIdentity } from './lib/dashboard-auth.mjs';
+import { dashboardAccess, donutKey, marketplaceIdentity } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
@@ -20,26 +20,31 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'];
 const invalidSession = () => fault(401, 'Voice session expired or ended. Reconnect to continue.');
 
-function launchIdentity(env, token) {
+function launchIdentity(env, token, directory) {
   const match = typeof token === 'string' && /^([\w-]{1,1024})\.([\w-]{43})$/.exec(token);
   if (!match || !env.SLACK_SIGNING_SECRET || !safeEqual(Buffer.from(match[2], 'base64url'), signLaunch(env, match[1]))) throw invalidSession();
   const launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
   if (launch.expires <= Date.now() || !Number.isSafeInteger(launch.expires) || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
-  const identity = linkedIdentity(env, launch.slackId);
+  const identity = linkedIdentity(env, launch.slackId, directory);
   if (!identity) throw invalidSession();
   return { identity, slackId: launch.slackId, launchId: launch.id };
 }
 
-function assertSession(session, env) {
+// Every turn re-checks the live directory, so deactivating or unlinking a person ends their call on the next turn.
+function assertSession(session, env, directory) {
   if (!session || session.ended || session.expires <= Date.now()) throw invalidSession();
-  if (session.slackId && linkedIdentity(env, session.slackId)?.userId !== session.userId) throw invalidSession();
+  if (session.slackId && linkedIdentity(env, session.slackId, directory)?.userId !== session.userId) throw invalidSession();
   if (session.userId && !marketplaceIdentity(session, env)) throw invalidSession();
-  if (session.dashboard && session.dashboard !== digest(env.DASHBOARD_KEY || '')) throw invalidSession();
+  if (session.userId && (directory.revokedGhl(session.userId) || (session.uid && directory.userByUid(session.uid)?.ghlUserId !== session.userId))) throw invalidSession();
+  if (session.donut && (!donutKey(env) || session.donut !== digest(env.DONUT_KEY))) throw invalidSession();
+  if (session.dashboard && (session.dashboard !== digest(env.DASHBOARD_KEY || '') || !sharedKeyAllowed(directory, env))) throw invalidSession();
   return session;
 }
 
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
+  // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1.
+  if (session.donut) return { admin: true, mailbox: true, donut: true };
   if (session.dashboard) return { admin: true, mailbox: true };
   const access = marketplaceIdentity(session, env);
   if (!access) return { admin: false, mailbox: false };
@@ -95,10 +100,13 @@ function validateWav(wav) {
   }
 }
 
-async function begin(request, body, env, store, openStore) {
-  const launch = body.launch ? launchIdentity(env, body.launch) : null;
+async function begin(request, body, env, store, openStore, directory) {
+  const launch = body.launch ? launchIdentity(env, body.launch, directory) : null;
   const identity = launch?.identity || dashboardAccess(request, env);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
+  // A shared key is not a person. Once users exist it cannot open a call unless A2Z_LEGACY_SHARED_KEY=1.
+  if (!identity.userId && !identity.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
+  if (identity.userId && directory.revokedGhl(identity.userId)) throw fault(403, 'This A2Z user is deactivated.');
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
@@ -109,15 +117,16 @@ async function begin(request, body, env, store, openStore) {
   const session = { expires, turns: [], active: null };
   if (identity.userId) {
     const { userId, companyId, activeLocation } = identity;
-    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId });
+    const person = directory.userByGhl(userId);
+    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
+  } else if (identity.donut) {
+    session.donut = digest(env.DONUT_KEY);
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
   }
   const token = nonce();
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
-  // Load the user directory now, so the first spoken turn does not pay for it.
-  void loadDirectory({ env, openStore }).catch(() => {});
   void warmVoiceInstructions(env, openStore);
   return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
 }
@@ -142,12 +151,12 @@ function turnInput(body) {
   return { wav, history, prefix, force };
 }
 
-async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null) {
+async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory) {
   const { text, wav, history, prefix, force } = turnInput(body);
   const modes = speechModes(env);
   if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
   const session = await update(store, key, current => {
-    assertSession(current, env);
+    assertSession(current, env, directory);
     if (current.turns.includes(body.id)) throw fault(409, 'This turn was already accepted. Send a new turn to continue.');
     if (current.turns.length >= limit(env, 'VOICE_SESSION_TURNS', 20, 60)) throw fault(429, 'Session turn limit reached.');
     return { ...current, turns: [...current.turns, body.id], active: body.id };
@@ -160,7 +169,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   const ctx = { env, signal, fetchImpl, openStore };
   async function currentTurn() {
     signal.throwIfAborted();
-    const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+    const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
     if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
   }
   // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
@@ -212,9 +221,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       return json({ answer, transcript, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', audio, ...spoken,
         timings: { sttMs, mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
     }
-    const directory = await loadDirectory({ env, openStore: ctx.openStore });
     const access = voiceAccess(session, env, directory);
     const who = resolveActor(access, env, directory);
+    const refusal = identityRefusal(who);
+    if (refusal) throw fault(403, refusal);
     const operator = who.deskActor;
     const context = session.deskActor === operator ? session.deskContext : null;
     const user = operator || session.userId || 'dashboard';
@@ -254,7 +264,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (confirming) lookupCache.invalidate(user);
     // Saved only if this turn is still the live one, so a late result from an earlier turn cannot overwrite the current task.
     const saveState = mutate => update(store, key, current => {
-      assertSession(current, env);
+      assertSession(current, env, directory);
       if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
       return mutate(current);
     });
@@ -287,7 +297,9 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     diagnostics.record('turn_latency', { user, source: route?.source || 'report', ms: Math.round(performance.now() - deskStarted) });
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     // Opt-in only: old clients and server TTS retain their existing response format.
-    const textStream = emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro';
+    // clientSpeech: the app (Flutter) speaks on its own device. It gets each model sentence as it arrives and never server audio.
+    const clientSpeech = Boolean(emit) && body.clientSpeech === true && body.speak !== true;
+    const textStream = clientSpeech || (emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro');
     if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
     const result = await askVoice({ ...ctx, beforeReasoning: currentTurn,
       ...(textStream || sentenceAudio ? { onSentence: async text => {
@@ -322,7 +334,7 @@ const failureOf = error => ({ status: error instanceof SyntaxError ? 400 : error
 
 // Same turn, sent as newline-delimited JSON events as it goes: transcript, ack, then the result (or an error).
 // The caller opts in with { stream: true }. Without it nothing changes.
-function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
+function streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) {
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream({
@@ -332,7 +344,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore) {
         try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); } catch { closed = true; }
       };
       try {
-        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit);
+        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit, directory);
         emit({ type: 'result', ...(await response.json()) });
       } catch (error) {
         emit({ type: 'error', ...failureOf(error) });
@@ -357,30 +369,32 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
+    const directory = await loadDirectory({ env, openStore });
     if (body.action === 'prepare') {
-      if (!(body.launch ? launchIdentity(env, body.launch)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
+      if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
+      if (!body.launch && !dashboardAccess(request, env)?.userId && !dashboardAccess(request, env)?.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       return json({ tts: ttsConfig(env) });
     }
     store ||= stateStore(env);
-    if (body.action === 'start') return await begin(request, body, env, store, openStore);
+    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory);
     const token = request.headers.get('x-a2z-voice') || '';
     if (!issueKey.test(token)) throw invalidSession();
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
-      const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+      const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
       return json({ expires, stt: speechModes(env), tts: ttsConfig(env) });
     }
     if (body.action === 'feedback') {
-      const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env);
+      const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
       // Explicit feedback from the caller about one turn. Wording is kept only if the caller typed a note.
       const ok = diagnostics.feedback(session.userId || 'dashboard', String(body.id || '').slice(0, 40), body.kind, body.note);
       if (!ok) throw fault(400, 'Unknown feedback kind.');
       return json({ ok: true });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
-    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore) : await turn(request, body, env, store, key, fetchImpl, openStore);
+    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) : await turn(request, body, env, store, key, fetchImpl, openStore, null, directory);
     await update(store, key, session => {
-      assertSession(session, env);
+      assertSession(session, env, directory);
       if (body.action === 'end') return { ...session, ended: true, active: null };
       return session.active === body.id ? { ...session, active: null } : session;
     });

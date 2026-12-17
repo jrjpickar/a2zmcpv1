@@ -1,4 +1,4 @@
-import { loadDirectory, resolveActor } from './lib/users.mjs';
+import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
 // Chat history, learned memory, company memory and custom bots for the A2Z JARVIS agents. Admin dashboard access required.
 // GET  ?role=build                  -> chats, learned memory, company memory and bots
 // GET  ?role=build&thread=<id>      -> one chat with its messages
@@ -59,6 +59,7 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
     let memory;
     try {
       const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+      if (who.denied) return json({ error: identityRefusal(who) }, 403);
       memory = createMemory(await openStore(), who.chatIdentity);
     } catch {
       return json({ error: 'JARVIS memory storage is unavailable.' }, 503);

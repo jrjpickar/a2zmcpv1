@@ -1,0 +1,117 @@
+// jose_chat: send Jose a message in plain words and get his reply. READ ONLY, enforced by what this file can reach.
+//
+// It reuses the path Call A2Z already takes for a turn: routeTurn (capability questions, awarded lists, text checks), deskRequest and
+// readDeskGuarded (Estimating Desk reads, job search fallback), and askVoice (the approved reasoning provider answering from the
+// operating report; it has no tools and cannot act). Nothing new is called and no new LLM provider is added.
+//
+// What makes it read only: this module never calls a Desk write (no createOpportunity, deskAction or joseDesk; a test checks the source). The only Desk request it can
+// reach is deskRead's `read_job`. A request to change something gets a plain-words read-back and the two-step instruction, never an action.
+// The email draft path in routeTurn is blocked before routeTurn runs, and it needs session state that this tool never has.
+import { randomUUID } from 'node:crypto';
+import { detectIntent, WRITE_INTENTS } from './jose-desk.mjs';
+import { deskRequest } from './jose-desk-read.mjs';
+import { isEmailDraftStart, capabilityAnswer } from './jose-task.mjs';
+import { readDeskGuarded, routeTurn } from './jose-router.mjs';
+import { createLookupCache, scopeOf } from './lookup-cache.mjs';
+import { ExposedError } from './http.mjs';
+
+export const MAX_MESSAGE = 2000;
+export const MAX_REPLY = 8000;
+export const TIMEOUT_MS = 25000;
+export const RATE_LIMIT = 20; // messages per caller per minute, per server instance
+const ID = /^[\w-]{1,64}$/;
+const cache = createLookupCache();
+const windows = new Map();
+
+const WRITE_TOOL = { lead: ['create a new lead', 'create_opportunity'], change: ['draft a change order', 'draft_change_order'],
+  describe: ['write the change order description', 'describe_change_order'], proposal: ['start the estimate', 'start_proposal'],
+  fill: ['fill the cost sheet', 'fill_cost_sheet'], generate: ['generate the proposal or change order', 'generate_proposal'],
+  stage: ['move the job to another stage', 'move_stage'] };
+const CONFIRM_ONLY = /^\s*(?:ok(?:ay)?[,\s]+)?(?:confirm(?:ed)?|yes|yep|yeah|do it|go ahead|approved?)[\s.!?]*$/i;
+
+function limited(caller) {
+  const now = Date.now();
+  const recent = (windows.get(caller) || []).filter(at => now - at < 60000);
+  if (recent.length >= RATE_LIMIT) throw new ExposedError('Too many messages to Jose. Wait a minute and try again.');
+  recent.push(now);
+  windows.set(caller, recent);
+  if (windows.size > 500) for (const [key, list] of windows) if (!list.some(at => now - at < 60000)) windows.delete(key);
+}
+
+// The refusal. It says what was asked in plain words and how to do it properly. It never runs anything.
+export function writeRefusal(text, intent, { writesOn }) {
+  const asked = String(text).replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (intent === 'send' || !WRITE_TOOL[intent]) {
+    return { reply: 'I did not do that. You asked: "' + asked + '". I never send anything to a GC, never send email or texts, and cannot read Slack. Sending is done from the Desk.',
+      writeRefused: true, suggestedTool: null };
+  }
+  const [label, action] = WRITE_TOOL[intent];
+  return { reply: 'I did not do that and nothing was written. You asked me to ' + label + ' ("' + asked + '"). Chat messages never change the Desk. ' +
+    (writesOn
+      ? 'To do it: I run jose_desk_preview with action ' + action + ', read the exact change back to you (job, change, price, blank fields), and only after you say confirm do I run jose_desk_confirm.'
+      : 'Desk writes are turned off on this connection (MCP_DESK_WRITE), so this has to be done in the Desk itself.'),
+  writeRefused: true, suggestedTool: writesOn ? 'jose_desk_preview' : null, suggestedAction: writesOn ? action : null };
+}
+
+async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask }) {
+  const access = { admin: true, mailbox: Boolean(env.MCP_MAIL_TOKEN) };
+  const writesOn = env.MCP_DESK_WRITE === 'on' && Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);
+  if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
+  if (isEmailDraftStart(text)) return { reply: 'I do not draft or send email from this tool. Use the mailbox tools for drafts. I never send email or texts.', writeRefused: true };
+
+  const deps = { env, fetchImpl, signal, cache, user: actor, scope: scopeOf(access), access, session: {}, operator: actor, text, now: Date.now() };
+  const route = await routeTurn(text, deps);
+  if (route?.answer !== undefined) return { reply: route.answer };
+
+  const request = route?.rewrite || text;
+  const intent = detectIntent(request);
+  const lookup = route?.skipDesk ? null : deskRequest(request, '', jobId ? { jobId } : null);
+  if (lookup && !lookup.unsupported) {
+    const { result } = await readDeskGuarded(lookup, deps, null, deps.now);
+    return { reply: (route?.note ? route.note + ' ' : '') + result.answer, verified: Boolean(result.verified), jobId: result.state?.jobId || jobId || null,
+      choices: result.state?.choices || null, links: result.links || [], ...(result.reason ? { reason: result.reason } : {}) };
+  }
+  if (WRITE_INTENTS.includes(intent) || lookup?.unsupported) return writeRefusal(request, intent, { writesOn });
+
+  // Free-form question: the approved reasoning provider answers from the operating report. It has no tools.
+  const { reasoningProviders } = await import('./voice/providers.mjs');
+  if (!ask && (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16)) {
+    throw new ExposedError('Free-form chat is not set up on this server (no approved reasoning provider). Desk lookups still work: ask about a job by address or name.');
+  }
+  const run = ask || (await import('./voice/brain.mjs')).askVoice;
+  const result = await run({ env, signal, fetchImpl, openStore, beforeReasoning: async () => signal.throwIfAborted() }, request, [], 'mtd',
+    { source: route?.source, capabilities: capabilityAnswer(env, access) });
+  if (!result?.answer) throw new ExposedError('Jose did not return an answer. Nothing was written.');
+  return { reply: result.answer };
+}
+
+export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask } = {}) {
+  const started = performance.now();
+  let status = 'ok';
+  try {
+    if (typeof args.message !== 'string') throw new RangeError('message is required.');
+    const text = args.message.trim();
+    if (!text) throw new RangeError('message is empty.');
+    if (args.message.length > MAX_MESSAGE) throw new RangeError('message is too long (2000 characters at most).');
+    for (const name of ['conversationId', 'jobId']) if (args[name] !== undefined && (typeof args[name] !== 'string' || !ID.test(args[name]))) throw new RangeError(name + ' must be 1 to 64 letters, digits, dashes or underscores.');
+    limited(caller);
+    const signal = AbortSignal.timeout(timeoutMs);
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.')), timeoutMs); });
+    let out;
+    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask }), late]); }
+    catch (error) {
+      if (error instanceof ExposedError || error instanceof RangeError) throw error;
+      if (signal.aborted) throw new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.');
+      throw error;
+    } finally { clearTimeout(timer); }
+    const reply = String(out.reply).slice(0, MAX_REPLY);
+    return { ...out, reply, truncated: String(out.reply).length > MAX_REPLY, conversationId: args.conversationId || randomUUID(), pending: false };
+  } catch (error) {
+    status = error instanceof RangeError ? 'invalid' : error instanceof ExposedError ? 'refused' : 'error';
+    throw error;
+  } finally {
+    // Tool, status and duration only. The message and the reply are never logged.
+    console.info(JSON.stringify({ tool: 'jose_chat', status, ms: Math.round(performance.now() - started) }));
+  }
+}

@@ -181,7 +181,7 @@ test('admin sign-in page assets load without sign-in and carry no inline styles 
 test('voice page assets load without sign-in while app files and the dashboard stay protected', async t => {
   const server = await start();
   t.after(server.stop);
-  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/kokoro-worker.mjs', '/voice.css', '/styles.css']) {
+  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-endpoint.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/kokoro-worker.mjs', '/voice.css', '/styles.css']) {
     const response = await fetch(server.base + file);
     assert.equal(response.status, 200, file);
     const isolated = ['/voice.html', '/kokoro-worker.mjs'].includes(file);

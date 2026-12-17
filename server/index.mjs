@@ -34,7 +34,7 @@ const { createJarvisHandler } = await import('../netlify/functions/jarvis.mjs');
 const { createJarvisMemoryHandler } = await import('../netlify/functions/jarvis-memory.mjs');
 const { createExecuteHandler } = await import('../netlify/functions/jarvis-execute.mjs');
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
-const { dashboardAccess } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+const { dashboardAccess, donutKey } = await import('../netlify/functions/lib/dashboard-auth.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
 const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
@@ -121,14 +121,16 @@ function checkLoginLimit(headers, remoteAddress) {
   return true;
 }
 const loginPage = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>A2Z sign in</title><h1>A2Z Operations</h1><form method="post" action="/login"><label>Dashboard access key <input name="key" type="password" autocomplete="current-password" required></label><button>Sign in</button></form></html>';
-const sessionSignature = expires => createHmac('sha256', token).update('dashboard:' + digest(env.DASHBOARD_KEY || '').toString('hex') + ':' + expires).digest('base64url');
+// Two kinds of browser session: the shared dashboard key and the owner key (DONUT_KEY). Each cookie is signed with its own key.
+const sessionSecret = kind => (kind === 'donut' ? donutKey(env) || '' : (env.DASHBOARD_KEY || '').length >= 16 ? env.DASHBOARD_KEY : '');
+const sessionSignature = (expires, kind = 'dashboard') => createHmac('sha256', token).update(kind + ':' + digest(sessionSecret(kind)).toString('hex') + ':' + expires).digest('base64url');
 
+// Returns 'dashboard', 'donut' or false.
 function hasSession(headers) {
-  if ((env.DASHBOARD_KEY || '').length < 16) return false;
   const cookie = (headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith(sessionName + '='));
   const match = /^(\d{10})\.([\w-]{43})$/.exec(cookie?.slice(sessionName.length + 1) || '');
-  return Boolean(match && Number(match[1]) > Math.floor(Date.now() / 1000) &&
-    timingSafeEqual(digest(match[2]), digest(sessionSignature(match[1]))));
+  if (!match || Number(match[1]) <= Math.floor(Date.now() / 1000)) return false;
+  return ['dashboard', 'donut'].find(kind => sessionSecret(kind) && timingSafeEqual(digest(match[2]), digest(sessionSignature(match[1], kind)))) || false;
 }
 
 async function handle(req, res) {
@@ -158,23 +160,22 @@ async function handle(req, res) {
     const body = await readRequestBody(req, 2048);
     if (!body) return send(res, 413, 'Request too large.');
     const key = new URLSearchParams(body.toString()).get('key') || '';
-    if ((env.DASHBOARD_KEY || '').length < 16 || !timingSafeEqual(digest(key), digest(env.DASHBOARD_KEY))) {
-      return send(res, 401, loginPage, { 'Content-Type': types.html });
-    }
+    const kind = ['dashboard', 'donut'].find(name => sessionSecret(name) && timingSafeEqual(digest(key), digest(sessionSecret(name))));
+    if (!kind) return send(res, 401, loginPage, { 'Content-Type': types.html });
     const expires = Math.floor(Date.now() / 1000) + sessionAge;
     return send(res, 303, '', {
       Location: '/',
-      'Set-Cookie': sessionName + '=' + expires + '.' + sessionSignature(expires) + '; Max-Age=' + sessionAge + '; Path=/; Secure; HttpOnly; SameSite=Lax',
+      'Set-Cookie': sessionName + '=' + expires + '.' + sessionSignature(expires, kind) + '; Max-Age=' + sessionAge + '; Path=/; Secure; HttpOnly; SameSite=Lax',
     });
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
   const protocolRoute = voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
     ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));
   if (session) {
-    if (!headers['x-a2z-session']) headers['x-a2z-key'] = env.DASHBOARD_KEY;
+    if (!headers['x-a2z-session']) headers['x-a2z-key'] = session === 'donut' ? env.DONUT_KEY : env.DASHBOARD_KEY;
     if (!['GET', 'HEAD'].includes(req.method) && headers.origin !== url.origin) return send(res, 403, 'Origin rejected.');
   } else if (!protocolRoute && !dashboardAccess(new Request(url, { headers }), env)) {
     if ((path === '/' || path === '/index.html') && ['GET', 'HEAD'].includes(req.method)) {

@@ -1,4 +1,4 @@
-import { addressIn, detectIntent, followUpIntent, WRITE_INTENTS } from './jose-desk.mjs';
+import { addressIn, choiceIn, detectIntent, followUpIntent, isReferent, WRITE_INTENTS } from './jose-desk.mjs';
 import { capabilityAnswer, classifyFailure, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
 
 export { addressIn };
@@ -53,6 +53,11 @@ export const FLOW_TEXT = "Here's how it goes. A new lead starts at New Lead, and
   "it moves to Generate Proposal and Make builds the document and posts it in Slack for review. I never send it to the GC. " +
   "You review it, then send it from the Desk, which moves it to Proposal Sent. Change orders work the same way, ending at Generate CO.";
 const flowQuestion = /\b(?:(?:how|what)\b[^?.!]*\b(?:generat(?:e|es|ing|ed)|build(?:s|ing)?|send(?:s|ing)?)\b[^?.!]*\b(?:proposals?|cos?|change[- ]orders?)\b|(?:proposal|estimating|estimate|desk)\s+(?:flow|process|workflow)|walk me through[^?.!]*\b(?:proposals?|estimat\w*|leads?|change[- ]orders?)\b|what happens (?:after|when)[^?.!]*\b(?:generat\w*|proposals?)\b)/i;
+// "what's next on <job ID, company or address>": a Desk question when it names a job, never a mailbox search.
+// Not matched: "what's next on my calendar / today / the schedule", which name no job.
+const nextOn = /^(?:(?:hey|hi|hello|yo|ok(?:ay)?)[,\s]+)*(?:jose[,\s]+)?(?:please\s+)?(?:what(?:'s| is)? next|what now|what should (?:i|we) do|next step)\s+(?:on|for|with|about)\s+(?!(?:(?:the|our|this)\s+)?(?:my|your|me|us|it|this|that|today|tomorrow|tonight|now|later|day|week|calendar|schedule|agenda|list|to-?do|tasks?)\b)(?:the\s+|our\s+)?(\S.*?)\s*[.?!]*$/i;
+// A HighLevel-style record ID: one long token with both letters and digits ("aB3dE5fG7hI9jK1lM2nO"), never a company name.
+export const looksLikeJobId = value => /^(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{16,64}$/.test(String(value || '').trim());
 const nextWords = /\b(?:what(?:'s| is)? next|what now|what should (?:i|we)|what do (?:i|we) do|where do we go from here|next step)\b/i;
 
 // What comes after each Desk stage. Static, so it can never claim something the Desk did not say.
@@ -101,16 +106,18 @@ function deskRequestFor(prompt, previous, state) {
   const namedStatus = /^(?:where are we on|check on|what(?:'s| is) (?:the )?status (?:of|on))\s+\S/i.test(t)
     && !/\b(?:netlify|make(?:.com)?|groq|metrics|dashboard|deployments?|automation|system|pipeline health|highlevel)\b/i.test(t);
   const clarifyingName = carry && !carry.jobId && !carry.missing && !/^(?:the )?(?:most recent|latest|newest|last)\b/i.test(t) && /^(?:the )?[\p{L}\p{N}][\p{L}\p{N} &.'_-]{1,60}$/u.test(t)
-    && !/^(?:this|that)(?: one)?$/i.test(t);
-  const relevant = addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || /^(?:(?:option|number) )?[1-5][.!?]*$/i.test(t))) || (prior && requestedView);
+    && !/^(?:this|that)(?: one)?$/i.test(t) && !isReferent(t) && !choiceIn(t);
+  const nextTarget = nextOn.exec(t)?.[1]?.replace(/^(?:job|opportunity)\s+(?:id\s*)?[: ]*/i, '').replace(/\s+(?:job|bid|project|proposal|estimate)$/i, '').trim().slice(0, 250) || '';
+  const relevant = Boolean(nextTarget) || addressed || Boolean(address && nextWords.test(t)) || namedStatus || clarifyingName || requestedView === 'prelim' || deskWords.test(t) || (state && (followUp.test(t) || choiceIn(t) || isReferent(t))) || (prior && requestedView);
   if (!relevant) return null;
   if (writing) return { unsupported: true };
   const next = /^\s*(?:next(?: page)?|more results)[.!?]*\s*$/i.test(t);
   if (next && state?.hasMore) return { view: state.view, ...(state.jobId ? { jobId: state.jobId } : state.query ? { query: state.query } : {}), offset: state.offset + 5 };
-  const picked = /^(?:option\s+|number\s+)?([1-5])[.!?]*$/i.exec(t);
-  if (picked && state?.choices?.[Number(picked[1]) - 1]) return { view: prior?.startsWith('list_') ? 'status' : prior, jobId: state.choices[Number(picked[1]) - 1] };
+  const picked = choiceIn(t);
+  if (picked && state?.choices?.[picked - 1]) return { view: prior?.startsWith('list_') ? 'status' : prior, jobId: state.choices[picked - 1], ...(state.next ? { next: true } : {}) };
   const explicitId = /\b(?:job|opportunity) ID[ :]+([\w-]{1,64})\b/i.exec(t)?.[1];
-  const query = address || projectIn(t) || (clarifyingName && !requestedView ? t.replace(/^the /i, '') : '');
+  if (nextTarget && !explicitId && looksLikeJobId(nextTarget)) return { view: requestedView || 'status', jobId: nextTarget, next: true };
+  const query = address || nextTarget || projectIn(t) || (clarifyingName && !requestedView ? t.replace(/^the /i, '') : '');
   let view = requestedView || prior || 'status';
   // A named bid/proposal can be the subject of a status question.
   if (!requestedView && !address && !state) view = 'status';
@@ -118,16 +125,18 @@ function deskRequestFor(prompt, previous, state) {
   if (query) return { view, query };
   if (carry?.jobId) return { view, jobId: carry.jobId };
   if (carry?.choices?.length) return { choicesPending: true, state: carry };
+  if (isReferent(t)) return { noFocus: true, state: carry };
   // After a miss the old query is not reused: the caller has to name something new.
   if (carry?.query && !carry.choices?.length && !carry.missing) return { view, query: carry.query };
   return { view };
 }
 
 export async function deskRead(args, { env, fetchImpl, actor, signal, capabilities }) {
-  const state = { view: args.view, ...(args.query ? { query: args.query } : {}), offset: args.offset || 0 };
+  const state = { view: args.view, ...(args.query ? { query: args.query } : {}), ...(args.next ? { next: true } : {}), offset: args.offset || 0 };
   if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
   if (!actor) return { answer: 'Desk access is not configured for this browser sign-in.', state: null };
+  if (args.noFocus) return { answer: "I don't have a job in focus yet. Give me the street address or pick one from the list.", state: args.state ?? null };
   if (args.choicesPending) return { answer: 'Which Desk record do you mean? Reply with its number or give me a more specific job name.', state: args.state };
   if (!args.query && !args.jobId && !args.view.startsWith('list_')) return { answer: 'Which job? Give me the name or street address.', state };
   const pinnedState = { ...state, ...(args.jobId ? { jobId: args.jobId } : {}) };
@@ -181,7 +190,7 @@ export async function deskRead(args, { env, fetchImpl, actor, signal, capabiliti
     const hasMore = result.total > state.offset + 5;
     const stageNow = result.facts.find(row => row.label === 'Current Desk stage')?.value;
     const answer = [result.job.name, ...result.facts.map(row => row.label + ': ' + (row.value ?? 'No verified value') + ' (' + row.source + ')'),
-      ...(args.next && args.view === 'status' && nextStep(stageNow) ? [nextStep(stageNow)] : []),
+      ...(args.next && args.view === 'status' ? [nextStep(stageNow) || (stageNow ? 'The Desk has no suggested next step for ' + stageNow + '. Check the record in the Desk.' : 'The Desk did not give a stage for this record, so I cannot suggest a next step.')] : []),
       ...(hasMore ? ['Say “next page” for more change orders.'] : [])].join('\n');
     const links = (result.links || []).filter(link => {
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
