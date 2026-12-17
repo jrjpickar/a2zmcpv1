@@ -10,9 +10,18 @@ import { emailTool } from './email-mcp.mjs';
 import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
+import { accountsFor, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
-export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read'];
+export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read'];
+// A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
+// dispatcher and estimator never get mail:draft or desk:write. Only admin has every scope.
+export const ROLES = Object.freeze({
+  viewer: ['report:read', 'ops:read'],
+  dispatcher: ['report:read', 'core:read', 'ops:read'],
+  estimator: ['report:read', 'core:read', 'desk:read', 'ops:read'],
+  admin: [...SCOPES],
+});
 const readHints = { readOnlyHint: true, openWorldHint: true };
 const string = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -148,10 +157,36 @@ actions.push(
 // Jose over chat (Claude, ChatGPT). Desk reads need the Desk bridge; writes also need MCP_DESK_WRITE=on.
 actions.push(...joseActions);
 
+// Who am I. Any valid token. Returns identity and scopes only, never a secret.
+actions.push({
+  name: 'whoami', description: 'Show who this connection is signed in as and which scopes it has.',
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: schema({}), scope: null, risk: 'read', mcp: true, enabled: () => true,
+  run: async (args, { user, scopes, env, fetchImpl }) => ({ id: user?.id ?? null, display: user?.display ?? null, role: user?.role ?? null, roles: user?.roles ?? (user?.role ? [user.role] : []),
+    ghlUserId: user?.ghlUserId ?? null, slackUserId: user?.slackUserId ?? null,
+    accounts: await accountsFor(user, env, { fetchImpl }), scopes }),
+});
+
+// Donut Ops panels (read only, scope ops:read). Shapes and field map: ops-read.mjs. Each result is { asOf, source, stale, ... }.
+const opsRead = (name, description, inputSchema, enabled, run) => ({
+  name, description: description + ' Read only. Unknown values are null. A source failure is an error, never an empty list.',
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  inputSchema, scope: 'ops:read', risk: 'read', mcp: true, enabled, run,
+});
+actions.push(
+  opsRead('ops_dispatch_jobs', 'Dispatch jobs for one Pacific day: id, name, time, crew, stage 0 Scheduled 1 En route 2 On site 3 Done, and site {area, lat, lng} or null.',
+    schema({ date: day }), env => Boolean(env.DISPATCH_URL?.trim() && env.DISPATCH_EXPORT_KEY?.trim()), (args, { env, fetchImpl }) => opsDispatchJobs(args, env, { fetchImpl })),
+  opsRead('ops_estimating_pipeline', 'Open estimating bids by stage (Takeoff, Draft, Review, Sent) with owner display name and value. Optional owner filter by name or user id; owner "me" means the signed-in person.',
+    schema({ owner: { type: 'string', maxLength: 100 } }), env => coreEnabled(env), (args, { env, fetchImpl, user }) => opsEstimatingPipeline(args, env, { fetchImpl, user })),
+  opsRead('ops_users', 'Assignable users: id, display name, ghlUserId.',
+    schema({}), env => Boolean(env.GHL_PIT_TOKEN?.trim()), (args, { env, fetchImpl }) => opsUsers(env, { fetchImpl })),
+);
+
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.
 actions.push(...donutActions);
 
 export const action = name => actions.find(entry => entry.name === name) || null;
-export const allowed = (entry, scopes) => scopes.has('*') || scopes.has(entry.scope);
+// scope null = any caller with a valid token (whoami).
+export const allowed = (entry, scopes) => entry.scope === null || scopes.has('*') || scopes.has(entry.scope);
 // What tools/list returns: the MCP fields only, in the original key order.
 export const mcpTool = ({ name, description, annotations, inputSchema, meta }) => ({ name, description, annotations, inputSchema, ...(meta && { _meta: meta }) });
