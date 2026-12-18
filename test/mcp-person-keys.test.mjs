@@ -34,7 +34,7 @@ test('admin makes a key: shown once, only a hash is stored, list never shows it'
   const listed = await (await admin(e, openStore, null, 'GET')).json();
   assert.equal(listed.keys.length, 1);
   assert.ok(!JSON.stringify(listed).includes(made.key) && !JSON.stringify(listed).includes('sha256'));
-  assert.deepEqual(listed.roles, ['viewer', 'dispatcher', 'estimator', 'admin']);
+  assert.deepEqual(listed.roles, ['viewer', 'dispatcher', 'estimator', 'comms', 'admin']);
 });
 
 test('admin rules: bad person, bad roles, bad expiry, shared key after rollout, no origin', async () => {

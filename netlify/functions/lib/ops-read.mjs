@@ -8,24 +8,44 @@
 //     name       jobName | name | title | clientName | ... (metrics.jobLabel)
 //     time       reportTime when it looks like HH:MM, else null
 //     crew       crew member names joined with ", ", null when the job has none
-//     stage      status text: complete/closed/done -> 3, on site/arrived/started/in progress -> 2, en route/traveling -> 1, else 0
-//                (the export has no dedicated en-route or on-site field; stages 1 and 2 appear only when status text says so)
+//     stage      status text: complete/completed/closed/done/finished -> 3, on site/arrived/started/in progress -> 2, en route/traveling -> 1,
+//                empty status or scheduled/booked/confirmed/dispatched/pending -> 0. Negations ("not started", "incomplete") are not matched.
+//                Any other status text is NOT forced to a stage: the job is left out of `jobs` and listed in `unmapped` { id, status }.
+//                (the export has no dedicated en-route or on-site field; stages 1 and 2 appear only when status text says so.
+//                 The Dispatch board source is not in this workspace, so these names are checked against metrics.mjs and fixtures only.)
+//     date       Pacific day (America/Los_Angeles), default today. A job shows on every day from reportDate to reportEndDate.
+//                Jobs with no date are counted in skipped.undated, cancelled jobs in skipped.cancelled. Neither is listed.
 //     site       { area, lat, lng } only when the job carries numeric lat/lng (lat|latitude, lng|lon|longitude, or site.*); else null.
 //                Nothing geocodes an address here, so most jobs are null today.
 //   ops_estimating_pipeline   source: core database (core_api.jobs, open jobs), owners from the GHL users API
 //     id         job_id
 //     name       name
-//     stage      GHL stage name -> 0 Takeoff (takeoff|estimat|new lead|contacted), 1 Draft (draft|proposal in progress|generat),
-//                2 Review (review|approv), 3 Sent (sent|submitted). A stage that matches none is listed in `unmapped`, not forced.
+//     stage      Desk/GHL stage name (index.html STATUS_LABEL) -> 0 Takeoff (New Lead, Contacted, takeoff, estimat),
+//                1 Draft (Proposal In Progress, draft), 2 Review (Generated Proposal / Generate Proposal: the document is built and
+//                waits for review before the Desk sends it; review, approv), 3 Sent (Proposal Sent, submitted).
+//                A stage that matches none (In Negotiation, Job Awarded, ...) is listed in `unmapped`, not forced.
+//                Change orders (core kind change_order) are never bids: they are skipped here and read by ops_change_orders.
 //     owner      assigned_to (GHL user id) -> user display name; null when unassigned or the user list is unavailable
 //     value      monetary_value; 0 or missing -> null (GHL stores unset as 0)
-//     takeoff    none (null). proposal: none (null). The Desk does not export these per job yet.
+//     takeoff    always null. proposal: always null. The Desk keeps takeoff file/lines (blob a2z-auto-estimates) and proposal drafts
+//                (blob a2z-proposal-drafts) per job and serves them only through its read_job bridge, one job per call, as text facts.
+//                There is no bulk export, so they are not added here. proposal state is already readable from `stage`.
+//   ops_change_orders   source: core database (core_api.jobs where kind = change_order, status not lost/abandoned/deleted)
+//     id         job_id
+//     jobId      parent_job_id (the won job the CO belongs to), null when the CO has no linked parent
+//     jobName    name of that parent job, null when unlinked or the parent is not in core
+//     status     GHL stage name of the CO (Customer Requested, CO in Progress, Generate CO, CO Sent, ...), null when the stage is missing
+//                (the open/won state is not used as a stage name)
+//     amount     monetary_value; 0 or missing -> null
+//     requestedAt  created_at of the CO opportunity (ISO), null when missing. The Desk's own request date lives in a Desk blob
+//                  (change-order record requestedAt) that core does not hold, so this is the GHL creation time.
+//     owner      assigned_to (GHL user id) -> display name, null when unassigned or the user list is unavailable
 //   ops_users           source: GHL users API (same call as the Desk's ghl-users.js, without the Estimating access list filter)
 //     id, ghlUserId   user id     display   name (or first + last)
 import { ExposedError, MissingConfiguration, readJson, required } from './http.mjs';
 import { exportFeed } from './sources.mjs';
 import { boardJobs, crewOf, day, jobDate, jobEnd, jobLabel } from './metrics.mjs';
-import { coreEnabled, coreSql, jobsSearch, syncHealth } from './core-store.mjs';
+import { changeOrdersList, coreEnabled, coreSql, jobsSearch, syncHealth } from './core-store.mjs';
 
 export const BID_STAGES = ['Takeoff', 'Draft', 'Review', 'Sent'];
 const STALE_MS = 15 * 60 * 1000;
@@ -99,12 +119,15 @@ export async function opsUsers(env, { fetchImpl = fetch, now = Date.now() } = {}
 }
 
 // ---------------- dispatch ----------------
+// null = the status text is not one we know. Never forced to a stage.
 const stageOf = status => {
-  const s = String(status || '');
-  if (/complete|closed|done|finished/i.test(s)) return 3;
-  if (/on[ -]?site|arrived|started|in[ -]?progress/i.test(s)) return 2;
-  if (/en[ -]?route|travel/i.test(s)) return 1;
-  return 0;
+  const s = String(status || '').trim();
+  if (!s || /^(?:scheduled|booked|confirmed|dispatched|pending|assigned)$/i.test(s)) return 0;
+  if (/\b(?:not|never|un)[ -]?(?:started|complete|completed|finished|arrived)\b|\bincomplete\b/i.test(s)) return null;
+  if (/\b(?:complete|completed|closed|done|finished)\b/i.test(s)) return 3;
+  if (/\bon[ -]?site\b|\barrived\b|\bstarted\b|\bin[ -]?progress\b/i.test(s)) return 2;
+  if (/\ben[ -]?route\b|\btravel(?:l?ing)?\b/i.test(s)) return 1;
+  return null;
 };
 const timeOf = job => { const t = String(job.reportTime || '').trim(); return /^\d{1,2}:\d{2}/.test(t) ? t : null; };
 export function siteOf(job) {
@@ -115,7 +138,7 @@ export function siteOf(job) {
 }
 
 export function mapDispatchJobs(data, date) {
-  const jobs = [], cancelled = [];
+  const jobs = [], cancelled = [], unmapped = [];
   let undated = 0;
   for (const job of boardJobs(data)) {
     const start = jobDate(job);
@@ -123,11 +146,14 @@ export function mapDispatchJobs(data, date) {
     const end = jobEnd(job) || start;
     if (date < start || date > (end < start ? start : end)) continue;
     if (job.active === false || /cancel/i.test(String(job.status || ''))) { cancelled.push(String(job.jobId)); continue; }
+    const status = job.status || job.stage;
+    const stage = stageOf(status);
+    if (stage === null) { unmapped.push({ id: String(job.jobId), status: text(status) }); continue; }
     const crew = crewOf(job).map(member => text(member?.name || member?.fullName) || null).filter(Boolean);
     jobs.push({ id: String(job.jobId), name: text(jobLabel(job)), time: timeOf(job), crew: crew.length ? crew.join(', ') : null,
-      stage: stageOf(job.status || job.stage), site: siteOf(job) });
+      stage, site: siteOf(job) });
   }
-  return { date, jobs, skipped: { undated, cancelled: cancelled.length } };
+  return { date, jobs, unmapped, skipped: { undated, cancelled: cancelled.length } };
 }
 
 export async function opsDispatchJobs(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
@@ -140,13 +166,14 @@ export async function opsDispatchJobs(args, env, { fetchImpl = fetch, now = Date
 }
 
 // ---------------- estimating ----------------
-const BID_PATTERNS = [[0, /takeoff|estimat|new lead|contacted/i], [1, /draft|proposal in progress|generat/i], [2, /review|approv/i], [3, /sent|submitted/i]];
+const BID_PATTERNS = [[0, /takeoff|estimat|new lead|contacted/i], [2, /generat|review|approv/i], [1, /draft|proposal in progress/i], [3, /sent|submitted/i]];
 export const bidStage = name => BID_PATTERNS.find(([, pattern]) => pattern.test(String(name || '')))?.[0] ?? null;
 
 export function mapBids(rows, users) {
   const names = users ? new Map(users.map(user => [user.id, user.display])) : null;
   const bids = [], unmapped = [];
   for (const row of rows) {
+    if (row.kind === 'change_order') continue; // change orders are not bids (see ops_change_orders)
     const stage = bidStage(row.stage);
     if (stage === null) { unmapped.push({ id: String(row.job_id), stage: text(row.stage) }); continue; }
     const value = finite(row.monetary_value);
@@ -189,5 +216,34 @@ export async function opsEstimatingPipeline(args, env, { fetchImpl = fetch, now 
   } catch (error) {
     if (error instanceof RangeError) throw error;
     throw fail('Estimating pipeline', error);
+  }
+}
+
+// ---------------- change orders ----------------
+export function mapChangeOrders(rows, users) {
+  const names = users ? new Map(users.map(user => [user.id, user.display])) : null;
+  const time = value => { const t = value instanceof Date ? value.getTime() : Date.parse(value); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+  return rows.map(row => {
+    const amount = finite(row.monetary_value);
+    return { id: String(row.job_id), jobId: text(row.parent_job_id), jobName: text(row.parent_name), status: text(row.stage),
+      amount: amount ? amount : null, requestedAt: time(row.created_at),
+      owner: row.assigned_to && names ? names.get(String(row.assigned_to)) ?? null : null };
+  });
+}
+
+export async function opsChangeOrders(args, env, { fetchImpl = fetch, now = Date.now(), sql } = {}) {
+  const jobId = args.jobId === undefined ? undefined : text(args.jobId);
+  if (args.jobId !== undefined && !jobId) throw new RangeError('jobId must be a job ID');
+  try {
+    if (!sql && !coreEnabled(env)) throw new MissingConfiguration('core database');
+    const db = sql || await coreSql(env);
+    const { rows, count, limit } = await changeOrdersList(db, { ...(jobId && { jobId }) });
+    let users = null;
+    try { users = await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000)); } catch { /* owners stay null, ownersResolved false */ }
+    const synced = await syncHealth(db).then(report => report.sources.find(row => row.source === 'ghl')?.last_success_at ?? null, () => null);
+    return wrap('core-jobs', { orders: mapChangeOrders(rows, users), truncated: count >= limit, ownersResolved: Boolean(users) }, synced, now);
+  } catch (error) {
+    if (error instanceof RangeError) throw error;
+    throw fail('Change orders', error);
   }
 }

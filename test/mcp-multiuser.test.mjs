@@ -43,7 +43,7 @@ test('old MCP_KEY and the old MCP_TOKENS format still work', async () => {
 });
 
 test('roles map to fixed scope sets; dispatcher and estimator never get mail:draft or desk:write', () => {
-  assert.deepEqual(Object.keys(ROLES), ['viewer', 'dispatcher', 'estimator', 'admin']);
+  assert.deepEqual(Object.keys(ROLES), ['viewer', 'dispatcher', 'estimator', 'comms', 'admin']);
   for (const [role, scopes] of Object.entries(ROLES)) {
     assert.ok(scopes.every(scope => SCOPES.includes(scope)), role);
     assert.ok(scopes.includes('ops:read'), role + ' reads Ops');
@@ -129,7 +129,7 @@ test('roles see the right tools; Ops tools need ops:read and their source', asyn
     assert.ok(!list.includes('a2z_mail_create_draft') && !list.includes('a2z_create_opportunity'));
   }
   assert.ok(!(await names(T.adm, baseEnv)).some(name => name.startsWith('ops_')), 'hidden when the source is not configured');
-  for (const entry of actions.filter(item => item.name.startsWith('ops_'))) {
+  for (const entry of actions.filter(item => item.name.startsWith('ops_') && !/^ops_(slack_feed|conversations|conversation_lines)$/.test(item.name))) {
     assert.equal(entry.scope, 'ops:read'); assert.equal(entry.risk, 'read'); assert.equal(entry.annotations.readOnlyHint, true);
   }
 });

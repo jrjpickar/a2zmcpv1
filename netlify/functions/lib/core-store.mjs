@@ -111,6 +111,22 @@ export async function jobsSearch(sql, args = {}) {
   return { count: jobs.length, limit, jobs: [...jobs] };
 }
 
+// Change orders for the Donut Ops panel: core jobs of kind change_order with the parent job's name. Read only, fixed SQL.
+export async function changeOrdersList(sql, args = {}) {
+  only(args, ['jobId', 'limit']);
+  const jobId = id(args.jobId, 'jobId', { optional: true });
+  const limit = clampLimit(args.limit, 100, 200);
+  const rows = await readOnly(sql, tx => tx`
+    select c.job_id, c.name, c.stage, c.status, c.monetary_value::float8 as monetary_value, c.assigned_to, c.created_at, c.parent_job_id,
+           (select p.name from core_api.jobs p where p.job_id = c.parent_job_id order by (p.source = 'ghl') desc limit 1) as parent_name
+      from core_api.jobs c
+     where c.kind = 'change_order' and c.status <> 'deleted'
+       and (${jobId}::text is null or c.parent_job_id = ${jobId})
+     order by c.created_at desc nulls last
+     limit ${limit}`);
+  return { count: rows.length, limit, rows: [...rows] };
+}
+
 export async function jobDetail(sql, args = {}) {
   only(args, ['jobId']);
   const jobId = id(args.jobId, 'jobId');
