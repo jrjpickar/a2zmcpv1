@@ -57,18 +57,21 @@ const fakeStore = () => {
 };
 
 // ---------------- scopes and roles ----------------
-test('new scopes: no existing role gains them except admin; old keys and tokens still work', async () => {
-  const added = ['ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write'];
+test('new scopes: sms for every role, slack write for every role but viewer, no forbidden scopes; old keys and tokens still work', async () => {
   assert.deepEqual(Object.keys(ROLES), ['viewer', 'dispatcher', 'estimator', 'comms', 'admin']);
-  for (const scope of added) assert.ok(SCOPES.includes(scope));
-  for (const role of ['viewer', 'dispatcher', 'estimator']) {
-    for (const scope of [...added, 'mail:draft', 'desk:write']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
+  for (const scope of ['ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write']) assert.ok(SCOPES.includes(scope));
+  for (const role of Object.keys(ROLES)) assert.ok(ROLES[role].includes('ops:sms:write'), role + ' holds ops:sms:write');
+  assert.ok(!ROLES.viewer.includes('ops:slack:write'));
+  for (const role of ['dispatcher', 'estimator', 'comms', 'admin']) assert.ok(ROLES[role].includes('ops:slack:write'), role + ' holds ops:slack:write');
+  for (const role of ['viewer', 'dispatcher', 'estimator', 'comms']) {
+    for (const scope of ['mail:read', 'mail:draft', 'desk:write']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
   }
-  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read']);
-  for (const scope of ['ops:slack:write', 'ops:sms:write', 'mail:draft', 'desk:write', 'mail:read']) assert.ok(!ROLES.comms.includes(scope), 'comms must not hold ' + scope);
+  for (const role of ['viewer', 'dispatcher', 'estimator']) for (const scope of ['ops:slack:read', 'ops:conv:read']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
+  assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write']);
+  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write']);
+  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write']);
+  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write']);
   assert.deepEqual(ROLES.admin, SCOPES);
-  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read']);
-  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read']);
   assert.deepEqual(await list(T.old, sendEnv), ['a2z_operating_report', 'metric_history', 'whoami']);
   assert.ok((await list(KEY, baseEnv)).includes('whoami'));
   assert.ok((await list(T.adm, baseEnv)).includes('whoami'));
@@ -77,14 +80,18 @@ test('new scopes: no existing role gains them except admin; old keys and tokens 
 test('read tools: hidden without their scope and source; shown to a token with the explicit scope', async () => {
   for (const token of [T.view, T.disp, T.est, T.old]) {
     const names = await list(token, sendEnv);
-    for (const name of ['ops_slack_feed', 'ops_conversations', 'ops_conversation_lines', 'slack_post', 'slack_reply', 'sms_send']) assert.ok(!names.includes(name), name + ' for ' + token.slice(0, 5));
+    for (const name of ['ops_slack_feed', 'ops_conversations', 'ops_conversation_lines']) assert.ok(!names.includes(name), name + ' for ' + token.slice(0, 5));
   }
+  assert.ok(!(await list(T.old, sendEnv)).some(name => /^(slack_|sms_)/.test(name)), 'an explicit report-only token sends nothing');
+  const viewer = await list(T.view, sendEnv);
+  assert.ok(viewer.includes('sms_send') && !viewer.includes('slack_post') && !viewer.includes('slack_reply'));
+  for (const token of [T.disp, T.est]) for (const name of ['sms_send', 'slack_post', 'slack_reply']) assert.ok((await list(token, sendEnv)).includes(name), name);
   const comms = await list(T.comms, sendEnv);
-  for (const name of ['ops_slack_feed', 'ops_conversations', 'ops_conversation_lines']) assert.ok(comms.includes(name), name);
-  assert.ok(!comms.includes('sms_send') && !comms.includes('slack_post'), 'read scopes never send');
+  for (const name of ['ops_slack_feed', 'ops_conversations', 'ops_conversation_lines', 'sms_send', 'slack_post']) assert.ok(comms.includes(name), name);
   const adminOff = await list(T.adm, commsEnv);
   assert.ok(adminOff.includes('ops_slack_feed'));
   for (const name of ['slack_post', 'slack_reply', 'sms_send']) assert.ok(!adminOff.includes(name), name + ' hidden while MCP_SEND is off');
+  for (const token of [T.view, T.comms]) assert.ok(!(await list(token, commsEnv)).includes('sms_send'), 'hidden while MCP_SEND is off');
   const adminOn = await list(T.adm, sendEnv);
   for (const name of ['slack_post', 'slack_reply', 'sms_send']) assert.ok(adminOn.includes(name), name);
   assert.ok(!(await list(T.adm, baseEnv)).some(name => /^(ops_slack|ops_conv|slack_|sms_)/.test(name)), 'hidden when nothing is configured');
@@ -272,44 +279,7 @@ test('ops_conversations: a failed thread read is an error, not a shorter list; s
   assert.equal((await call(T.adm, 'ops_conversations', { limit: 0 }, { env: commsEnv, fetchImpl: ghlConv() })).result.isError, true);
 });
 
-// ---------------- part 2: Slack writes ----------------
-const slackSendFetch = sent => async (url, init) => {
-  sent.push({ url: String(url), body: JSON.parse(init.body) });
-  return Response.json({ ok: true, ts: '1797537700.000100' });
-};
-
-test('slack_post and slack_reply: allowlist, one channel, no broadcast, flag off refuses', async () => {
-  const sent = [];
-  const post = args => call(T.adm, 'slack_post', args, { env: sendEnv, fetchImpl: slackSendFetch(sent) });
-  const ok = await post({ channel: 'C0AAAAAAAA', text: 'Crew ready at 7' });
-  assert.equal(ok.result.structuredContent.ok, true);
-  assert.deepEqual([sent[0].url, sent[0].body.channel, sent[0].body.text], ['https://slack.com/api/chat.postMessage', 'C0AAAAAAAA', 'Crew ready at 7']);
-  assert.equal(sent[0].body.link_names, false);
-  assert.equal((await post({ channel: 'dispatch', text: 'by label' })).result.structuredContent.ok, true);
-  assert.equal(sent[1].body.channel, 'C0BBBBBBBB');
-  const before = sent.length;
-  for (const bad of [
-    { channel: 'C0ZZZZZZZZ', text: 'x' }, { channel: '#ops', text: 'x' }, { channel: ['C0AAAAAAAA'], text: 'x' }, { channel: 'C0AAAAAAAA,C0BBBBBBBB', text: 'x' },
-    { channel: 'C0AAAAAAAA C0BBBBBBBB', text: 'x' }, { channel: 'C0AAAAAAAA', text: ['a', 'b'] }, { channel: 'C0AAAAAAAA', text: '' },
-    { channel: 'C0AAAAAAAA', text: 'hello @channel' }, { channel: 'C0AAAAAAAA', text: 'hi <!here>' }, { channel: 'C0AAAAAAAA', text: '<!everyone|everyone> now' },
-    { channel: 'C0AAAAAAAA', text: 'ping <!subteam^S123|crew>' }, { channel: 'C0AAAAAAAA', text: 'x'.repeat(3001) }, { channel: 'C0AAAAAAAA', text: 'x', extra: 1 },
-  ]) assert.equal((await post(bad)).result.isError, true, JSON.stringify(bad).slice(0, 60));
-  assert.equal(sent.length, before, 'no refused call reached Slack');
-  assert.equal((await post({ channel: 'C0AAAAAAAA', text: 'hello @channelx' })).result.isError, undefined, 'a word that only starts with channel is fine');
-  const reply = await call(T.adm, 'slack_reply', { channel: 'ops', thread_ts: '1797537600.000100', text: 'On it' }, { env: sendEnv, fetchImpl: slackSendFetch(sent) });
-  assert.equal(reply.result.structuredContent.ok, true);
-  assert.equal(sent.at(-1).body.thread_ts, '1797537600.000100'); assert.equal(sent.at(-1).body.reply_broadcast, false);
-  for (const thread_ts of ['soon', '1797537600', ['1797537600.000100']]) {
-    assert.equal((await call(T.adm, 'slack_reply', { channel: 'ops', thread_ts, text: 'x' }, { env: sendEnv, fetchImpl: slackSendFetch(sent) })).result.isError, true);
-  }
-  // flag off: the tool is hidden, and the module refuses even when called directly
-  const off = await call(T.adm, 'slack_post', { channel: 'ops', text: 'x' }, { env: commsEnv, fetchImpl: slackSendFetch(sent) });
-  assert.equal(off.error.message, 'Unknown tool');
-  assert.equal((await call(T.view, 'slack_post', { channel: 'ops', text: 'x' }, { env: sendEnv })).error.message, 'Unknown tool');
-  const { slackPost } = await import('../netlify/functions/lib/ops-send.mjs');
-  await assert.rejects(slackPost({ channel: 'ops', text: 'x' }, commsEnv, { fetchImpl: slackSendFetch(sent) }), /MCP_SEND/);
-  assert.equal(sent.length, before + 2, 'only the two allowed calls were sent');
-});
+// Slack writes (as the signed-in person) are tested in mcp-slack-person.test.mjs.
 
 // ---------------- part 2: SMS ----------------
 const contact = (over = {}) => ({ id: 'ct1', phone: '+15552345678', ...over });
@@ -392,7 +362,10 @@ test('sms_send: per-user rate limit, 6 a minute and 40 an hour; another person i
   assert.equal(sent.length, 6);
   // a refused call does not burn its idempotency key: the same key works in the next minute
   assert.equal((await sms({ idempotencyKey: 'rate-key-0006' }, { ...opts, now: NOON + 61000 })).result.structuredContent.sent, true);
-  assert.equal((await call(T.est, 'sms_send', {}, { env: sendEnv })).error.message, 'Unknown tool');
+  assert.equal((await call(T.old, 'sms_send', {}, { env: sendEnv })).error.message, 'Unknown tool', 'a token with explicit scopes and no sms scope still cannot');
+  // every role may text; the limit is per person
+  const viewerText = await call(T.view, 'sms_send', { to: '5552345678', body: 'Viewer text', idempotencyKey: 'view-key-0001' }, { env: sendEnv, fetchImpl: smsFetch({ sent }), openStore: async () => store, now: NOON });
+  assert.equal(viewerText.result.structuredContent.sent, true, 'vera is not blocked by ada\'s used-up minute');
   // hourly: 40 per person. Spread over minutes so the minute limit never trips.
   const hourStore = fakeStore();
   let count = 0, last;
@@ -449,16 +422,13 @@ test('audit: ts, user, tool, ok and a hash prefix. Never the body, the number or
   const sent = [];
   await sms({ to: '+1 (555) 234-5678', body: 'Secret crew note 8841', idempotencyKey: 'audit-key-0001' }, { fetchImpl: smsFetch({ sent }), openStore: async () => fakeStore(), audit });
   await sms({ to: '5552345678', body: 'Secret crew note 8841', idempotencyKey: 'audit-key-0002' }, { fetchImpl: smsFetch({ sent, sendStatus: 500 }), openStore: async () => fakeStore(), audit });
-  await call(T.adm, 'slack_post', { channel: 'C0AAAAAAAA', text: 'Secret slack note 7720' }, { env: sendEnv, fetchImpl: slackSendFetch([]), audit });
-  await call(T.adm, 'slack_post', { channel: 'C0ZZZZZZZZ', text: 'Secret slack note 7720' }, { env: sendEnv, fetchImpl: slackSendFetch([]), audit });
-  assert.equal(lines.length, 4);
+  assert.equal(lines.length, 2);
   const parsed = lines.map(line => JSON.parse(line));
-  assert.deepEqual(parsed.map(line => [line.tool, line.ok]), [['sms_send', true], ['sms_send', false], ['slack_post', true], ['slack_post', false]]);
-  for (const line of parsed.slice(0, 3)) {
+  assert.deepEqual(parsed.map(line => [line.tool, line.ok]), [['sms_send', true], ['sms_send', false]]);
+  for (const line of parsed) {
     assert.deepEqual(Object.keys(line).sort(), ['event', 'hash', 'ok', 'tool', 'ts', 'user']);
     assert.match(line.hash, /^[a-f0-9]{8}$/); assert.equal(line.user, 'ada'); assert.ok(Number.isFinite(Date.parse(line.ts)));
   }
-  assert.equal(parsed[3].hash, undefined, 'a call refused before it was hashed has no hash');
   const all = lines.join('\n');
-  for (const secret of ['Secret crew note', 'Secret slack note', '5552345678', '555) 234', '234-5678', 'xoxb', 'ghl-pit', 'audit-key', 'C0AAAAAAAA']) assert.ok(!all.includes(secret), 'audit leaked ' + secret);
+  for (const secret of ['Secret crew note', '5552345678', '555) 234', '234-5678', 'xoxb', 'ghl-pit', 'audit-key', 'C0AAAAAAAA']) assert.ok(!all.includes(secret), 'audit leaked ' + secret);
 });

@@ -12,6 +12,7 @@ import { donutActions } from './donut-mcp.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { opsConversationLines, opsConversations, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
+import { slackLinkedFor } from './slack-user-tokens.mjs';
 import { sendEnabled, slackPost, slackReply, smsSend } from './ops-send.mjs';
 import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
@@ -19,12 +20,12 @@ import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail
 export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
   'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
-// dispatcher and estimator never get mail:draft or desk:write. Only admin has every scope, including the Slack and SMS read and write scopes.
+// dispatcher and estimator never get mail:draft or desk:write. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
 export const ROLES = Object.freeze({
-  viewer: ['report:read', 'ops:read'],
-  dispatcher: ['report:read', 'core:read', 'ops:read'],
-  estimator: ['report:read', 'core:read', 'desk:read', 'ops:read'],
-  comms: ['ops:read', 'ops:slack:read', 'ops:conv:read'], // reads Slack and customer texts; cannot send
+  viewer: ['report:read', 'ops:read', 'ops:sms:write'],
+  dispatcher: ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write'],
+  estimator: ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write'],
+  comms: ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write'], // reads Slack and customer texts
   admin: [...SCOPES],
 });
 const readHints = { readOnlyHint: true, openWorldHint: true };
@@ -167,8 +168,9 @@ actions.push({
   name: 'whoami', description: 'Show who this connection is signed in as and which scopes it has.',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: schema({}), scope: null, risk: 'read', mcp: true, enabled: () => true,
-  run: async (args, { user, scopes, env, fetchImpl }) => ({ id: user?.id ?? null, display: user?.display ?? null, role: user?.role ?? null, roles: user?.roles ?? (user?.role ? [user.role] : []),
+  run: async (args, { user, scopes, env, fetchImpl, openStore }) => ({ id: user?.id ?? null, display: user?.display ?? null, role: user?.role ?? null, roles: user?.roles ?? (user?.role ? [user.role] : []),
     ghlUserId: user?.ghlUserId ?? null, slackUserId: user?.slackUserId ?? null,
+    slackLinked: await slackLinkedFor(user, { env, openStore: openStore || (() => openJarvisStore(env)) }),
     accounts: await accountsFor(user, env, { fetchImpl }), scopes }),
 });
 
@@ -206,20 +208,20 @@ actions.push(
     schema({}), 'ops:conv:read', ghlReady, (args, { env, fetchImpl, now }) => opsConversationLines(args, env, { fetchImpl, now })),
 );
 
-// Writes. Hidden and refused unless MCP_SEND=on. Each has its own write scope (admin only). Rules and limits: ops-send.mjs.
+// Writes. Hidden and refused unless MCP_SEND=on. Each has its own write scope. Rules and limits: ops-send.mjs.
 const sendTool = (name, description, inputSchema, scope, enabled, run) => ({
   name, description: description + ' Needs MCP_SEND=on. One recipient or channel per call. Sends a real message.',
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   inputSchema, scope, risk: 'write', mcp: true, enabled: env => sendEnabled(env) && enabled(env), run,
 });
-const slackSendReady = env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0;
+const slackSendReady = env => slackAllowlist(env).length > 0; // sends as the person (their own token), not the bot
 actions.push(
-  sendTool('slack_post', 'Post a message to one allowlisted Slack channel. No @channel, @here or @everyone.',
+  sendTool('slack_post', 'Post a message to one allowlisted Slack channel as the signed-in person (needs their Slack linked; refused otherwise). No @channel, @here or @everyone.',
     schema({ channel: { type: 'string', maxLength: 40 }, text: { type: 'string', minLength: 1, maxLength: 3000 } }, ['channel', 'text']),
-    'ops:slack:write', slackSendReady, (args, { env, fetchImpl, note }) => slackPost(args, env, { fetchImpl, note })),
-  sendTool('slack_reply', 'Reply in a thread of one allowlisted Slack channel. No @channel, @here or @everyone.',
+    'ops:slack:write', slackSendReady, (args, { env, fetchImpl, note, user, openStore }) => slackPost(args, env, { fetchImpl, note, user, openStore: openStore || (() => openJarvisStore(env)) })),
+  sendTool('slack_reply', 'Reply in a thread of one allowlisted Slack channel as the signed-in person (needs their Slack linked; refused otherwise). No @channel, @here or @everyone.',
     schema({ channel: { type: 'string', maxLength: 40 }, thread_ts: { type: 'string', maxLength: 20 }, text: { type: 'string', minLength: 1, maxLength: 3000 } }, ['channel', 'thread_ts', 'text']),
-    'ops:slack:write', slackSendReady, (args, { env, fetchImpl, note }) => slackReply(args, env, { fetchImpl, note })),
+    'ops:slack:write', slackSendReady, (args, { env, fetchImpl, note, user, openStore }) => slackReply(args, env, { fetchImpl, note, user, openStore: openStore || (() => openJarvisStore(env)) })),
   sendTool('sms_send', 'Text one GHL contact by full 10 digit US number. Refused on the STOP list, during quiet hours (default 21:00 to 07:00 Pacific) and past 6 a minute or 40 an hour per person. A retry with the same idempotencyKey does not send again.',
     schema({ to: { type: 'string', maxLength: 20 }, body: { type: 'string', minLength: 1, maxLength: 640 }, idempotencyKey: { type: 'string', minLength: 8, maxLength: 100 } }, ['to', 'body', 'idempotencyKey']),
     'ops:sms:write', ghlReady, (args, { env, fetchImpl, user, openStore, now, note }) => smsSend(args, env, { fetchImpl, user, openStore: openStore || (() => openJarvisStore(env)), now, note })),
