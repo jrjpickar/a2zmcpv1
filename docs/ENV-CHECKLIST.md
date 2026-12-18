@@ -36,6 +36,8 @@ Data pull:
 - [ ] `GHL_PIT_TOKEN` (N): location token with `opportunities.readonly`.
 - [ ] `GHL_LOCATION_ID` (N).
 - [ ] `GHL_PIT_TOKEN` scopes for Donut reads (N, J): `users.readonly` (ops_users), `phonenumbers.read` (ops_conversation_lines), conversations and message read (ops_conversations). A missing scope shows as HTTP 401.
+- [ ] `DISPATCH_WRITE_TOKEN` (N): must equal the Dispatch board's `STATE_SYNC_TOKEN`. Lets `dispatch_book_confirm` post to its `/api/job-action`. Needs `DISPATCH_URL` and `MCP_SEND=on`. Without it the booking tools stay hidden.
+- [ ] Contract upload portal: MCP uses `ESTIMATING_URL` and `ESTIMATING_ACTION_KEY` (N). On the Desk site, `JARVIS_ACTION_KEY` must hold the same value, plus the B2 plan variables `DESK_PLAN_STORAGE=b2`, `B2_PLAN_REGION`, `B2_PLAN_BUCKET`, `B2_PLAN_KEY_ID`, `B2_PLAN_APP_KEY`. The B2 bucket CORS must allow `PUT` from the MCP site origin. Portal sign-in also needs `A2Z_ADMIN_ORIGIN` and `DASHBOARD_KEY` (N).
 - [ ] `CONTAINER_PIPELINE_ID` (N): defaults to Dispatch's ID.
 - [ ] `GHL_PIPELINE_ID`, `CHANGE_ORDER_PIPELINE_ID`, `LABOR_PIPELINE_ID` (N): optional overrides.
 

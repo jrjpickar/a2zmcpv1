@@ -51,7 +51,7 @@ export const BID_STAGES = ['Takeoff', 'Draft', 'Review', 'Sent'];
 const STALE_MS = 15 * 60 * 1000;
 const GHL_USERS_VERSION = '2023-02-21';
 
-const wrap = (source, data, asOf, now) => {
+export const wrap = (source, data, asOf, now) => {
   const time = typeof asOf === 'string' && Number.isFinite(Date.parse(asOf)) ? new Date(asOf).toISOString() : null;
   return { asOf: time, source, stale: time ? now - Date.parse(time) > STALE_MS : null, fetchedAt: new Date(now).toISOString(), ...data };
 };
