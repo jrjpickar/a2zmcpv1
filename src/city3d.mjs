@@ -55,6 +55,8 @@ export function mount(container, opts = {}) {
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1;
   renderer.domElement.className = 'c3-canvas';
+  // The GPU can drop the context while the page is open; the page then swaps to the 2D map.
+  renderer.domElement.addEventListener('webglcontextlost', event => { event.preventDefault(); opts.onLost?.(); });
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -1215,4 +1217,4 @@ function loop() {
   bubbles();
 }
 
-if (typeof window !== 'undefined') window.A2ZCity = { mount, supported, drive, version: '1.1.0' };
+if (typeof window !== 'undefined') window.A2ZCity = { mount, unmount, supported, drive, version: '1.1.0' };
