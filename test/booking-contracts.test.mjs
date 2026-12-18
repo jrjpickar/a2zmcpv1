@@ -86,6 +86,7 @@ test('desk contract proxy: key header, actor, https only, errors are explicit', 
   await assert.rejects(contractDocuments({ jobId: 'bad id' }, env, { user, fetchImpl: ok }), /jobId/);
   await assert.rejects(deskContract('list', { jobId: JOB }, user, { ...env, ESTIMATING_URL: 'http://desk.example' }, ok), /required/);
   await assert.rejects(contractDocuments({ jobId: JOB }, env, { user, fetchImpl: async () => Response.json({ error: 'B2 is not configured' }, { status: 503 }) }), /refused.*503.*B2/);
+  await assert.rejects(contractDocuments({ jobId: JOB }, env, { user, fetchImpl: async () => Response.json({ detail: 'Upload expired. Begin a new upload.' }, { status: 404 }) }), /refused.*404.*Upload expired/);
   await assert.rejects(contractDocuments({ jobId: JOB }, env, { user, fetchImpl: async () => { throw new Error('x'); } }), /did not answer/);
   await assert.rejects(contractDocuments({ jobId: JOB }, env, { user, fetchImpl: async () => Response.json({ nope: 1 }) }), /invalid contract list/);
 });

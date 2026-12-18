@@ -38,7 +38,9 @@ export async function deskContract(action, body, actor, env, fetchImpl = fetch) 
     data = await response.json().catch(() => null);
   } catch { throw new ExposedError('The Estimating Desk did not answer the contract request.'); }
   if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) {
-    const detail = typeof data?.error === 'string' ? ': ' + data.error.replace(/[\r\n]+/g, ' ').slice(0, 160) : '';
+    // The Desk replies { detail }, other services { error }. Show whichever is a string.
+    const message = [data?.error, data?.detail].find(value => typeof value === 'string');
+    const detail = message ? ': ' + message.replace(/[\r\n]+/g, ' ').slice(0, 160) : '';
     throw new ExposedError('The Estimating Desk refused the contract request (' + response.status + ')' + detail);
   }
   return data;
