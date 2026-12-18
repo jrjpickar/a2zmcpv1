@@ -15,7 +15,7 @@ const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 // Who is calling. MCP_KEY (MCP_AUTH_TOKEN on the VM) keeps full access, as before.
 // Optional MCP_TOKENS adds tokens: [{ "name": "reports", "sha256": "<hex of the token>", "scopes": ["report:read"] }].
 // A named person: add "user": { "id", "display", "role", "ghlUserId" } and either "scopes" (they win) or a role
-// (viewer, dispatcher, estimator, admin; see ROLES). Optional "expires" (ISO date or time) and "revoked": true end a token (401).
+// (viewer, dispatcher, estimator, comms, admin; see ROLES). Optional "expires" (ISO date or time) and "revoked": true end a token (401).
 // Only token hashes are stored. A broken MCP_TOKENS value is ignored, so the main key always works.
 // Returns { scopes, user } or null. scopes is a Set (with caller, person, owner extras); user is { id, display, role, ghlUserId }.
 const ID = /^[\w.@-]{1,100}$/;
@@ -69,7 +69,7 @@ export function scopesFor(request, env, now = Date.now()) {
 // One line per tools/call: when, who, which tool, whether it worked. No arguments, results, tokens or keys.
 const auditLine = line => console.log(JSON.stringify(line));
 
-export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine } = {}) => {
+export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine, now = Date.now } = {}) => {
   // Env keys and tokens first (no storage). Then an admin-made per-person key (a2z_...), which lives in the store and follows the user directory.
   const auth = scopesFor(request, env) || await keyAuth(request, { env, openStore: openStore || (() => openJarvisStore(env)) });
   if (!auth) {
@@ -108,12 +108,15 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     case 'tools/call': {
       const name = msg.params?.name;
       const entry = tools.find(item => item.name === name);
-      const record = ok => { try { audit({ event: 'mcp_call', ts: new Date().toISOString(), user: user.id, tool: entry ? entry.name : 'unknown', ok }); } catch { /* audit never blocks a call */ } };
+      // Write tools may add a short hash prefix through note(). Nothing else reaches the audit line: no body text, number or token.
+      const extra = {};
+      const note = value => { if (typeof value?.hash === 'string' && /^[a-f0-9]{8}$/.test(value.hash)) extra.hash = value.hash; };
+      const record = ok => { try { audit({ event: 'mcp_call', ts: new Date().toISOString(), user: user.id, tool: entry ? entry.name : 'unknown', ok, ...extra }); } catch { /* audit never blocks a call */ } };
       if (!entry) { record(false); return fail(-32602, 'Unknown tool'); }
       const args = msg.params.arguments ?? {};
       if (!args || typeof args !== 'object' || Array.isArray(args)) { record(false); return fail(-32602, 'Invalid arguments'); }
       try {
-        const data = await entry.run(args, { env, fetchImpl, openStore, person: scopes.person, owner: scopes.owner === true, caller: scopes.caller,
+        const data = await entry.run(args, { env, fetchImpl, openStore, now: now(), note, person: scopes.person, owner: scopes.owner === true, caller: scopes.caller,
           user, scopes: scopes.has('*') ? ['*'] : [...scopes] });
         record(true);
         return respond({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
@@ -121,7 +124,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
         record(false);
         const message = (error instanceof ExposedError || (entry.chatOnly && error instanceof RangeError)) ? error.message
           : entry.chatOnly ? 'That request failed. Nothing was written.'
-          : entry.scope === 'ops:read' ? (error instanceof RangeError ? error.message : 'Ops data unavailable')
+          : entry.scope?.startsWith('ops:') ? (error instanceof RangeError ? error.message : entry.risk === 'write' ? 'Send failed. Nothing was sent.' : 'Ops data unavailable')
           : entry.name === 'a2z_operating_report' ? (error instanceof RangeError ? error.message : 'Report unavailable')
           : entry.name === 'metric_history' ? (error instanceof RangeError ? error.message : 'Metric history unavailable')
           : entry.scope === 'core:read' ? (error instanceof RangeError ? error.message : 'Core storage unavailable')
