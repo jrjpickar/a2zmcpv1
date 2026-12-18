@@ -31,7 +31,7 @@ function viewFor(text) {
 }
 
 export function projectIn(text) {
-  const t = text.replace(/^jose[,\s]+/i, '').replace(/[?.!]+$/, '');
+  const t = text.replace(/^jose[,\s]+/i, '').replace(/^(?:i mean(?:t)?|no|ok(?:ay)?|and|so)[,\s]+/i, '').replace(/^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?/i, '').replace(/[?.!]+$/, '');
   const quoted = /["“]([^"”]+)["”]/.exec(t)?.[1];
   if (quoted) return quoted;
   const embedded = /^(?:(?:when|where|how) (?:was|did|is)|(?:our|the))\s+(?:(?:our|the)\s+)?(.+?)\s+(?:bid|job|project)\b/i.exec(t)?.[1];
@@ -39,6 +39,10 @@ export function projectIn(text) {
   const target = /\b(?:for|on|of|about|at)\s+(?:our\s+|the\s+)?(.+)$/i.exec(t)?.[1]
     || /^(?:what(?:'s| is) (?:the )?(?:status (?:of|on) )?|how(?:'s| is) |where (?:are we on|is) |(?:please )?(?:check on|look up|find|open|view|show(?: me)?|pull up) )(?:our |the )?(.+)$/i.exec(t)?.[1]
     || /^(?:our |the )?(.+?)\s+(?:job|bid|proposal|estimate)(?:\s+status)?$/i.exec(t)?.[1];
+  // A back-reference ("the TI that we just talked about") or a bare descriptor ("the drafted proposal") names no job:
+  // let the job already in focus carry instead of searching the Desk for the sentence.
+  if (target && (/\b(?:we|you|i)\s+(?:were\s+|just\s+|already\s+)*(?:talk(?:ed|ing)|spoke|discuss(?:ed|ing)|look(?:ed|ing)|mention(?:ed)?|said|pick(?:ed)?|chose|had)\b|\b(?:from|like)\s+(?:before|earlier)\b|\bearlier\b|\bjust now\b/i.test(target)
+    || /^(?:(?:the|our|a|an)\s+)?(?:(?:drafted|draft|latest|current|new|last|recent|saved|open|existing|final|attached)\s+)*(?:proposal|estimate|cost sheet|takeoff|pdf|bid|job|status|draft)s?$/i.test(target.trim()))) return '';
   if (!target || /^(?:me|us|you|him|her|them|now|today|tomorrow|later|\$?\d[\d,.]*\s?(?:k|dollars|bucks)?)$/i.test(target.trim()) || /^(?:(?:it|this|that)(?: one| job| bid| proposal)?|(?:the )?(?:proposal|estimate|cost sheet|job|bid|takeoffs?|status|(?:bid )?due date|deadline|evaluation date|scheduled date|last updated|dates|timeline|change orders?|pdf|links?|preliminary notice)(?: for (?:it|this|that))?)$/i.test(target)) return '';
   return target.replace(/\s+(?:bid|job|project|proposal|estimate)(?:\s+in\b.*|\s+status)?$/i, '')
     .replace(/\s+in\s+[^,]+$/i, '').trim().slice(0, 250);
