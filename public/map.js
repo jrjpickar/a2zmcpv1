@@ -10,20 +10,90 @@ export const stations = [
   { key: 'mail', x: -6, z: 2.4, color: '#e8aa79' },
 ];
 
-export function setupMap(canvas, labels, select) {
+// The 2D map is the production fallback for browsers without WebGL. It keeps the 3D city's contract:
+// metrics on every district, alerts, HQ, the Jose team (state, speech, flow), mail arrivals and selection.
+const HQ = { key: 'hq' };
+const hasValue = value => value != null && !['', '-', '—'].includes(String(value));
+
+export function setupMap(canvas, labels, select, options = {}) {
   const context = canvas.getContext('2d');
   if (!context) return { update() {}, reset() {} };
   let angle = -.48;
   let tiles = [];
+  let current = null;
   let drag;
   const buttons = new Map();
-  for (const { key } of stations) {
+  for (const { key } of [...stations, HQ]) {
     const button = document.createElement('button');
     button.className = 'station';
     button.type = 'button';
+    button.dataset.key = key;
+    button.append(document.createElement('b'), document.createElement('span'));
     button.addEventListener('click', () => select(key));
     labels.append(button);
     buttons.set(key, button);
+  }
+
+  // Jose team dock: the 3D city's agent characters as buttons, with state, speech bubbles and hand-off pulses.
+  const host = labels.parentElement;
+  const dock = document.createElement('div');
+  dock.className = 'map-dock';
+  if (options.notice) {
+    const note = document.createElement('p');
+    note.className = 'map-note';
+    note.setAttribute('role', 'status');
+    note.append(options.notice + ' ');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Retry 3D';
+    retry.addEventListener('click', () => location.reload());
+    note.append(retry);
+    dock.append(note);
+  }
+  const team = document.createElement('div');
+  team.className = 'map-team';
+  team.setAttribute('role', 'group');
+  team.setAttribute('aria-label', 'Jose team');
+  dock.append(team);
+  host.append(dock);
+  const chips = new Map();
+  const timers = new Map();
+  const later = (key, fn, ms) => { clearTimeout(timers.get(key)); timers.set(key, setTimeout(fn, ms)); };
+
+  function setAgents(list) {
+    const keep = new Set(list.map(agent => agent.id));
+    for (const [id, chip] of chips) if (!keep.has(id)) { chip.remove(); chips.delete(id); }
+    for (const agent of list) {
+      let chip = chips.get(agent.id);
+      if (!chip) {
+        chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'agent-chip';
+        chip.dataset.state = 'idle';
+        const dot = document.createElement('i');
+        const name = document.createElement('span');
+        const bubble = document.createElement('span');
+        bubble.className = 'agent-bubble';
+        bubble.hidden = true;
+        chip.append(dot, name, bubble);
+        chip.addEventListener('click', () => select('agent:' + agent.id));
+        chips.set(agent.id, chip);
+      }
+      chip.classList.toggle('ghost', Boolean(agent.ghost));
+      chip.style.setProperty('--c', agent.color || '#9aa6bd');
+      chip.children[1].textContent = agent.name;
+      team.append(chip);
+    }
+  }
+  function mark(selected) {
+    current = selected;
+    for (const [key, button] of buttons) button.setAttribute('aria-pressed', String(key === selected));
+    for (const [id, chip] of chips) chip.setAttribute('aria-pressed', String('agent:' + id === selected));
+  }
+  function flash(key, element, name, ms) {
+    if (!element) return;
+    element.classList.add(name);
+    later(key + name, () => element.classList.remove(name), ms);
   }
 
   function render() {
@@ -73,7 +143,7 @@ export function setupMap(canvas, labels, select) {
     for (const { key, x, z, color } of structures) {
       const core = key === 'core';
       const tile = tiles.find(item => item.key === key);
-      const tall = core ? 2.35 : tile?.value === '—' ? .35 : 1.5;
+      const tall = core ? 2.35 : !tile || !hasValue(tile.value) && key !== 'mail' ? .35 : 1.5;
       block(x, z, core ? 1.28 : .85, .19, '#455246');
       if (key === 'mail') {
         for (let i = 0; i < 5; i++) {
@@ -87,6 +157,8 @@ export function setupMap(canvas, labels, select) {
         polygon([[-.83,tall,-.83], [.83,tall,-.83], [0,tall+1.05,0]], '#ffe2af');
         polygon([[.83,tall,.83], [-.83,tall,.83], [0,tall+1.05,0]], '#d99350');
         polygon([[-.83,tall,.83], [-.83,tall,-.83], [0,tall+1.05,0]], '#fbc88b');
+        const top = project(0, tall + 1.05 + .45, 0);
+        labelPositions.push({ key: 'hq', x: top[0], y: top[1] });
         continue;
       }
       const point = project(x, tall + .38, z);
@@ -99,7 +171,8 @@ export function setupMap(canvas, labels, select) {
       const half = button.offsetWidth / 2;
       const x = Math.min(width - half - 4, Math.max(half + 4, point.x));
       let y = point.y;
-      while (placed.some(p => Math.abs(p.x - x) < p.half + half + 4 && Math.abs(p.y - y) < 27)) y += 28;
+      const gap = (button.offsetHeight || 38) + 3;
+      while (placed.some(p => Math.abs(p.x - x) < p.half + half + 4 && Math.abs(p.y - y) < gap)) y += gap + 1;
       button.style.left = x + 'px';
       button.style.top = y + 'px';
       placed.push({ x, y, half });
@@ -118,17 +191,43 @@ export function setupMap(canvas, labels, select) {
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(name, () => { drag = null; });
   new ResizeObserver(render).observe(canvas);
   return {
-    update(next, selected) {
+    update(next, selected, alerts = [], agents = [], urgent = 0) {
       tiles = next;
       buttons.get('mail').hidden = !tiles.some(tile => tile.key === 'mail');
-      for (const { key, short } of tiles) {
-        const button = buttons.get(key);
-        if (!button) continue;
-        button.textContent = short;
-        button.setAttribute('aria-pressed', String(key === selected));
+      for (const [key, button] of buttons) {
+        const tile = tiles.find(item => item.key === key);
+        if (!tile) continue;
+        button.children[0].textContent = tile.short || tile.title;
+        const value = tile.value, figure = button.children[1];
+        figure.textContent = key === 'hq' ? (urgent ? urgent + ' signal' + (urgent === 1 ? '' : 's') + ' to watch' : 'Ask Groq') : hasValue(value) ? String(value) : '';
+        figure.hidden = !figure.textContent;
+        const alert = alerts.includes(key);
+        button.classList.toggle('alert', alert);
+        button.setAttribute('aria-label', [tile.title, figure.textContent, tile.sub, alert ? 'alert triggered' : ''].filter(Boolean).join(', '));
       }
+      setAgents(agents);
+      mark(selected);
       render();
     },
+    select(selected) { mark(selected); },
     reset() { angle = -.48; render(); },
+    deliverMail() { flash('mail', buttons.get('mail'), 'arrived', 3500); },
+    agentState(id, state) {
+      const chip = chips.get(id);
+      if (!chip) return;
+      chip.dataset.state = state;
+      if (state === 'done') later(id + 'state', () => { chip.dataset.state = 'idle'; }, 6000);
+      else clearTimeout(timers.get(id + 'state'));
+    },
+    agentSay(id, text, ms = 9000) {
+      const chip = chips.get(id), bubble = chip?.children[2];
+      if (!bubble) return;
+      bubble.textContent = String(text || '').slice(0, 240);
+      bubble.hidden = !bubble.textContent;
+      later(id + 'say', () => { bubble.hidden = true; }, ms);
+    },
+    agentFlow(from, to, delay = 0) {
+      setTimeout(() => { flash(from, chips.get(from), 'flow', 800); flash(to, chips.get(to), 'flow', 800); }, Math.max(0, delay) * 1000);
+    },
   };
 }

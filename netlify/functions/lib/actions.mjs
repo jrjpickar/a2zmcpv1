@@ -6,25 +6,27 @@ import { metricHistory, metricHistorySchema } from './metric-history.mjs';
 import { report } from './report.mjs';
 import { draftInput, mailFeed } from './mail-feed.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
+import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS } from './dispatch-booking.mjs';
+import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
 import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
-import { opsConversationLines, opsConversations, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
+import { opsConversationLines, opsConversations, opsSlackChannels, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
 import { slackLinkedFor } from './slack-user-tokens.mjs';
 import { sendEnabled, slackPost, slackReply, smsSend } from './ops-send.mjs';
 import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
 export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
-  'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write'];
+  'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
 // dispatcher and estimator never get mail:draft or desk:write. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
 export const ROLES = Object.freeze({
   viewer: ['report:read', 'ops:read', 'ops:sms:write'],
-  dispatcher: ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write'],
-  estimator: ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write'],
+  dispatcher: ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read'],
+  estimator: ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read'],
   comms: ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write'], // reads Slack and customer texts
   admin: [...SCOPES],
 });
@@ -202,6 +204,8 @@ actions.push(
   commsRead('ops_slack_feed', 'Recent Slack messages from the allowlisted channels (A2Z_SLACK_CHANNELS): id, kind msg or mention (for the signed-in person), channel, by, ts, text, unread (always null).',
     schema({ channels: { type: 'array', items: string, maxItems: 10 }, limit: { type: 'integer', minimum: 1, maximum: 50 } }), 'ops:slack:read',
     env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, fetchImpl, user, now }) => opsSlackFeed(args, env, { fetchImpl, user, now })),
+  commsRead('ops_slack_channels', 'The Slack channels this connection may read: id and label. From config, no Slack call.',
+    schema({}), 'ops:slack:read', env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, now }) => opsSlackChannels(env, { now })),
   commsRead('ops_conversations', 'Recent SMS and call threads from GoHighLevel: id, name, phone, unread, and events { kind call or msg, dir in or out, status, body, ts, line }.',
     schema({ limit: { type: 'integer', minimum: 1, maximum: 15 } }), 'ops:conv:read', ghlReady, (args, { env, fetchImpl, now }) => opsConversations(args, env, { fetchImpl, now })),
   commsRead('ops_conversation_lines', 'The business phone numbers (name, number) that calls and texts use.',
@@ -225,6 +229,44 @@ actions.push(
   sendTool('sms_send', 'Text one GHL contact by full 10 digit US number. Refused on the STOP list, during quiet hours (default 21:00 to 07:00 Pacific) and past 6 a minute or 40 an hour per person. A retry with the same idempotencyKey does not send again.',
     schema({ to: { type: 'string', maxLength: 20 }, body: { type: 'string', minLength: 1, maxLength: 640 }, idempotencyKey: { type: 'string', minLength: 8, maxLength: 100 } }, ['to', 'body', 'idempotencyKey']),
     'ops:sms:write', ghlReady, (args, { env, fetchImpl, user, openStore, now, note }) => smsSend(args, env, { fetchImpl, user, openStore: openStore || (() => openJarvisStore(env)), now, note })),
+);
+
+// Booking and contracts. dispatch_book_preview checks and writes nothing; dispatch_book_confirm is hidden and refuses unless MCP_SEND=on and DISPATCH_WRITE_TOKEN is set.
+// Contract jobs are never booked here (the board refuses them): they come from the Desk and GHL. Rules and shapes: dispatch-booking.mjs, contract-docs.mjs, docs/BOOKING-AND-CONTRACTS.md.
+const bookFields = {
+  firstName: { type: 'string', maxLength: 80 }, lastName: { type: 'string', maxLength: 80 }, clientPhone: { type: 'string', maxLength: 20, description: '10 digit US number' },
+  jobAddress: { type: 'string', maxLength: 200 }, reportDate: day, reportTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: 'HH:MM Pacific' },
+  reportEndDate: day, reportEndTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' }, paymentTerms: { type: 'string', enum: PAYMENT_TERMS },
+  crewSize: { type: 'integer', minimum: 1, maximum: 30 }, monetaryValue: { type: 'number', minimum: 0, description: 'Job value in dollars' },
+  scopeOfWork: { type: 'string', maxLength: 2000 }, assignedUserId: { type: 'string', maxLength: 100, description: 'GHL user id from ops_users. Defaults to the signed-in person.' },
+};
+const bookRequired = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndTime', 'paymentTerms', 'crewSize', 'monetaryValue'];
+const jobIdArg = { type: 'string', pattern: '^[A-Za-z0-9]{10,40}$', maxLength: 40, description: 'GHL opportunity id of the job' };
+const contractRead = (name, description, inputSchema, run) => ({
+  name, description: description + ' Read only. A source failure is an error, never an empty list.',
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  inputSchema, scope: 'ops:contract:read', risk: 'read', mcp: true, enabled: contractsReady, run,
+});
+actions.push(
+  {
+    name: 'dispatch_book_preview', description: 'Step 1 of booking an hourly labor job on the Dispatch board. Checks the board rules and returns what would be booked, warnings to confirm and a confirmToken. Writes nothing. Contract jobs cannot be booked here.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: schema(bookFields, bookRequired), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: bookingReady,
+    run: (args, { env, user, now }) => dispatchBookPreview(args, env, { user, now }),
+  },
+  {
+    name: 'dispatch_book_confirm', description: 'Step 2: book the hourly labor job on the Dispatch board (creates a real GHL opportunity through the board). Needs MCP_SEND=on, the same details as the preview and its confirmToken. Add confirmValue, confirmDate or confirmDuplicate only for a warning you have shown the person. A retry cannot book twice.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ ...bookFields, confirmToken: { type: 'string', maxLength: 64 }, confirmValue: { type: 'boolean' }, confirmDate: { type: 'boolean' }, confirmDuplicate: { type: 'boolean' } }, [...bookRequired, 'confirmToken']),
+    scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && bookingReady(env),
+    run: (args, { env, fetchImpl, user, now, note }) => dispatchBookConfirm(args, env, { user, fetchImpl, now, note }),
+  },
+  contractRead('contract_job_status', 'Where a contract job stands on the Dispatch board: on board, project details saved, first times locked, Project Schedule saved (after the times are locked), contract uploaded, and the next step.',
+    schema({ jobId: jobIdArg }, ['jobId']), (args, { env, fetchImpl, user, now }) => contractJobStatus(args, env, { user, fetchImpl, now })),
+  contractRead('contract_documents', 'Contract files uploaded for a contract job: id, fileName, size, uploadedAt, uploadedBy. No download links.',
+    schema({ jobId: jobIdArg }, ['jobId']), (args, { env, fetchImpl, user, now }) => contractDocuments(args, env, { user, fetchImpl, now })),
+  contractRead('contract_document_link', 'A short-lived download link for one uploaded contract file. Do not store or forward it.',
+    schema({ jobId: jobIdArg, uploadId: { type: 'string', maxLength: 40 } }, ['jobId', 'uploadId']), (args, { env, fetchImpl, user, now }) => contractDocumentLink(args, env, { user, fetchImpl, now })),
 );
 
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.

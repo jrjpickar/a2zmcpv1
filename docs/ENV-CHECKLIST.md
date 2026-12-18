@@ -35,6 +35,9 @@ Keys: generate each one on its own with `openssl rand -hex 32`. 16 characters mi
 Data pull:
 - [ ] `GHL_PIT_TOKEN` (N): location token with `opportunities.readonly`.
 - [ ] `GHL_LOCATION_ID` (N).
+- [ ] `GHL_PIT_TOKEN` scopes for Donut reads (N, J): `users.readonly` (ops_users), `phonenumbers.read` (ops_conversation_lines), conversations and message read (ops_conversations). A missing scope shows as HTTP 401.
+- [ ] `DISPATCH_WRITE_TOKEN` (N): must equal the Dispatch board's `STATE_SYNC_TOKEN`. Lets `dispatch_book_confirm` post to its `/api/job-action`. Needs `DISPATCH_URL` and `MCP_SEND=on`. Without it the booking tools stay hidden.
+- [ ] Contract upload portal: MCP uses `ESTIMATING_URL` and `ESTIMATING_ACTION_KEY` (N). On the Desk site, `JARVIS_ACTION_KEY` must hold the same value, plus the B2 plan variables `DESK_PLAN_STORAGE=b2`, `B2_PLAN_REGION`, `B2_PLAN_BUCKET`, `B2_PLAN_KEY_ID`, `B2_PLAN_APP_KEY`. The B2 bucket CORS must allow `PUT` from the MCP site origin. Portal sign-in also needs `A2Z_ADMIN_ORIGIN` and `DASHBOARD_KEY` (N).
 - [ ] `CONTAINER_PIPELINE_ID` (N): defaults to Dispatch's ID.
 - [ ] `GHL_PIPELINE_ID`, `CHANGE_ORDER_PIPELINE_ID`, `LABOR_PIPELINE_ID` (N): optional overrides.
 
@@ -114,6 +117,7 @@ Models and limits (optional; the code sets defaults and caps):
 
 - [ ] `SLACK_BOT_TOKEN` (N): briefings and posts.
 - [ ] `SLACK_BRIEFING_CHANNEL` (N).
+- [ ] `A2Z_SLACK_CHANNELS` (N, plus VM if it serves MCP): comma list `C0123ABCD:ops,C0456EFGH:dispatch`. Channel IDs the Donut Slack reads and sends may use. Without it `ops_slack_feed` and `ops_slack_channels` stay hidden. The bot must be a member of each channel (scopes `channels:history`, `groups:history`, `users:read`).
 - [ ] `SLACK_ALLOWED_USERS`, `A2Z_SLACK_ADMIN_USERS` (N).
 - [ ] `SLACK_APP_TOKEN` (VM): only if the VM answers `/call-a2z` through Socket Mode.
 

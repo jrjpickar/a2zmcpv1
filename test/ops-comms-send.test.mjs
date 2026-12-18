@@ -7,7 +7,7 @@ import mcp from '../netlify/functions/mcp.mjs';
 import { actions, ROLES, SCOPES } from '../netlify/functions/lib/actions.mjs';
 import { setCoreClientForTests } from '../netlify/functions/lib/core-store.mjs';
 import { mapBids, mapChangeOrders, mapDispatchJobs } from '../netlify/functions/lib/ops-read.mjs';
-import { opsSlackFeed } from '../netlify/functions/lib/ops-comms.mjs';
+import { callOutcome, mapEvent, opsSlackFeed, slackAllowlist } from '../netlify/functions/lib/ops-comms.mjs';
 import { smsSend, tenDigits } from '../netlify/functions/lib/ops-send.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -68,8 +68,8 @@ test('new scopes: sms for every role, slack write for every role but viewer, no 
   }
   for (const role of ['viewer', 'dispatcher', 'estimator']) for (const scope of ['ops:slack:read', 'ops:conv:read']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
   assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write']);
-  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write']);
-  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write']);
+  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read']);
+  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read']);
   assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write']);
   assert.deepEqual(ROLES.admin, SCOPES);
   assert.deepEqual(await list(T.old, sendEnv), ['a2z_operating_report', 'metric_history', 'whoami']);
@@ -245,8 +245,8 @@ const ghlConv = ({ failMessages = false } = {}) => async url => {
     { id: 'cv2', contactName: null, phone: null },
   ] });
   if (target.pathname === '/conversations/cv1/messages') return failMessages ? new Response('x', { status: 502 }) : Response.json({ messages: { messages: [
-    { messageType: 'TYPE_SMS', direction: 'inbound', status: 'delivered', body: 'Is the crew coming?', dateAdded: '2026-12-17T18:00:00Z', to: '+15559876543' },
-    { type: 'TYPE_CALL', direction: 'outbound', status: 'completed', dateAdded: '2026-12-17T17:00:00Z', from: '+15559876543' },
+    { messageType: 'TYPE_SMS', direction: 'inbound', status: 'delivered', body: 'Is the crew coming?', id: 'm1', dateAdded: '2026-12-17T18:00:00Z', to: '+15559876543' },
+    { type: 'TYPE_CALL', direction: 'outbound', status: 'completed', meta: { call: { duration: 42 } }, dateAdded: '2026-12-17T17:00:00Z', from: '+15559876543' },
     { type: 'TYPE_EMAIL', direction: 'inbound', body: 'skip me', dateAdded: '2026-12-17T16:00:00Z' },
     { messageType: 'TYPE_SMS', direction: 'outbound', body: '', dateAdded: 'bad' },
   ] } });
@@ -260,9 +260,9 @@ test('ops_conversations and lines: shape, null stays null, email skipped', async
   const { threads, source } = body.result.structuredContent;
   assert.equal(source, 'ghl-conversations');
   assert.deepEqual(threads[0], { id: 'cv1', name: 'Pat Sample', phone: '+15552345678', unread: true, events: [
-    { kind: 'msg', dir: 'in', status: 'delivered', body: 'Is the crew coming?', ts: '2026-12-17T18:00:00.000Z', line: '+15559876543' },
-    { kind: 'call', dir: 'out', status: 'completed', body: null, ts: '2026-12-17T17:00:00.000Z', line: '+15559876543' },
-    { kind: 'msg', dir: 'out', status: null, body: null, ts: null, line: null },
+    { id: 'm1', kind: 'msg', dir: 'in', status: 'delivered', outcome: null, durationSec: null, body: 'Is the crew coming?', ts: '2026-12-17T18:00:00.000Z', line: '+15559876543' },
+    { id: null, kind: 'call', dir: 'out', status: 'completed', outcome: 'answered', durationSec: 42, body: null, ts: '2026-12-17T17:00:00.000Z', line: '+15559876543' },
+    { id: null, kind: 'msg', dir: 'out', status: null, outcome: null, durationSec: null, body: null, ts: null, line: null },
   ] });
   assert.deepEqual(threads[1], { id: 'cv2', name: null, phone: null, unread: null, events: [] });
   const lines = (await call(T.comms, 'ops_conversation_lines', {}, { env: commsEnv, fetchImpl: ghlConv() })).result.structuredContent.lines;
@@ -277,6 +277,40 @@ test('ops_conversations: a failed thread read is an error, not a shorter list; s
   assert.equal(down.result.isError, true);
   assert.equal((await call(T.est, 'ops_conversations', {}, { env: commsEnv })).error.message, 'Unknown tool');
   assert.equal((await call(T.adm, 'ops_conversations', { limit: 0 }, { env: commsEnv, fetchImpl: ghlConv() })).result.isError, true);
+});
+
+test('call outcomes: missed, voicemail, no answer; unknown status stays null', () => {
+  assert.equal(callOutcome('completed', 'in'), 'answered');
+  assert.equal(callOutcome('no-answer', 'in'), 'missed');
+  assert.equal(callOutcome('no-answer', 'out'), 'no_answer');
+  assert.equal(callOutcome('busy', 'in'), 'missed');
+  assert.equal(callOutcome('voicemail', 'in'), 'voicemail');
+  assert.equal(callOutcome('weird-new-status', 'in'), null);
+  assert.equal(callOutcome(null, 'in'), null);
+  assert.equal(mapEvent({ type: 'TYPE_CALL', direction: 'inbound', status: 'voicemail', meta: { call: { duration: 'x' } }, dateAdded: '2026-12-17T17:00:00Z', to: '+15559876543' }).durationSec, null);
+});
+
+test('ops_slack_channels: allowlist from config only; hidden when Slack is not configured; scope required', async () => {
+  const out = await call(T.comms, 'ops_slack_channels', {}, { env: commsEnv, fetchImpl: async () => assert.fail('no network call') });
+  assert.deepEqual(out.result.structuredContent.channels, slackAllowlist(commsEnv).map(({ id, label }) => ({ id, label })));
+  assert.equal(out.result.structuredContent.source, 'config');
+  assert.equal((await call(T.est, 'ops_slack_channels', {}, { env: commsEnv })).error.message, 'Unknown tool');
+  assert.equal((await call(T.comms, 'ops_slack_channels', {}, { env: { ...commsEnv, A2Z_SLACK_CHANNELS: '' } })).error.message, 'Unknown tool');
+  assert.ok(!JSON.stringify(out).includes('xoxb'));
+});
+
+test('slack feed items carry channel id, thread, author id and bot flag', async () => {
+  const withThread = { C0AAAAAAAA: [{ ts: '1797537600.000100', thread_ts: '1797537000.000100', reply_count: 3, user: 'UAAA111', text: 'in thread' }, { ts: '1797537400.000100', bot_id: 'B1', bot_profile: { name: 'Alert Bot' }, text: 'Disk 91%' }] };
+  const out = await opsSlackFeed({ limit: 5 }, commsEnv, { fetchImpl: slackFetch(withThread), now: NOON, user: {} });
+  const a = out.items.find(item => item.text === 'in thread'), b = out.items.find(item => item.text === 'Disk 91%');
+  assert.deepEqual([a.channelId, a.threadTs, a.replyCount, a.authorId, a.bot], ['C0AAAAAAAA', '1797537000.000100', 3, 'UAAA111', false]);
+  assert.deepEqual([b.threadTs, b.replyCount, b.authorId, b.bot], [null, null, 'B1', true]);
+});
+
+test('GHL 401 names the scope to check, with no token or URL', async () => {
+  const body = await call(T.comms, 'ops_conversation_lines', {}, { env: commsEnv, fetchImpl: async () => new Response('x', { status: 401 }) });
+  assert.match(body.result.content[0].text, /^Phone numbers is unavailable: HTTP 401 \(GHL rejected the token for this call: check the private integration has scope phonenumbers\.read and belongs to GHL_LOCATION_ID\)\.$/);
+  assert.ok(!/leadconnector|ghl-pit/i.test(JSON.stringify(body)));
 });
 
 // Slack writes (as the signed-in person) are tested in mcp-slack-person.test.mjs.
@@ -431,4 +465,16 @@ test('audit: ts, user, tool, ok and a hash prefix. Never the body, the number or
   }
   const all = lines.join('\n');
   for (const secret of ['Secret crew note', '5552345678', '555) 234', '234-5678', 'xoxb', 'ghl-pit', 'audit-key', 'C0AAAAAAAA']) assert.ok(!all.includes(secret), 'audit leaked ' + secret);
+});
+
+test('dispatch: jobs without usable coordinates have site null and are counted in noSite', () => {
+  const out = mapDispatchJobs({ jobs: [
+    { jobId: 'a', jobName: 'A (sample)', reportDate: '2026-12-17', status: 'scheduled', lat: 30.04, lng: -90.03, area: 'Metairie' },
+    { jobId: 'b', jobName: 'B (sample)', reportDate: '2026-12-17', status: 'scheduled' },
+    { jobId: 'c', jobName: 'C (sample)', reportDate: '2026-12-17', status: 'scheduled', lat: 0, lng: 0 },
+    { jobId: 'd', jobName: 'D (sample)', reportDate: '2026-12-17', status: 'mystery' },
+  ] }, '2026-12-17');
+  assert.deepEqual(out.jobs.map(job => [job.id, job.site]), [['a', { area: 'Metairie', lat: 30.04, lng: -90.03 }], ['b', null], ['c', null]]);
+  assert.equal(out.noSite, 2);
+  assert.deepEqual(out.unmapped, [{ id: 'd', status: 'mystery' }]);
 });

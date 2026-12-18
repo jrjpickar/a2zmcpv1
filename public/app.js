@@ -92,13 +92,33 @@ let previousArrival = null;
 let commandCenter = {};
 let digest = { sections: [], count: 0, cursor: null };
 let mailRequest;
-const map = window.A2ZCity?.supported() ? city3d() : setupMap($('city'), $('stations'), id => select(id, true));
+// 3D city when the browser has WebGL; otherwise the 2D map with the same metrics, alerts, Jose team and mail arrivals.
+let map = window.A2ZCity?.supported() ? city3d() : map2d(window.A2ZCity ? '3D view unavailable: this browser has graphics acceleration (WebGL) off or blocked. Showing the 2D map.' : '3D view failed to load. Showing the 2D map.');
+
+function map2d(notice) {
+  console.warn('A2Z city: using the 2D map. ' + notice);
+  $('city').hidden = false;
+  $('stations').hidden = false;
+  $('map').classList.remove('live');
+  $('map').classList.add('fallback');
+  const view = setupMap($('city'), $('stations'), id => select(id, false), { notice });
+  return { update: (values, id) => view.update(values, id, alertDistricts(), cityAgents(), (report.signals || []).filter(x => x.tone !== 'good').length), reset: view.reset, select: view.select, deliverMail: view.deliverMail,
+    agentState: view.agentState, agentSay: view.agentSay, agentFlow: view.agentFlow };
+}
+
+// The GPU can drop the 3D context mid-session. Swap to the 2D map in place and keep the selection.
+function lose3d() {
+  if (!$('map').classList.contains('live')) return;
+  window.A2ZCity.unmount?.();
+  map = map2d('3D view lost its graphics context. Showing the 2D map.');
+  if (report) select(selected, true);
+}
 
 function city3d() {
   $('city').hidden = true;
   $('stations').hidden = true;
   $('map').classList.add('live');
-  const view = window.A2ZCity.mount($('map'), { onSelect: (id, index) => select(id, false, index ?? null) });
+  const view = window.A2ZCity.mount($('map'), { onSelect: (id, index) => select(id, false, index ?? null), onLost: lose3d });
   return { update: (values, id) => { view.update(report, values, palette, alertDistricts(), cityAgents()); view.select(id, worker, false); }, reset: view.reset, select: view.select, deliverMail: view.deliverMail,
     agentState: view.agentState, agentSay: view.agentSay, agentFlow: view.agentFlow };
 }

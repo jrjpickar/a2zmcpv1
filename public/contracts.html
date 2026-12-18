@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Contract upload · A2Z</title>
+  <link rel="stylesheet" href="/contracts.css">
+  <script type="module" src="/contracts.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Contract upload</h1>
+    <p class="lede">For won contract jobs. The file is stored with the Estimating Desk and is not sent to the client or attached in GHL.</p>
+    <p id="gate" role="status" hidden>Open an admin link from Slack on this device first. Ask JARVIS for one.</p>
+    <form id="form" autocomplete="off">
+      <label for="job">Job (GHL opportunity id)</label>
+      <input id="job" name="job" maxlength="40" required pattern="[A-Za-z0-9]{10,40}" inputmode="text">
+      <label for="file">Contract file (PDF or Word, up to 50 MB)</label>
+      <input id="file" name="file" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+      <div class="row"><button id="upload" type="submit">Upload</button><button id="refresh" type="button">Show files for this job</button></div>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+    <ul id="files"></ul>
+  </main>
+</body>
+</html>
