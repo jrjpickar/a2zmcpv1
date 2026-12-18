@@ -71,14 +71,18 @@ const text = value => (typeof value === 'string' && value.trim() ? value.trim() 
 const finite = value => (typeof value === 'number' || (typeof value === 'string' && value.trim()) ? (Number.isFinite(Number(value)) ? Number(value) : null) : null);
 
 // ---------------- users ----------------
-export async function fetchGhlUsers(env, fetchImpl, signal) {
+// includeDeleted (directory import only): keep deactivated GHL users, flagged, and refuse a response that says it holds more users than it returned.
+export async function fetchGhlUsers(env, fetchImpl, signal, { includeDeleted = false } = {}) {
   const token = required(env, 'GHL_PIT_TOKEN');
   const location = env.GHL_LOCATION_ID?.trim() || 'QUcu2PEAxPV1sQm1GQCq';
   const data = await readJson('https://services.leadconnectorhq.com/users/?locationId=' + encodeURIComponent(location),
     { headers: { Authorization: 'Bearer ' + token, Version: GHL_USERS_VERSION, Accept: 'application/json' }, signal }, { fetchImpl });
   const rows = Array.isArray(data?.users) ? data.users : Array.isArray(data?.data) ? data.data : null;
   if (!rows) throw new Error('Invalid users');
-  return rows.filter(user => user?.id && !user.deleted).map(user => ({
+  const total = [data?.total, data?.count, data?.meta?.total].find(Number.isFinite);
+  if (includeDeleted && total > rows.length) throw new Error('Incomplete users');
+  return rows.filter(user => user?.id && (includeDeleted || !user.deleted)).map(user => ({
+    ...(includeDeleted && { deleted: user.deleted === true }),
     id: String(user.id),
     display: text(user.name) || text([user.firstName, user.lastName].filter(Boolean).join(' ')) || null,
     ghlUserId: String(user.id),

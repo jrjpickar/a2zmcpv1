@@ -9,7 +9,30 @@ export function mountBehavior(root, headers) {
     version.replaceChildren(...versions.map(entry => new Option('Version ' + entry.version, entry.version)));
     form.elements.rollback.disabled = versions.length === 0;
     form.elements.newUser.hidden = key.value !== 'users';
+    form.elements.importGhl.hidden = key.value !== 'users';
   };
+  // Preview first (read only), then confirm. Apply adds only new people, with no role. A GHL error is shown, never treated as zero users.
+  form.elements.importGhl.onclick = async () => {
+    try {
+      status.textContent = 'Reading HighLevel users...';
+      const preview = await importRequest('preview');
+      const { new: fresh, linked, deactivated } = preview.counts;
+      if (!fresh) { status.textContent = 'Nothing to import. ' + linked + ' linked, ' + deactivated + ' deactivated in HighLevel.'; return; }
+      const names = preview.users.filter(user => user.status === 'new').map(user => user.name || user.ghlUserId).join(', ');
+      if (!confirm('Add ' + fresh + ' new ' + (fresh === 1 ? 'person' : 'people') + ' from HighLevel with no role?\n' + names +
+        '\n\n' + linked + ' already linked, ' + deactivated + ' deactivated in HighLevel (reported only). Existing people are not changed.')) { status.textContent = 'Import cancelled.'; return; }
+      const done = await importRequest('apply');
+      history = await request();
+      show();
+      status.textContent = 'Imported ' + done.added.length + '. Set roles by hand, then Save.';
+    } catch (error) { status.textContent = 'Import failed: ' + error.message + ' The directory was not changed.'; }
+  };
+  async function importRequest(action) {
+    const response = await fetch('/api/users/import', { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify({ action }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
   // Users are keyed by a universal user ID (u_ plus 10 base32 characters). It never changes once saved.
   form.elements.newUser.onclick = () => {
     try {

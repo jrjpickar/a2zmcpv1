@@ -1462,6 +1462,7 @@ behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
     <label>JSON <textarea name="value" rows="8" required></textarea></label>
     <button type="submit">Save</button>
     <button name="newUser" type="button" hidden>Add user</button>
+    <button name="importGhl" type="button" hidden>Import from HighLevel</button>
     <label>History <select name="version"></select></label>
     <button name="rollback" type="submit" formnovalidate disabled>Restore version</button></form>
   <p role="status"></p>`;
