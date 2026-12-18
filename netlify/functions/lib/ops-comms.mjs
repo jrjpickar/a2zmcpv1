@@ -18,6 +18,7 @@
 //     events   kind call|msg from message type (TYPE_CALL / TYPE_SMS), dir inbound|outbound, status message status or meta.call.status,
 //              body only for msg, ts dateAdded, line = business number: from when outbound, to when inbound, only when the message has it
 //              (not verified against live GHL: no live calls are allowed in this workspace), else null
+//   ops_slack_channels   source: A2Z_SLACK_CHANNELS config (no Slack call).  channels[{ id, label|null }]
 //   ops_conversation_lines   source: GHL phone-system numbers (Version 2021-07-28, PIT scope phonenumbers.read)
 //     name  friendlyName | name | null   number  phoneNumber
 import { ExposedError, readJson, required } from './http.mjs';
@@ -86,7 +87,9 @@ export async function opsSlackFeed(args, env, { fetchImpl = fetch, now = Date.no
     if (!Array.isArray(data.messages)) throw new ExposedError('Slack conversations.history failed: invalid response.');
     return Promise.all(data.messages.filter(m => m && typeof m.ts === 'string' && !m.subtype?.startsWith?.('channel_')).map(async message => ({
       id: entry.id + ':' + message.ts, kind: me && String(message.text || '').includes('<@' + me + '>') ? 'mention' : 'msg',
-      channel: entry.label || entry.id, by: await nameOf(message, signal), ts: iso(Number(message.ts) * 1000), text: String(message.text || '').slice(0, 2000), unread: null,
+      channel: entry.label || entry.id, channelId: entry.id, threadTs: text(message.thread_ts) || null, replyCount: Number.isInteger(message.reply_count) ? message.reply_count : null,
+      authorId: text(message.user) || text(message.bot_id) || null, bot: Boolean(message.bot_id || message.bot_profile),
+      by: await nameOf(message, signal), ts: iso(Number(message.ts) * 1000), text: String(message.text || '').slice(0, 2000), unread: null,
     })));
   }));
   const items = lists.flat().sort((a, b) => (a.ts === null) - (b.ts === null) || String(b.ts).localeCompare(String(a.ts))).slice(0, limit);
@@ -103,9 +106,22 @@ export function mapEvent(message) {
   const kind = /call/i.test(type) ? 'call' : /sms/i.test(type) ? 'msg' : null;
   if (!kind) return null;
   const dir = message.direction === 'outbound' ? 'out' : message.direction === 'inbound' ? 'in' : null;
-  return { kind, dir, status: text(message.status) || text(message.meta?.call?.status),
+  const status = text(message.status) || text(message.meta?.call?.status);
+  const seconds = Number(message.meta?.call?.duration);
+  return { id: text(message.id), kind, dir, status, outcome: kind === 'call' ? callOutcome(status, dir) : null,
+    durationSec: kind === 'call' && message.meta?.call?.duration != null && Number.isFinite(seconds) && seconds >= 0 ? seconds : null,
     body: kind === 'msg' ? text(message.body)?.slice(0, 600) ?? null : null, ts: iso(message.dateAdded),
     line: phoneLike(dir === 'out' ? message.from : message.to) };
+}
+// Call outcome from the GHL call status. null = the status text is not one we know (never guessed).
+//   voicemail: a message was left   missed: inbound and nobody answered   answered: completed   no_answer: outbound and nobody picked up
+export function callOutcome(status, dir) {
+  const s = String(status || '').toLowerCase().replace(/[\s_-]+/g, '');
+  if (!s) return null;
+  if (s === 'voicemail') return 'voicemail';
+  if (s === 'completed' || s === 'answered' || s === 'inprogress') return 'answered';
+  if (['noanswer', 'missed', 'busy', 'canceled', 'cancelled', 'failed'].includes(s)) return dir === 'in' ? 'missed' : 'no_answer';
+  return null;
 }
 
 export async function opsConversations(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
@@ -126,7 +142,7 @@ export async function opsConversations(args, env, { fetchImpl = fetch, now = Dat
         events: list.map(mapEvent).filter(Boolean) };
     }));
     return live('ghl-conversations', { threads }, now);
-  } catch (error) { throw fail('Conversations', error); }
+  } catch (error) { throw fail('Conversations', error, 'conversations.readonly and conversations/message.readonly'); }
 }
 
 export async function opsConversationLines(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
@@ -135,5 +151,12 @@ export async function opsConversationLines(args, env, { fetchImpl = fetch, now =
     const list = data?.numbers || data?.data?.numbers || data?.phoneNumbers;
     if (!Array.isArray(list)) throw new Error('Invalid numbers');
     return live('ghl-phone-numbers', { lines: list.filter(row => text(row?.phoneNumber)).map(row => ({ name: text(row.friendlyName) || text(row.name), number: row.phoneNumber.trim() })) }, now);
-  } catch (error) { throw fail('Phone numbers', error); }
+  } catch (error) { throw fail('Phone numbers', error, 'phonenumbers.read'); }
+}
+
+// ops_slack_channels: the allowlist itself, from config. No network call, so it cannot be stale or fail on Slack.
+export function opsSlackChannels(env, { now = Date.now() } = {}) {
+  const channels = slackAllowlist(env).map(entry => ({ id: entry.id, label: entry.label }));
+  if (!channels.length) throw new ExposedError('Slack feed is not configured (A2Z_SLACK_CHANNELS).');
+  return live('config', { channels }, now);
 }

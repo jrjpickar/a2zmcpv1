@@ -57,12 +57,14 @@ const wrap = (source, data, asOf, now) => {
 };
 
 // Turn any upstream failure into a message that is safe to show: no URL, key or body.
-export function fail(source, error) {
+// scopeHint: shown only on HTTP 401/403, so the operator knows which GHL private-integration scope to check. It names no value.
+export function fail(source, error, scopeHint) {
   if (error instanceof ExposedError) return error;
   if (error instanceof MissingConfiguration) return new ExposedError(source + ' is not configured (' + error.message + ').');
   const http = /^Upstream HTTP (\d+)$/.exec(error?.message || '');
   const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
-  return new ExposedError(source + ' is unavailable: ' + (http ? 'HTTP ' + http[1] : timeout ? 'timed out' : 'invalid response') + '.');
+  const hint = scopeHint && http && (http[1] === '401' || http[1] === '403') ? ' (GHL rejected the token for this call: check the private integration has scope ' + scopeHint + ' and belongs to GHL_LOCATION_ID)' : '';
+  return new ExposedError(source + ' is unavailable: ' + (http ? 'HTTP ' + http[1] : timeout ? 'timed out' : 'invalid response') + hint + '.');
 }
 
 const text = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -115,7 +117,7 @@ export async function opsUsers(env, { fetchImpl = fetch, now = Date.now() } = {}
   try {
     const users = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000))).map(({ email, ...user }) => user);
     return wrap('ghl-users', { users }, new Date(now).toISOString(), now);
-  } catch (error) { throw fail('GHL users', error); }
+  } catch (error) { throw fail('GHL users', error, 'users.readonly'); }
 }
 
 // ---------------- dispatch ----------------
@@ -153,7 +155,8 @@ export function mapDispatchJobs(data, date) {
     jobs.push({ id: String(job.jobId), name: text(jobLabel(job)), time: timeOf(job), crew: crew.length ? crew.join(', ') : null,
       stage, site: siteOf(job) });
   }
-  return { date, jobs, unmapped, skipped: { undated, cancelled: cancelled.length } };
+  // noSite: jobs with site null (no usable lat/lng in the Dispatch export). unmapped is only jobs whose stage text is unknown.
+  return { date, jobs, unmapped, noSite: jobs.filter(job => job.site === null).length, skipped: { undated, cancelled: cancelled.length } };
 }
 
 export async function opsDispatchJobs(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {

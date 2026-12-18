@@ -11,7 +11,7 @@ import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
-import { opsConversationLines, opsConversations, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
+import { opsConversationLines, opsConversations, opsSlackChannels, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
 import { slackLinkedFor } from './slack-user-tokens.mjs';
 import { sendEnabled, slackPost, slackReply, smsSend } from './ops-send.mjs';
 import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
@@ -202,6 +202,8 @@ actions.push(
   commsRead('ops_slack_feed', 'Recent Slack messages from the allowlisted channels (A2Z_SLACK_CHANNELS): id, kind msg or mention (for the signed-in person), channel, by, ts, text, unread (always null).',
     schema({ channels: { type: 'array', items: string, maxItems: 10 }, limit: { type: 'integer', minimum: 1, maximum: 50 } }), 'ops:slack:read',
     env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, fetchImpl, user, now }) => opsSlackFeed(args, env, { fetchImpl, user, now })),
+  commsRead('ops_slack_channels', 'The Slack channels this connection may read: id and label. From config, no Slack call.',
+    schema({}), 'ops:slack:read', env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, now }) => opsSlackChannels(env, { now })),
   commsRead('ops_conversations', 'Recent SMS and call threads from GoHighLevel: id, name, phone, unread, and events { kind call or msg, dir in or out, status, body, ts, line }.',
     schema({ limit: { type: 'integer', minimum: 1, maximum: 15 } }), 'ops:conv:read', ghlReady, (args, { env, fetchImpl, now }) => opsConversations(args, env, { fetchImpl, now })),
   commsRead('ops_conversation_lines', 'The business phone numbers (name, number) that calls and texts use.',

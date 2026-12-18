@@ -129,7 +129,7 @@ test('roles see the right tools; Ops tools need ops:read and their source', asyn
     assert.ok(!list.includes('a2z_mail_create_draft') && !list.includes('a2z_create_opportunity'));
   }
   assert.ok(!(await names(T.adm, baseEnv)).some(name => name.startsWith('ops_')), 'hidden when the source is not configured');
-  for (const entry of actions.filter(item => item.name.startsWith('ops_') && !/^ops_(slack_feed|conversations|conversation_lines)$/.test(item.name))) {
+  for (const entry of actions.filter(item => item.name.startsWith('ops_') && !/^ops_(slack_feed|slack_channels|conversations|conversation_lines)$/.test(item.name))) {
     assert.equal(entry.scope, 'ops:read'); assert.equal(entry.risk, 'read'); assert.equal(entry.annotations.readOnlyHint, true);
   }
 });
@@ -202,7 +202,7 @@ test('ops_users: shape from the GHL users API; failure is an error', async () =>
   assert.ok(!JSON.stringify(body).includes('ghl-pit-sample-token') && !JSON.stringify(body).includes('example.test') && !JSON.stringify(body).includes('555'));
   const down = await rpc(T.view, 'tools/call', { name: 'ops_users', arguments: {} }, { env, fetchImpl: async () => new Response('x', { status: 401 }) });
   assert.equal(down.body.result.isError, true);
-  assert.equal(down.body.result.content[0].text, 'GHL users is unavailable: HTTP 401.');
+  assert.match(down.body.result.content[0].text, /^GHL users is unavailable: HTTP 401 \(GHL rejected the token for this call: check the private integration has scope users\.readonly and belongs to GHL_LOCATION_ID\)\.$/);
 });
 
 // ---------------- ops_estimating_pipeline ----------------
