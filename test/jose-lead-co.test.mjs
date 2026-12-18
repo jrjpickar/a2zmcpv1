@@ -279,7 +279,13 @@ test('latency: a slow extraction provider on a voice call falls back to pattern 
   const started = await voice(req('start', {}, { 'x-a2z-key': voiceEnv.DASHBOARD_KEY }), context);
   const token = { 'x-a2z-voice': (await started.json()).token };
   const began = performance.now();
-  const reply = await (await ask(req('turn', { id: randomUUID(), text: 'Jose, draft a change order on 234 Test St for the extra back wall', history: [] }, token), context)).json();
+  // AbortSignal.timeout() timers are unref'd, and the mocked fetch holds no socket. Without a ref'd handle the
+  // event loop drains before the 300ms budget fires and the test runner cancels this and every later test.
+  const keepAlive = setInterval(() => {}, 50);
+  let reply;
+  try {
+    reply = await (await ask(req('turn', { id: randomUUID(), text: 'Jose, draft a change order on 234 Test St for the extra back wall', history: [] }, token), context)).json();
+  } finally { clearInterval(keepAlive); }
   assert.equal(reply.provider, 'jose');
   assert.match(reply.answer, /^I'll draft Change Order #1\. The change is: the extra back wall\. Say confirm/);
   assert.ok(performance.now() - began < 3000, 'waited ' + Math.round(performance.now() - began) + 'ms');
