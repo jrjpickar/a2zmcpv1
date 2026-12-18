@@ -51,3 +51,9 @@ test('portal API: Desk failure is a visible error (502), missing config is 503, 
   const unset = createContractsHandler({ env: { ...env, ESTIMATING_URL: '' }, fetchImpl: async () => Response.json({}) });
   assert.equal((await unset(req({ action: 'list', jobId: JOB }))).status, 503);
 });
+
+test('portal API: a Desk link that is not https is refused before it reaches the browser', async () => {
+  const handler = createContractsHandler({ env, fetchImpl: async () => Response.json({ uploadId: '11111111-2222-3333-4444-555555555555', putUrl: 'javascript:alert(1)', headers: {} }) });
+  const out = await handler(req(begin));
+  assert.equal(out.status, 502); assert.match((await out.json()).error, /unusable link/);
+});

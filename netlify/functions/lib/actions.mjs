@@ -20,7 +20,7 @@ import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, o
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
 export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
-  'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'ops:contract:write'];
+  'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
 // dispatcher and estimator never get mail:draft or desk:write. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
 export const ROLES = Object.freeze({
@@ -240,7 +240,7 @@ const bookFields = {
   crewSize: { type: 'integer', minimum: 1, maximum: 30 }, monetaryValue: { type: 'number', minimum: 0, description: 'Job value in dollars' },
   scopeOfWork: { type: 'string', maxLength: 2000 }, assignedUserId: { type: 'string', maxLength: 100, description: 'GHL user id from ops_users. Defaults to the signed-in person.' },
 };
-const bookRequired = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndTime', 'paymentTerms', 'crewSize'];
+const bookRequired = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndTime', 'paymentTerms', 'crewSize', 'monetaryValue'];
 const jobIdArg = { type: 'string', pattern: '^[A-Za-z0-9]{10,40}$', maxLength: 40, description: 'GHL opportunity id of the job' };
 const contractRead = (name, description, inputSchema, run) => ({
   name, description: description + ' Read only. A source failure is an error, never an empty list.',

@@ -36,7 +36,10 @@ export function createContractsHandler({ env = process.env, fetchImpl = fetch } 
       send.uploadId = body.uploadId;
     } else if (body.action !== 'list') return json({ error: 'Unknown action.' }, 400);
     try {
-      return json(await deskContract(body.action, send, { id: 'admin-session', display: 'Admin' }, env, fetchImpl));
+      const result = await deskContract(body.action, send, { id: 'admin-session', display: 'Admin' }, env, fetchImpl);
+      // The browser will PUT to or open these. They must be https links.
+      for (const field of ['putUrl', 'url']) if (field in result && !/^https:\/\//.test(String(result[field]))) throw new ExposedError('The Estimating Desk returned an unusable link.');
+      return json(result);
     } catch (error) {
       if (error instanceof MissingConfiguration) return json({ error: 'Contract storage is not configured.' }, 503);
       return json({ error: error instanceof ExposedError ? error.message : 'Contract storage is unavailable.' }, 502);

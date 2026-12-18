@@ -14,14 +14,14 @@
 Because the schedule is now owed after the lock, `scheduleSavedAt: null` on a locked job means "schedule still owed".
 
 ## dispatch_book_preview (scope `ops:dispatch:write`, read only)
-Args: `firstName, lastName, clientPhone, jobAddress, reportDate, reportTime, reportEndTime, paymentTerms (net-1|7|30|45|60), crewSize 1-30` required; `reportEndDate, monetaryValue, scopeOfWork, assignedUserId` optional (`assignedUserId` defaults to the signed-in person's GHL user).
+Args: `firstName, lastName, clientPhone, jobAddress, reportDate, reportTime, reportEndTime, paymentTerms (net-1|7|30|45|60), crewSize 1-30` required; `monetaryValue` (dollars, 0 or more) is required too; `reportEndDate, scopeOfWork, assignedUserId` optional (`assignedUserId` defaults to the signed-in person's GHL user).
 Result: `{ ok, written: false, kind: "labor", booking (phone masked), warnings: [{confirm, message}], confirmToken, sendReady, next }`.
-Warnings the board will stop on: value missing, 0 or 10000+ (`confirmValue`), date in the past or over 4 months out (`confirmDate`). A duplicate job at the same address and date is found by the board at confirm time (`confirmDuplicate`).
+Warnings the board will stop on: value 0 or 10000+ (`confirmValue`), date in the past or over 4 months out (`confirmDate`). A duplicate job at the same address and date is found by the board at confirm time (`confirmDuplicate`).
 
 ## dispatch_book_confirm (scope `ops:dispatch:write`, write)
 Hidden and refused unless `MCP_SEND=on`, `DISPATCH_URL` and `DISPATCH_WRITE_TOKEN` are set.
 Args: the same details, `confirmToken` from the preview, and `confirmValue|confirmDate|confirmDuplicate` only for warnings the person saw.
-Posts to the board's `POST /api/job-action` with `Authorization: Bearer DISPATCH_WRITE_TOKEN`. The request id is derived from the person and the details, so a retry cannot book twice.
+Posts to the board's `POST /api/job-action` with `Authorization: Bearer DISPATCH_WRITE_TOKEN`. The request id is derived from the person and the details, so a retry cannot book twice. `confirmToken` binds the confirm to the previewed details; it is not a secret or an approval. The board's error text (a duplicate-address message can name the existing job) is passed to the caller.
 Result: `{ ok, written: true, kind: "labor", jobId|null, duplicate, ownerAssignment|null, next }`. Name, phone and address are not returned or audited.
 
 ## contract_job_status (scope `ops:contract:read`)

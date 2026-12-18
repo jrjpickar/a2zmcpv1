@@ -130,3 +130,20 @@ test('tool registry: booking and contract tools, scopes, read-only hints', () =>
   assert.equal(by('dispatch_book_preview').enabled({}), false);
   assert.ok(ROLES.dispatcher.includes('ops:dispatch:write') && !ROLES.estimator.includes('ops:dispatch:write') && !ROLES.viewer.includes('ops:contract:read'));
 });
+
+test('review fixes: impossible dates, bad assignedUserId and a missing value are rejected, not guessed', () => {
+  for (const reportDate of ['2026-02-31', '2026-13-01', '2026-12-32']) assert.throws(() => dispatchBookPreview({ ...args, reportDate, reportEndDate: reportDate }, env, { user, now: NOW }), /real date/);
+  for (const assignedUserId of [123, {}, 'a b', 'x'.repeat(101), '']) assert.throws(() => dispatchBookPreview({ ...args, assignedUserId }, env, { user, now: NOW }), /assignedUserId/, String(assignedUserId));
+  assert.throws(() => dispatchBookPreview({ ...args, monetaryValue: undefined }, env, { user, now: NOW }), /monetaryValue is required/);
+  assert.throws(() => dispatchBookPreview({ ...args, monetaryValue: null }, env, { user, now: NOW }), /monetaryValue is required/);
+  assert.equal(dispatchBookPreview({ ...args, assignedUserId: ' ghl-other ' }, env, { user, now: NOW }).booking.assignedUserId, 'ghl-other');
+  assert.ok(!actions.some(entry => entry.scope === 'ops:contract:write'));
+});
+
+test('value 0 forwards confirmedOpportunityValue 0 once confirmValue is set', async () => {
+  const zero = { ...args, monetaryValue: 0 };
+  const token = dispatchBookPreview(zero, env, { user, now: NOW }).confirmToken;
+  let body;
+  await dispatchBookConfirm({ ...zero, confirmToken: token, confirmValue: true }, env, { user, now: NOW, fetchImpl: async (u, init) => { body = JSON.parse(init.body); return Response.json({ opportunityId: JOB }); } });
+  assert.equal(body.confirmedOpportunityValue, 0); assert.equal(body.monetaryValue, 0);
+});

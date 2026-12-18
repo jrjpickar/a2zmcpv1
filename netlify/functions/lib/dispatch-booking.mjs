@@ -5,7 +5,9 @@
 //                          POST /api/job-action, so its guard rails (duplicate address check, value and date confirms, one creation per requestId) still run.
 // Contract (Demo) jobs are NOT booked here: the board refuses them and they come from the Desk and GHL (won stage). Use contract_job_status for those.
 // requestId is derived from the signed-in person and the details, so a retry of the same booking is a no-op on the board (same fingerprint).
-// The audit line holds a short hash only. Name, phone and address never reach it or the result.
+// The audit line holds a short hash only. Name, phone and address never reach it or the audit line, and the result masks them.
+// Note: confirmToken only BINDS the confirm to the previewed details. It is not a secret and not an approval: the gates are the scope, MCP_SEND=on,
+// the board's own checks, and whoever (Donut, a person) chooses to call confirm. Board error text (e.g. a duplicate-address message) may name the existing job to the caller.
 import { createHash } from 'node:crypto';
 import { ExposedError, MissingConfiguration } from './http.mjs';
 
@@ -29,7 +31,8 @@ function phone(value) {
   return '+1' + ten;
 }
 const ymd = (value, name) => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value + 'T00:00:00Z'))) throw new RangeError(name + ' must be YYYY-MM-DD');
+  const real = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value + 'T00:00:00Z')) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+  if (!real) throw new RangeError(name + ' must be a real date, YYYY-MM-DD');
   return value;
 };
 const hm = (value, name) => {
@@ -45,12 +48,13 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
   if (!Number.isInteger(crew) || crew < 1 || crew > 30) throw new RangeError('crewSize must be a whole number from 1 to 30');
   if (!PAYMENT_TERMS.includes(args.paymentTerms)) throw new RangeError('paymentTerms must be one of ' + PAYMENT_TERMS.join(', '));
   const value = args.monetaryValue;
-  if (value !== undefined && value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) throw new RangeError('monetaryValue must be a number, 0 or more');
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError('monetaryValue is required: the job value in dollars, 0 or more (the board will not book without one)');
   const reportDate = ymd(args.reportDate, 'reportDate'), reportTime = hm(args.reportTime, 'reportTime');
   const reportEndDate = args.reportEndDate === undefined ? reportDate : ymd(args.reportEndDate, 'reportEndDate');
   const reportEndTime = hm(args.reportEndTime, 'reportEndTime');
   if (reportEndDate + 'T' + reportEndTime <= reportDate + 'T' + reportTime) throw new RangeError('The end must be after the start');
-  const assignedUserId = args.assignedUserId?.trim?.() || user?.ghlUserId || '';
+  if (args.assignedUserId !== undefined && (typeof args.assignedUserId !== 'string' || !/^[\w-]{1,100}$/.test(args.assignedUserId.trim()))) throw new RangeError('assignedUserId must be a GHL user id (letters, digits, - or _)');
+  const assignedUserId = args.assignedUserId?.trim() || user?.ghlUserId || '';
   if (!assignedUserId) throw new RangeError('assignedUserId is required (a GHL user id from ops_users) when the signed-in person has no linked GHL user');
   return {
     firstName: text(args.firstName, 'firstName', 80), lastName: text(args.lastName, 'lastName', 80), clientPhone: phone(args.clientPhone),
@@ -64,7 +68,7 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
 export function warningsFor(booking, now) {
   const out = [];
   const value = booking.monetaryValue;
-  if (value === null || value === 0 || value >= 10000) out.push({ confirm: 'confirmValue', message: value === null ? 'No job value. The board needs one.' : 'Job value is ' + value + '. Confirm it is right.' });
+  if (value === 0 || value >= 10000) out.push({ confirm: 'confirmValue', message: 'Job value is ' + value + '. Confirm it is right.' });
   const today = pacificYmd(now);
   if (booking.reportDate < today) out.push({ confirm: 'confirmDate', message: 'Report date ' + booking.reportDate + ' is in the past.' });
   else if (booking.reportDate > pacificYmd(now + 120 * 864e5)) out.push({ confirm: 'confirmDate', message: 'Report date ' + booking.reportDate + ' is more than 4 months out. Check the year.' });
@@ -95,7 +99,7 @@ export async function dispatchBookConfirm(args, env, { user, fetchImpl = fetch, 
   const confirms = {};
   for (const key of CONFIRMS) if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new RangeError(key + ' must be true or false');
   for (const warning of warningsFor(booking, now)) if (args[warning.confirm] !== true) throw new RangeError('Not confirmed: ' + warning.message + ' Set ' + warning.confirm + ' to true.');
-  if (booking.monetaryValue !== null && args.confirmValue === true) confirms.confirmedOpportunityValue = booking.monetaryValue;
+  if (args.confirmValue === true) confirms.confirmedOpportunityValue = booking.monetaryValue;
   if (args.confirmDate === true) confirms.confirmedReportDate = booking.reportDate;
   if (args.confirmDuplicate === true) confirms.confirmedDuplicate = true;
   note?.({ hash: sha(token).slice(0, 8) });

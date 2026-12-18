@@ -10,6 +10,7 @@ async function api(body) {
   if (!response.ok) throw new Error(data.error || 'Request failed (' + response.status + ').');
   return data;
 }
+const secure = value => { try { return new URL(value).protocol === 'https:'; } catch { return false; } };
 const jobId = () => { const value = job.value.trim(); if (!/^[A-Za-z0-9]{10,40}$/.test(value)) throw new Error('Enter the GHL opportunity id of the contract job.'); return value; };
 
 async function show() {
@@ -23,7 +24,7 @@ async function show() {
     item.textContent = (row.fileName || 'file') + ' · ' + (Number.isFinite(row.size) ? Math.ceil(row.size / 1024) + ' KB' : '') + ' · ' + (row.uploadedAt ? new Date(row.uploadedAt).toLocaleString() : '');
     const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Open';
     open.addEventListener('click', async () => {
-      try { const link = await api({ action: 'link', jobId: jobId(), uploadId: row.id }); window.open(link.url, '_blank', 'noopener,noreferrer'); }
+      try { const link = await api({ action: 'link', jobId: jobId(), uploadId: row.id }); if (!secure(link.url)) throw new Error('Unusable link.'); window.open(link.url, '_blank', 'noopener,noreferrer'); }
       catch (error) { say(error.message, true); }
     });
     item.append(open); list.append(item);
@@ -41,6 +42,7 @@ form.addEventListener('submit', async event => {
     const id = jobId();
     say('Preparing upload...');
     const begin = await api({ action: 'begin', jobId: id, fileName: picked.name, contentType: type, size: picked.size });
+    if (!secure(begin.putUrl)) throw new Error('Unusable upload link.');
     say('Uploading ' + picked.name + '...');
     const put = await fetch(begin.putUrl, { method: 'PUT', headers: begin.headers || {}, body: picked, signal: AbortSignal.timeout(300000) });
     if (!put.ok) throw new Error('The upload to storage failed (' + put.status + '). Nothing was saved.');
