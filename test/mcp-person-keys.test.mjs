@@ -71,7 +71,7 @@ test('one key signs a person in: roles combine, identity comes from the director
   const { openStore } = setup(); const e = env();
   const { key } = await make(e, openStore, { roles: ['dispatcher', 'estimator'] });
   const who = (await rpc(e, openStore, key, 'tools/call', { name: 'whoami', arguments: {} })).body.result.structuredContent;
-  assert.deepEqual(who, { id: 'u_bbbbbbbbbb', display: 'Dana (sample)', role: 'dispatcher', roles: ['dispatcher', 'estimator'], ghlUserId: 'g-dana', slackUserId: 'U0DANA',
+  assert.deepEqual(who, { id: 'u_bbbbbbbbbb', display: 'Dana (sample)', role: 'dispatcher', roles: ['dispatcher', 'estimator'], ghlUserId: 'g-dana', slackUserId: 'U0DANA', slackLinked: false,
     accounts: { estimating: { linked: true, ghlUserId: 'g-dana' }, dispatch: { linked: true, ghlUserId: 'g-dana' }, email: { address: null, source: 'ghl-users', lookup: 'not_configured' } },
     scopes: [...new Set([...ROLES.dispatcher, ...ROLES.estimator])] });
   assert.ok(!who.scopes.includes('mail:draft') && !who.scopes.includes('desk:write') && !who.scopes.includes('mail:read'));

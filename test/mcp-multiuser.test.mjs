@@ -75,9 +75,9 @@ test('expired and revoked tokens get 401; future and date-only expiry still work
 
 test('whoami answers for every caller and holds no secret', async () => {
   const call = token => rpc(token, 'tools/call', { name: 'whoami', arguments: {} }).then(r => r.body.result.structuredContent);
-  assert.deepEqual(await call(T.disp), { id: 'dan', display: 'DAN (sample)', role: 'dispatcher', roles: ['dispatcher'], ghlUserId: 'ghl-d', slackUserId: null,
+  assert.deepEqual(await call(T.disp), { id: 'dan', display: 'DAN (sample)', role: 'dispatcher', roles: ['dispatcher'], ghlUserId: 'ghl-d', slackUserId: null, slackLinked: false,
     accounts: { estimating: { linked: true, ghlUserId: 'ghl-d' }, dispatch: { linked: true, ghlUserId: 'ghl-d' }, email: { address: null, source: 'ghl-users', lookup: 'not_configured' } }, scopes: ROLES.dispatcher });
-  assert.deepEqual(await call(KEY), { id: 'admin-key', display: null, role: null, roles: [], ghlUserId: null, slackUserId: null, accounts: null, scopes: ['*'] });
+  assert.deepEqual(await call(KEY), { id: 'admin-key', display: null, role: null, roles: [], ghlUserId: null, slackUserId: null, slackLinked: false, accounts: null, scopes: ['*'] });
   assert.deepEqual((await call(T.old)).scopes, ['report:read']);
   assert.ok(!JSON.stringify(await call(T.est)).includes(T.est));
 });

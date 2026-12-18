@@ -1,17 +1,18 @@
 // Write tools for the Donut Ops panels: slack_post, slack_reply, sms_send. Donut gates them too (one-time token, Confirm dock).
 // Every rule here is enforced in the MCP, not left to the caller:
-//   - off unless MCP_SEND=on (the tools are hidden and refuse); each tool needs its own write scope (admin only today)
+//   - off unless MCP_SEND=on (the tools are hidden and refuse); each tool needs its own write scope (sms: every role; slack: every role except viewer, and only usable once that person's Slack is linked)
 //   - one recipient or channel per call: no arrays, lists, channel-wide mentions
-//   - Slack: channel id or label must be on the A2Z_SLACK_CHANNELS allowlist
+//   - Slack: channel id or label must be on the A2Z_SLACK_CHANNELS allowlist; sent as the signed-in person (their own user token), never the bot
 //   - SMS: full 10 digit US number, STOP / do-not-disturb check, quiet hours, per-user rate limit, idempotencyKey makes a retry a no-op
 //   - the audit line never holds the body text, the number or a token (mcp.mjs writes it; this module only supplies a short hash prefix)
-// SMS goes through GHL conversations (the number's contact, same GHL_PIT_TOKEN as ops_users). Slack goes through slack.mjs slackApi.
+// SMS goes through GHL conversations (the number's contact, same GHL_PIT_TOKEN as ops_users). Slack goes through slack.mjs slackApi with the person's token.
 // State (rate counters, idempotency records) lives in the JARVIS store. If the store fails, nothing is sent.
 import { createHash } from 'node:crypto';
 import { ExposedError, MissingConfiguration, readJson, required } from './http.mjs';
 import { fail } from './ops-read.mjs';
 import { resolveChannel, slackAllowlist } from './ops-comms.mjs';
 import { slackApi } from './slack.mjs';
+import { readSlackToken } from './slack-user-tokens.mjs';
 
 export const sendEnabled = env => String(env.MCP_SEND ?? '').trim().toLowerCase() === 'on';
 export const RATE = Object.freeze({ perMinute: 6, perHour: 40 });
@@ -33,14 +34,22 @@ function cleanText(value, name, max) {
 const audited = (note, tool, ...parts) => note?.({ hash: sha([tool, ...parts].join('\u0000')).slice(0, 8) });
 
 // ---------------- Slack ----------------
-async function slackSend(env, fetchImpl, payload) {
-  const token = env.SLACK_BOT_TOKEN?.trim();
-  if (!token) throw new ExposedError('Slack is not configured (SLACK_BOT_TOKEN).');
+// Sent as the signed-in person with their own Slack user token (slack-user-tokens.mjs). Never the bot, never a fallback to it.
+// Refused for MCP_KEY and DONUT_KEY (no person), for tokens without a directory person, and for a person whose Slack is not linked.
+const SHARED_CALLERS = new Set(['admin-key', 'owner-key']);
+async function slackSend(env, fetchImpl, payload, { user, openStore }) {
+  if (!user?.id || SHARED_CALLERS.has(user.id)) throw new ExposedError('Slack needs a signed-in person. Shared keys cannot post.');
+  const name = user.display || user.id;
+  let token = null;
+  try { token = openStore ? await readSlackToken(await openStore(), env, user) : null; } catch { token = null; }
+  if (!token) throw new ExposedError('Slack is not linked for ' + name + '. Ask an admin to link it.');
   try {
     const data = await slackApi(token, 'chat.postMessage', { ...payload, link_names: false, unfurl_links: false, unfurl_media: false, parse: 'none' }, fetchImpl);
     return { ok: true, ts: typeof data.ts === 'string' ? data.ts : null };
   } catch (error) {
-    throw new ExposedError(error?.slack ? String(error.message).replace(/^Slack chat\.postMessage failed: /, 'Slack refused the message: ').slice(0, 120) : 'Slack is unavailable.');
+    const reason = error?.slack ? String(error.message).replace(/^Slack chat\.postMessage failed: /, '') : '';
+    if (/^(invalid_auth|token_revoked|token_expired|account_inactive|not_authed)$/.test(reason)) throw new ExposedError('Slack is not linked for ' + name + '. The link was revoked. Ask an admin to link it again.');
+    throw new ExposedError(error?.slack ? ('Slack refused the message: ' + reason).slice(0, 120) : 'Slack is unavailable.');
   }
 }
 function slackCheck(env, args, keys) {
@@ -51,16 +60,16 @@ function slackCheck(env, args, keys) {
   if (BROADCAST.test(body)) throw new RangeError('Channel-wide mentions (@channel, @here, @everyone) are not allowed');
   return { channel, body };
 }
-export async function slackPost(args, env, { fetchImpl = fetch, note } = {}) {
+export async function slackPost(args, env, { fetchImpl = fetch, note, user, openStore } = {}) {
   const { channel, body } = slackCheck(env, args, ['channel', 'text']);
   audited(note, 'slack_post', channel.id, body);
-  return slackSend(env, fetchImpl, { channel: channel.id, text: body });
+  return slackSend(env, fetchImpl, { channel: channel.id, text: body }, { user, openStore });
 }
-export async function slackReply(args, env, { fetchImpl = fetch, note } = {}) {
+export async function slackReply(args, env, { fetchImpl = fetch, note, user, openStore } = {}) {
   const { channel, body } = slackCheck(env, args, ['channel', 'thread_ts', 'text']);
   if (typeof args.thread_ts !== 'string' || !/^\d{10}\.\d{6}$/.test(args.thread_ts)) throw new RangeError('thread_ts must be a Slack message timestamp');
   audited(note, 'slack_reply', channel.id, args.thread_ts, body);
-  return slackSend(env, fetchImpl, { channel: channel.id, text: body, thread_ts: args.thread_ts, reply_broadcast: false });
+  return slackSend(env, fetchImpl, { channel: channel.id, text: body, thread_ts: args.thread_ts, reply_broadcast: false }, { user, openStore });
 }
 
 // ---------------- SMS ----------------
