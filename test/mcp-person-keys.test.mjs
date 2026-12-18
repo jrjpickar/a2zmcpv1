@@ -34,7 +34,7 @@ test('admin makes a key: shown once, only a hash is stored, list never shows it'
   const listed = await (await admin(e, openStore, null, 'GET')).json();
   assert.equal(listed.keys.length, 1);
   assert.ok(!JSON.stringify(listed).includes(made.key) && !JSON.stringify(listed).includes('sha256'));
-  assert.deepEqual(listed.roles, ['viewer', 'dispatcher', 'estimator', 'admin']);
+  assert.deepEqual(listed.roles, ['viewer', 'dispatcher', 'estimator', 'comms', 'admin']);
 });
 
 test('admin rules: bad person, bad roles, bad expiry, shared key after rollout, no origin', async () => {
@@ -71,7 +71,7 @@ test('one key signs a person in: roles combine, identity comes from the director
   const { openStore } = setup(); const e = env();
   const { key } = await make(e, openStore, { roles: ['dispatcher', 'estimator'] });
   const who = (await rpc(e, openStore, key, 'tools/call', { name: 'whoami', arguments: {} })).body.result.structuredContent;
-  assert.deepEqual(who, { id: 'u_bbbbbbbbbb', display: 'Dana (sample)', role: 'dispatcher', roles: ['dispatcher', 'estimator'], ghlUserId: 'g-dana', slackUserId: 'U0DANA',
+  assert.deepEqual(who, { id: 'u_bbbbbbbbbb', display: 'Dana (sample)', role: 'dispatcher', roles: ['dispatcher', 'estimator'], ghlUserId: 'g-dana', slackUserId: 'U0DANA', slackLinked: false,
     accounts: { estimating: { linked: true, ghlUserId: 'g-dana' }, dispatch: { linked: true, ghlUserId: 'g-dana' }, email: { address: null, source: 'ghl-users', lookup: 'not_configured' } },
     scopes: [...new Set([...ROLES.dispatcher, ...ROLES.estimator])] });
   assert.ok(!who.scopes.includes('mail:draft') && !who.scopes.includes('desk:write') && !who.scopes.includes('mail:read'));

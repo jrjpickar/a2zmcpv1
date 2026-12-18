@@ -43,17 +43,20 @@ Add an entry to the `MCP_TOKENS` env var (JSON array, the old entries keep worki
   "user": { "id": "dana", "display": "Dana", "role": "estimator", "ghlUserId": "<her GHL user id>" } }
 ```
 
-- `role`: `viewer`, `dispatcher`, `estimator`, `admin`. If the entry also has `scopes`, those win.
+- `role`: `viewer`, `dispatcher`, `estimator`, `comms`, `admin`. If the entry also has `scopes`, those win.
 - `ghlUserId` (optional): Jose Desk tools act as this person, as before.
 - Revoke: add `"revoked": true`, or delete the entry, and redeploy. Expired or revoked tokens get 401.
 - Offboard also: remove the person from the Desk, Dispatch and GHL as today. MCP only controls MCP access.
 
 | Role | Scopes |
 |---|---|
-| viewer | `report:read`, `ops:read` |
-| dispatcher | `report:read`, `core:read`, `ops:read` |
-| estimator | `report:read`, `core:read`, `desk:read`, `ops:read` |
+| viewer | `report:read`, `ops:read`, `ops:sms:write` |
+| dispatcher | `report:read`, `core:read`, `ops:read`, `ops:slack:write`, `ops:sms:write` |
+| estimator | `report:read`, `core:read`, `desk:read`, `ops:read`, `ops:slack:write`, `ops:sms:write` |
+| comms | `ops:read`, `ops:slack:read`, `ops:conv:read`, `ops:slack:write`, `ops:sms:write` |
 | admin | every scope |
+
+Sends are hidden and refused unless `MCP_SEND=on`. Every role may use `sms_send` (limits are per person). Every role except viewer holds `ops:slack:write`, but `slack_post` and `slack_reply` work only for a person whose Slack is linked (see `docs/slack-as-person.md`).
 
 `dispatcher` and `estimator` do not have `mail:read`, `mail:draft` or `desk:write`. This is tested.
 
@@ -62,12 +65,12 @@ Add an entry to the `MCP_TOKENS` env var (JSON array, the old entries keep worki
 Admin opens **Person keys** in the dashboard settings (next to Jarvis behavior), picks a person from the users list, ticks one or more roles, optionally sets an expiry (default 90 days, max 400) and a label, and presses **Make key**. The key (`a2z_...`) is shown once. Give that one key to the person; the Donut app sends it as `Authorization: Bearer`.
 
 - Stored: SHA-256 of the key only, in the Jarvis store (`config:keys`). Needs no redeploy. Max 5 active keys per person, 500 in all.
-- Identity: the key points at the person's directory record (`users`). Their GHL user id and Slack user id come from there, so Jose Desk tools act as them and nothing is held in the app. `whoami` shows `id, display, role, roles, ghlUserId, slackUserId, scopes`.
+- Identity: the key points at the person's directory record (`users`). Their GHL user id and Slack user id come from there, so Jose Desk tools act as them and nothing is held in the app. `whoami` shows `id, display, role, roles, ghlUserId, slackUserId, slackLinked, accounts, scopes`.
 - Roles: one or more of viewer, dispatcher, estimator, admin. Scopes are the union. Pick viewer or dispatcher or estimator for read-only use. No role except admin has `mail:read`, `mail:draft` or `desk:write`.
 - Revoke: **Revoke** next to the key. Takes effect on the next request. Deactivating the person in the users list also stops all their keys (up to 60 seconds, the directory cache).
 - Who may make keys: same rule as editing users. A named admin once the directory has people. The shared dashboard key only works while the directory is empty or `A2Z_LEGACY_SHARED_KEY=1`.
 - Endpoint: `GET/POST /api/keys` (`{action:'create', uid, roles, expires?, label?}`, `{action:'revoke', id}`).
-- Not built: "native sign-in" means linked identity (the server acts as the person using the directory's GHL and Slack ids). It does not run a Slack or GHL OAuth consent per person.
+- Linked identity: the server acts as the person using the directory's GHL and Slack ids. Slack sends use the person's own Slack user token, linked by an admin (`/api/slack-link`, see `docs/slack-as-person.md`). Not built: the Slack OAuth consent screen itself, and any GHL OAuth per person.
 - `MCP_TOKENS` still works for service tokens and the old format.
 
 ## Account mapping (GHL user id)
