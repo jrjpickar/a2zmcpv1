@@ -109,7 +109,7 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false, unfurl_media: false });
     if (parseMessage(event.text).command === 'admin-link') {
       if (!dm) return say('Request the admin link in a DM.');
-      if (!slackAdmins(await loadDirectory({ env, openStore }), env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
+      if (!slackAdmins(await loadDirectory({ env, openStore, strict: true }), env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
       const { link, error } = await issueAdminLink(store, env, event.user);
       return say(error || '<' + link + '|Open JARVIS Admin> · One use, expires in five minutes.');
     }
@@ -168,7 +168,7 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
   return async function work(event) {
     if (!token || !event) return;
     // Only directory users with a Slack ID, or people in SLACK_ALLOWED_USERS, can use JARVIS.
-    if (!slackAllowed(await loadDirectory({ env, openStore }), env).includes(event.user)) return;
+    if (!slackAllowed(await loadDirectory({ env, openStore, strict: true }), env).includes(event.user)) return;
     if (event.type === 'reaction_added') return handleReaction(event);
     if (event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im' && !event.subtype && !event.bot_id)) return handleMessage(event);
   };

@@ -20,7 +20,7 @@ export function instructionsText(data) {
 
 export function createInstructionsHandler({ env = process.env, openStore = () => openJarvisStore(env) } = {}) {
   return async function handler(request) {
-    const { response } = guard(request, { env, methods: ['GET', 'POST'] });
+    const { response } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
     if (response) return response;
     let store;
     try { store = await openStore(); } catch { return json({ error: 'JARVIS storage is unavailable.' }, 503); }

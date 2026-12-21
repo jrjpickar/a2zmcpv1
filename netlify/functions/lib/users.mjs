@@ -3,7 +3,7 @@
 // Email is out of scope: no email field, no email lookup, and no email module imports this file.
 // Sources: config:users in a2z_jarvis_kv (versioned, edited in the dashboard "Jarvis behavior" panel),
 // then A2Z_USERS (JSON array or object keyed by uid) as a fallback. Cached for 60 s.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export const UID_PATTERN = /^u_[a-z2-7]{10}$/;
 export const UNLINKED_SLACK = 'Your Slack account is not linked to an A2Z user. Ask an admin to add you.';
@@ -12,8 +12,8 @@ export const REVOKED = 'This A2Z user is deactivated. Ask an admin if you need a
 const SLACK_ID = /^[UW][A-Z0-9]{2,20}$/;
 const GHL_ID = /^[\w-]{1,100}$/;
 const ROLE = /^[a-z][a-z0-9-]{0,30}$/;
-const FIELDS = new Set(['uid', 'name', 'ghlUserId', 'slackUserId', 'deskAdmin', 'roles', 'active']);
-const TTL = 60000;
+const FIELDS = new Set(['uid', 'name', 'ghlUserId', 'slackUserId', 'deskAdmin', 'roles', 'active', 'accessManaged', 'accessRevokedAt', 'deactivatedAt']);
+const TTL = 5000;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
 export function newUid(bytes = randomBytes(10)) {
@@ -32,14 +32,16 @@ export function parseUsers(input) {
     const where = 'User ' + (index + 1) + ': ';
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new RangeError(where + 'expected an object.');
     for (const field of Object.keys(entry)) if (!FIELDS.has(field)) throw new RangeError(where + 'unknown field ' + field + '.');
-    const { uid, name, ghlUserId = null, slackUserId = null, deskAdmin = false, roles = [], active = true } = entry;
+    const { uid, name, ghlUserId = null, slackUserId = null, deskAdmin = false, roles = [], active = true, accessManaged, accessRevokedAt, deactivatedAt } = entry;
     if (typeof uid !== 'string' || !UID_PATTERN.test(uid)) throw new RangeError(where + 'uid must be u_ plus 10 lowercase base32 characters.');
     if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new RangeError(where + 'name is required (80 characters max).');
     if (ghlUserId !== null && (typeof ghlUserId !== 'string' || !GHL_ID.test(ghlUserId))) throw new RangeError(where + 'invalid ghlUserId.');
     if (slackUserId !== null && (typeof slackUserId !== 'string' || !SLACK_ID.test(slackUserId))) throw new RangeError(where + 'invalid slackUserId.');
     if (typeof deskAdmin !== 'boolean' || typeof active !== 'boolean') throw new RangeError(where + 'deskAdmin and active must be true or false.');
     if (!Array.isArray(roles) || roles.length > 10 || !roles.every(role => typeof role === 'string' && ROLE.test(role))) throw new RangeError(where + 'roles must be a list of short lowercase names.');
-    const user = { uid, name: name.trim(), ghlUserId, slackUserId, deskAdmin, roles: [...new Set(roles)], active };
+    if (accessManaged !== undefined && typeof accessManaged !== 'boolean' || accessRevokedAt !== undefined && (!Number.isSafeInteger(accessRevokedAt) || accessRevokedAt < 0) ||
+        deactivatedAt !== undefined && (!Number.isSafeInteger(deactivatedAt) || deactivatedAt < 0)) throw new RangeError(where + 'invalid access metadata.');
+    const user = { uid, name: name.trim(), ghlUserId, slackUserId, deskAdmin, roles: [...new Set(roles)], active, ...(accessManaged !== undefined && { accessManaged }), ...(accessRevokedAt !== undefined && { accessRevokedAt }), ...(deactivatedAt !== undefined && { deactivatedAt }) };
     for (const field of Object.keys(seen)) {
       if (user[field] === null) continue;
       if (seen[field].has(user[field])) throw new RangeError(where + 'duplicate ' + field + '.');
@@ -49,7 +51,7 @@ export function parseUsers(input) {
   });
 }
 
-export function createDirectory(users = []) {
+export function createDirectory(users = [], configured = users.length > 0, managed = false) {
   const index = field => new Map(users.filter(user => user[field]).map(user => [user[field], user]));
   const byUid = index('uid'), bySlack = index('slackUserId'), byGhl = index('ghlUserId');
   const live = user => (user?.active ? user : null);
@@ -59,7 +61,9 @@ export function createDirectory(users = []) {
     revokedSlack: id => bySlack.get(id)?.active === false,
     activeAdmins: () => users.filter(user => user.active && user.roles.includes('admin')),
     users,
-    empty: users.length === 0,
+    empty: users.length === 0, configured, managed,
+    knownSlack: id => bySlack.get(id) || null,
+    knownGhl: id => byGhl.get(id) || null,
     userByUid: id => live(byUid.get(id)),
     userBySlack: id => live(bySlack.get(id)),
     userByGhl: id => live(byGhl.get(id)),
@@ -68,31 +72,75 @@ export function createDirectory(users = []) {
   };
 }
 
-let cache = null;
-export const clearUsersCache = () => { cache = null; };
+let caches = new WeakMap();
+export const clearUsersCache = () => { caches = new WeakMap(); };
 
-function fromEnv(env) {
+export function usersFromEnv(env) {
   const text = env.A2Z_USERS?.trim();
   if (!text) return [];
   try { return parseUsers(JSON.parse(text)); }
   catch { console.error('A2Z_USERS is invalid. Using no env users.'); return []; }
 }
 
-export async function loadDirectory({ env = process.env, openStore, now = Date.now() } = {}) {
-  const signature = env.A2Z_USERS || '';
-  if (cache && cache.until > now && cache.signature === signature) return cache.directory;
-  let users = null;
-  if (openStore) {
-    try {
-      const value = (await (await openStore()).getWithMetadata('config:users'))?.data?.versions?.[0]?.value;
-      if (value && Object.keys(value).length) users = parseUsers(value);
-    } catch (error) {
-      console.error(error instanceof RangeError ? 'config:users is invalid. Using A2Z_USERS.' : 'config:users is unavailable. Using A2Z_USERS.');
-    }
+// Initial admin editor migration: preserve legacy individual access before the directory becomes authoritative.
+export function initialUsers(env, existing = usersFromEnv(env)) {
+  const split = value => String(value || '').split(/[\s,]+/).filter(Boolean);
+  const ghl = split(env.GHL_MARKETPLACE_ALLOWED_USERS).filter(id => GHL_ID.test(id));
+  const slack = split(env.SLACK_ALLOWED_USERS).filter(id => SLACK_ID.test(id));
+  const admin = new Set(split(env.GHL_MARKETPLACE_ADMIN_USERS));
+  const mail = new Set(split(env.GHL_MARKETPLACE_MAIL_USERS));
+  const slackAdmin = new Set(split(env.A2Z_SLACK_ADMIN_USERS));
+  let links = {};
+  try { links = JSON.parse(env.VOICE_SLACK_LINKS || '{}') || {}; } catch { /* unmapped accounts can be linked manually */ }
+  const id = value => newUid(createHash('sha256').update(value).digest());
+  const people = existing.map(user => ({ ...user }));
+  for (const ghlUserId of ghl) {
+    if (people.some(user => user.ghlUserId === ghlUserId)) continue;
+    const slackUserId = slack.find(user => Object.entries(links).some(([key, value]) => key.split(':')[1] === user && value === ghlUserId)) || null;
+    const linked = slackUserId && people.find(user => user.slackUserId === slackUserId);
+    const roles = [...(admin.has(ghlUserId) || slackAdmin.has(slackUserId) ? ['admin'] : []), ...(mail.has(ghlUserId) ? ['mailbox'] : [])];
+    if (linked && !linked.ghlUserId) {
+      linked.ghlUserId = ghlUserId;
+      if (!linked.accessManaged) {
+        linked.roles = [...new Set([...(linked.roles || []), ...roles])];
+        linked.deskAdmin ||= admin.has(ghlUserId);
+      }
+    } else people.push({ uid: id('ghl:' + ghlUserId), name: ghlUserId, ghlUserId, slackUserId: linked ? null : slackUserId,
+      active: true, deskAdmin: admin.has(ghlUserId), roles });
   }
-  const directory = createDirectory(users || fromEnv(env));
-  cache = { until: now + TTL, signature, directory };
-  return directory;
+  for (const slackUserId of slack) if (!people.some(user => user.slackUserId === slackUserId)) people.push({ uid: id('slack:' + slackUserId), name: slackUserId, slackUserId, active: true, roles: slackAdmin.has(slackUserId) ? ['admin'] : [] });
+  return parseUsers(people);
+}
+
+export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false } = {}) {
+  const signature = env.A2Z_USERS || '';
+  const previous = caches.get(env);
+  const matches = previous?.signature === signature && previous.hasStore === Boolean(openStore);
+  if (matches && previous.until > now && previous.error && strict) throw previous.error;
+  if (matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
+  if (matches && previous.pending && (!strict || previous.strict)) return previous.pending;
+  const entry = { signature, hasStore: Boolean(openStore), strict, verified: true };
+  entry.pending = (async () => {
+    let users = null, managed = false;
+    if (openStore) {
+      try {
+        const state = (await (await openStore()).getWithMetadata('config:users'))?.data;
+        const value = state?.versions?.[0]?.value;
+        if (value !== undefined && value !== null) { users = parseUsers(value); managed = state.managed === true; }
+      } catch (error) {
+        entry.verified = false;
+        if (strict) { entry.error = error; entry.until = now + 1000; throw error; }
+        console.error(error instanceof RangeError ? 'config:users is invalid. Using A2Z_USERS.' : 'config:users is unavailable. Using A2Z_USERS.');
+      }
+    }
+    entry.directory = createDirectory(users || usersFromEnv(env), users !== null || Boolean(signature), managed);
+    entry.until = now + TTL;
+    return entry.directory;
+  })();
+  caches.set(env, entry);
+  try { return await entry.pending; }
+  finally { entry.pending = null; }
+
 }
 
 // Once the directory has users, the shared dashboard key no longer stands in for a person on Desk actions and voice.
@@ -102,11 +150,11 @@ export const sharedKeyAllowed = (directory, env) => directory.empty || env.A2Z_L
 const envIds = value => (value || '').split(/[\s,]+/).filter(id => SLACK_ID.test(id));
 
 // Slack users who may talk to JARVIS: directory users with a Slack ID, plus SLACK_ALLOWED_USERS (unlinked, read only).
-export const slackAllowed = (directory, env) => [...new Set([...directory.slackUsers(), ...envIds(env.SLACK_ALLOWED_USERS)])];
+export const slackAllowed = (directory, env) => directory.managed ? directory.slackUsers() : [...new Set([...directory.slackUsers(), ...envIds(env.SLACK_ALLOWED_USERS).filter(id => !directory.knownSlack(id) || directory.userBySlack(id))])];
 
 // Slack users who may request an admin link. The directory decides once it has users; until then the env lists do.
 export function slackAdmins(directory, env) {
-  if (!directory.empty) return directory.slackAdmins();
+  if (directory.managed || !directory.empty) return directory.slackAdmins();
   const allowed = envIds(env.SLACK_ALLOWED_USERS);
   return envIds(env.A2Z_SLACK_ADMIN_USERS).filter(id => allowed.includes(id));
 }

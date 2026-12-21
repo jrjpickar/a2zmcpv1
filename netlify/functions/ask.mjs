@@ -1,5 +1,5 @@
 import { voice } from './voice.mjs';
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { report } from './lib/report.mjs';
 import { ask } from './lib/groq.mjs';
@@ -12,7 +12,7 @@ export default async (request, context = {}) => {
   if (request.headers.has('x-a2z-voice')) return voice(request, context, true);
   const { env = process.env, fetchImpl = fetch, store, alertSettingsStore = store } = context;
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
-  const access = dashboardAccess(request, env);
+  const access = (await verifiedDashboardAccess(request, env, context.openStore));
   if (!access) return json({ error: 'Dashboard key required' }, 401);
   try {
     const text = await request.text();

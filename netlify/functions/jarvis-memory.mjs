@@ -43,7 +43,7 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
 
   return async function handler(request) {
     const url = new URL(request.url);
-    const { access, response } = guard(request, { env, methods: ['GET', 'POST'] });
+    const { access, response } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
     if (response) return response;
     let command;
     if (request.method === 'POST') {

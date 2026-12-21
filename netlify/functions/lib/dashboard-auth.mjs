@@ -1,21 +1,27 @@
-import { adminSessionAuthorized } from './admin-session.mjs';
+import { loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
+import { openJarvisStore } from './jarvis-store.mjs';
+import { adminSessionIdentity } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { authorized } from './http.mjs';
 
 const lifetimeSeconds = 900;
 const list = value => (value || '').split(',').map(item => item.trim()).filter(Boolean);
 
-export function marketplaceIdentity(user, env) {
+export function marketplaceIdentity(user, env, directory) {
   if (!env.GHL_APP_SHARED_SECRET || !env.GHL_SESSION_SECRET || env.GHL_SESSION_SECRET.length < 32 ||
       !env.GHL_MARKETPLACE_COMPANY_ID || !env.GHL_LOCATION_ID || typeof user?.userId !== 'string' ||
       user.companyId !== env.GHL_MARKETPLACE_COMPANY_ID || user.activeLocation !== env.GHL_LOCATION_ID ||
-      !list(env.GHL_MARKETPLACE_ALLOWED_USERS).includes(user.userId)) return null;
+      !user.userId) return null;
+  const known = directory?.knownGhl(user.userId);
+  if (known && !known.active) return null;
+  if (directory?.managed ? !known : !list(env.GHL_MARKETPLACE_ALLOWED_USERS).includes(user.userId)) return null;
+  const person = known;
   return {
     userId: user.userId,
     companyId: user.companyId,
     activeLocation: user.activeLocation,
-    mailbox: list(env.GHL_MARKETPLACE_MAIL_USERS).includes(user.userId),
-    admin: list(env.GHL_MARKETPLACE_ADMIN_USERS).includes(user.userId),
+    mailbox: person?.accessManaged ? person.roles.includes('mailbox') : Boolean(person?.roles.includes('mailbox') || list(env.GHL_MARKETPLACE_MAIL_USERS).includes(user.userId)),
+    admin: person?.accessManaged ? person.roles.includes('admin') : Boolean(person?.roles.includes('admin') || list(env.GHL_MARKETPLACE_ADMIN_USERS).includes(user.userId)),
   };
 }
 
@@ -43,11 +49,11 @@ function sign(payload, secret) {
 export function createMarketplaceSession(identity, env, now = Date.now()) {
   const expires = Math.floor(now / 1000) + lifetimeSeconds;
   const { userId, companyId, activeLocation } = identity;
-  const payload = Buffer.from(JSON.stringify({ userId, companyId, activeLocation, expires })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ userId, companyId, activeLocation, expires, issuedAt: now })).toString('base64url');
   return { token: payload + '.' + sign(payload, env.GHL_SESSION_SECRET).toString('base64url'), expires };
 }
 
-export function marketplaceSession(request, env = process.env, now = Date.now()) {
+export function marketplaceSession(request, env = process.env, now = Date.now(), directory) {
   const token = request.headers.get('x-a2z-session');
   if (!token || token.length > 2048 || !env.GHL_SESSION_SECRET || env.GHL_SESSION_SECRET.length < 32) return null;
   const match = /^([\w-]+)\.([\w-]{43})$/.exec(token);
@@ -58,7 +64,9 @@ export function marketplaceSession(request, env = process.env, now = Date.now())
   try {
     const user = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (!Number.isSafeInteger(user.expires) || user.expires <= Math.floor(now / 1000)) return null;
-    return marketplaceIdentity(user, env);
+    const person = directory?.userByGhl(user.userId);
+    if (person?.accessRevokedAt && (!Number.isSafeInteger(user.issuedAt) || user.issuedAt < person.accessRevokedAt)) return null;
+    return marketplaceIdentity(user, env, directory);
   } catch {
     return null;
   }
@@ -72,16 +80,34 @@ export const donutKey = env => (/^[0-9a-f]{32,128}$/i.test(env?.DONUT_KEY || '')
 // Admin sessions for the owner are signed with this derived key, so a dashboard-key session can never pass as the owner and the reverse.
 export const ownerSigningKey = env => (donutKey(env) ? 'donut-session:' + donutKey(env) : null);
 
-export function dashboardAccess(request, env = process.env) {
-  if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env);
-  const adminCookie = env.DASHBOARD_KEY?.length >= 24 && adminSessionAuthorized(request, env.DASHBOARD_KEY);
+// A Slack admin cookie is person-bound. It stops working once that person is no longer a Slack admin or was offboarded after it was issued.
+const cookieRevoked = (identity, directory, env) => Boolean(identity?.slackUserId && directory &&
+  (!slackAdmins(directory, env).includes(identity.slackUserId) || (directory.userBySlack(identity.slackUserId)?.accessRevokedAt || 0) > identity.issuedAt));
+
+// Both the dashboard-key and the owner-key admin cookie, verified. Used to decide whether the directory must be loaded.
+export const adminCookies = (request, env) => ({
+  adminCookie: env.DASHBOARD_KEY?.length >= 24 ? adminSessionIdentity(request, env.DASHBOARD_KEY) : null,
+  ownerCookie: ownerSigningKey(env) ? adminSessionIdentity(request, ownerSigningKey(env)) : null,
+});
+
+export function dashboardAccess(request, env = process.env, directory) {
+  if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env, Date.now(), directory);
+  const { adminCookie, ownerCookie } = adminCookies(request, env);
+  const cookieSlack = adminCookie?.slackUserId;
+  if (cookieRevoked(adminCookie, directory, env) || cookieRevoked(ownerCookie, directory, env)) return null;
   const keyed = authorized(request, env.DASHBOARD_KEY, 'x-a2z-key');
   const owner = donutKey(env);
-  if (!adminCookie && !keyed && owner && (authorized(request, owner, 'x-a2z-key') || adminSessionAuthorized(request, ownerSigningKey(env)))) return { admin: true, mailbox: true, donut: true };
+  if (!adminCookie && !keyed && owner && (authorized(request, owner, 'x-a2z-key') || ownerCookie)) return { admin: true, mailbox: true, donut: true };
   if (!adminCookie && !keyed) return null;
   // The Slack worker calls JARVIS with the dashboard key and names the sender. Only a keyed call may name one.
   const slackUserId = keyed && request.headers.get('x-a2z-slack-user');
-  return { admin: true, mailbox: true, ...(/^[UW][A-Z0-9]{2,20}$/.test(slackUserId || '') ? { slackUserId } : {}) };
+  if (slackUserId && directory && !slackAllowed(directory, env).includes(slackUserId)) {
+    // Maintain legacy read-only behavior for unlinked worker requests, but deny explicitly inactive users.
+    if (directory.managed || directory.knownSlack(slackUserId)) return null;
+  }
+  const sender = cookieSlack || slackUserId;
+  const person = sender && directory?.userBySlack(sender);
+  return { admin: true, mailbox: person ? person.roles.includes('mailbox') || (!person.accessManaged && list(env.GHL_MARKETPLACE_MAIL_USERS).includes(person.ghlUserId)) : true, ...(/^[UW][A-Z0-9]{2,20}$/.test(sender || '') ? { slackUserId: sender } : {}) };
 }
 
 
@@ -91,4 +117,16 @@ export function deskActor(access, env) {
   if (access?.userId) return access.userId;
   const userId = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
   return access?.admin && /^[\w-]{1,100}$/.test(userId || '') ? userId : null;
+}
+
+// Load the directory for person-bound credentials. The emergency dashboard key remains a service credential.
+export async function accessDirectory(env, openStore) {
+  const store = openStore || ((env.NETLIFY || env.SUPABASE_URL) ? () => openJarvisStore(env) : undefined);
+  return loadDirectory({ env, openStore: store, strict: Boolean(store) });
+}
+
+export async function verifiedDashboardAccess(request, env = process.env, openStore) {
+  const { adminCookie, ownerCookie } = adminCookies(request, env);
+  if (!request.headers.has('x-a2z-session') && !request.headers.has('x-a2z-slack-user') && !adminCookie?.slackUserId && !ownerCookie?.slackUserId) return dashboardAccess(request, env);
+  try { return dashboardAccess(request, env, await accessDirectory(env, openStore)); } catch { return null; }
 }

@@ -197,7 +197,8 @@ test('Slack: the owner redeeming a Slack admin link gets an owner session; anoth
   assert.deepEqual(withCookie(owner, f.env), { admin: true, mailbox: true, donut: true });
   const other = await f.redeem('U0OTHER');
   assert.equal(other.status, 200);
-  assert.deepEqual(withCookie(other, f.env), { admin: true, mailbox: true });
+  // The Slack admin cookie is person-bound, so it names the admin it was issued to.
+  assert.deepEqual(withCookie(other, f.env), { admin: true, mailbox: true, slackUserId: 'U0OTHER' });
   assert.equal(withCookie(other, f.env).donut, undefined);
 });
 

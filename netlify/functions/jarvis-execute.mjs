@@ -18,7 +18,7 @@ const emptyLog = () => ({ entries: [] });
 export function createExecuteHandler({ env = process.env, openStore = () => openJarvisStore(env), readReport = preset => report({ preset }), run = runPlan } = {}) {
   let running = false;
   return async function handler(request) {
-    const { access, response } = guard(request, { env, methods: ['GET', 'POST'] });
+    const { access, response } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
     if (response) return response;
     if (env.JARVIS_EXECUTE === 'off') return json({ error: 'Execution is disabled (JARVIS_EXECUTE=off).' }, 403);
     if (request.method === 'GET') {

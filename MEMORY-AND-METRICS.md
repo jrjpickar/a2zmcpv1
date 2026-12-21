@@ -68,22 +68,24 @@ In Slack, import the updated app manifest, install or reauthorize the app with t
 Each person has one universal user ID (`uid`): `u_` plus 10 lowercase base32 characters. It never changes and is never reused. Set `active: false` when someone leaves. Email is out of scope: the directory has no email field, and the email app, email MCP and mail tokens work as before.
 
 **Where users live**
-- `config:users` in `a2z_jarvis_kv`. Edit it in the dashboard: Settings, Jarvis behavior, Configuration `users`. "Add user" creates a new `uid`. Saves are versioned (last 20) and take effect within 60 s on Netlify and the VM. No deploy.
-- `A2Z_USERS` env var as a fallback (JSON array, same fields). Used only when `config:users` is empty or invalid.
+- `config:users` in `a2z_jarvis_kv`. Edit it in **Settings → Users and access**. Add user creates a UID, maps Slack and HighLevel IDs, and assigns permissions through a form. Configuration saves are versioned (last 20) and invalidate local caches immediately. Other running instances refresh the directory within 5 seconds. No deployment is required for user changes.
+- `A2Z_USERS` env var as a fallback (JSON array, same fields). Used before a stored directory exists. Access checks fail closed if the authoritative store is unavailable.
 
 **Entry**
 
 ```json
 { "u_abcdefghij": { "name": "Jesse", "ghlUserId": "HighLevel user ID", "slackUserId": "U0BKZQQ68HZ",
-  "deskAdmin": true, "roles": ["admin"], "active": true } }
+  "deskAdmin": true, "roles": ["admin", "mailbox"], "active": true } }
 ```
 
 **Rules**
 - Resolution order: HighLevel sign-in, then the Slack sender, then `ESTIMATING_DASHBOARD_USER_ID` for the dashboard key.
 - Chat history and the Jose pending preview are keyed by `uid`, so Slack, the dashboard and HighLevel share one history.
 - Desk writes need `deskAdmin: true` and the "confirm" step.
-- Slack: directory users with a `slackUserId` can talk to Jose. People only in `SLACK_ALLOWED_USERS` get read-only Jose with no Desk access. Admin links need the `admin` role. While the directory is empty, `SLACK_ALLOWED_USERS` and `A2Z_SLACK_ADMIN_USERS` work as before.
-- Logs show the `uid` only.
+- Slack: directory users with a `slackUserId` can talk to Jose. Admin links need the `admin` role. Legacy environment allowlists remain available before the first directory save. After the first save, Slack and HighLevel access follows active directory mappings. The editor imports existing environment allowlists when no `A2Z_USERS` directory exists.
+- The Offboard user action disables login and Slack/voice access, revokes the person’s MCP credential, and preserves the UID and history. Reactivation requires a fresh session and a newly issued MCP token.
+- Issue or rotate a scoped MCP credential from the user editor. The token is displayed once and only its SHA-256 hash is stored. Keep the full-access MCP service key for service integrations.
+- Logs show the `uid` only. See [production readiness and user administration](docs/MCP-PRODUCTION.md).
 
 **Moving old history**
 - `node server/migrate-user-ids.mjs` reports only. `--apply` copies chats from the HighLevel ID, `dashboard:<HighLevel ID>` and `slack:<Slack ID>` namespaces to the `uid`, then verifies. Old keys stay.

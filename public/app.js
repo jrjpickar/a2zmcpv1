@@ -1,4 +1,4 @@
-import { mountBehavior } from './behavior.mjs';
+import { mountBehavior, mountUsers } from './behavior.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
@@ -324,7 +324,7 @@ function details(tile) {
       ['Make runs to review', number(system.dispatch?.makeRuns30d.bad), 'Dispatch effects awaiting confirmation or with errors in the past 30 days'],
       ['Data feeds'],
       ...Object.entries(system.sources).map(([name, state]) => [sourceNames[name],
-        badge(state.status, state.status === 'ok' ? 'Connected' : state.status === 'setup' ? 'Setup needed' : 'Unavailable'), state.detail]),
+        badge(state.stale ? 'setup' : state.status, state.stale ? 'Stale data' : state.status === 'ok' ? 'Connected' : state.status === 'setup' ? 'Setup needed' : 'Unavailable'), state.stale ? (state.detail || 'Refresh failed') + ' · Last successful read ' + new Date(state.lastSuccessAt).toLocaleString() : state.detail]),
     ]));
     return;
   }
@@ -1421,6 +1421,24 @@ function renderHealth(d) {
     card.append(list);
     box.append(card);
   }
+  if (d.mcp?.tools && Object.keys(d.mcp.tools).length) {
+    const card = node('section', undefined, 'surface rule-group');
+    card.append(node('h2', 'MCP tool performance'));
+    const list = node('div', undefined, 'checks');
+    for (const [name, stats] of Object.entries(d.mcp.tools).sort((a, b) => b[1].calls - a[1].calls)) {
+      const row = node('div', undefined, 'check');
+      const head = node('div', undefined, 'check-head');
+      head.append(node('span', name, 'check-name'), badge(stats.errors ? 'error' : 'ok', stats.errors ? 'Errors' : 'Healthy'));
+      row.append(head);
+      const meta = node('div', undefined, 'check-meta');
+      let count = 0;
+      const bucket = stats.buckets.findIndex(value => (count += value) >= Math.ceil(stats.calls * .95));
+      const p95 = stats.bucketUpperBoundsMs[bucket];
+      for (const value of [stats.calls + ' calls', stats.errors + ' errors', stats.timeouts + ' timeouts', stats.averageMs + ' ms average', p95 === null ? 'p95 > 5 s' : 'p95 ≤ ' + p95 + ' ms']) meta.append(node('span', value));
+      row.append(meta); list.append(row);
+    }
+    card.append(list); box.append(card);
+  }
   const config = $('health-config');
   config.replaceChildren();
   for (const [name, vars] of Object.entries(d.config)) {
@@ -1458,7 +1476,7 @@ mountIntel(intelPanel, authHeaders);
 
 const behaviorPanel = document.createElement('details');
 behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
-  <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option><option>users</option></select></label>
+  <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option></select></label>
     <label>JSON <textarea name="value" rows="8" required></textarea></label>
     <button type="submit">Save</button>
     <button name="newUser" type="button" hidden>Add user</button>
@@ -1468,6 +1486,30 @@ behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
   <p role="status"></p>`;
 $('settings').append(behaviorPanel);
 mountBehavior(behaviorPanel, authHeaders);
+
+const usersPanel = document.createElement('details');
+usersPanel.innerHTML = `<summary>Users and access</summary>
+  <div class="user-admin">
+    <label>Find a user <input name="search" type="search" placeholder="Name, Slack ID or HighLevel ID"></label>
+    <div class="user-admin-list" data-users></div>
+    <div><button type="button" data-add-user>Add user</button> <button type="button" data-refresh-users>Refresh directory</button></div>
+    <small data-directory-version></small>
+    <form hidden><h3 data-user-title></h3>
+      <label>Name <input name="name" required maxlength="80"></label>
+      <label>Slack user ID <input name="slackUserId" placeholder="U… or W…" pattern="[UW][A-Z0-9]{2,20}"></label>
+      <label>HighLevel user ID <input name="ghlUserId" maxlength="100" placeholder="HighLevel user ID"></label>
+      <fieldset><legend>Permissions</legend>
+        <label><input name="admin" type="checkbox"> Administrator</label>
+        <label><input name="mailbox" type="checkbox"> Mailbox access</label>
+        <label><input name="deskAdmin" type="checkbox"> Desk write access</label>
+      </fieldset>
+      <button type="submit">Save user</button> <button type="button" data-toggle-user></button>
+      <p>MCP keys for this person: use <strong>Person keys</strong> below. Offboarding ends every key made before it.</p>
+    </form>
+    <p role="status" aria-live="polite"></p>
+  </div>`;
+$('settings').append(usersPanel);
+mountUsers(usersPanel, authHeaders);
 
 const keysPanel = document.createElement('details');
 keysPanel.innerHTML = `<summary>Person keys</summary>

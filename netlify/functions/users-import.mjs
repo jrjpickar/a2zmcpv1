@@ -8,7 +8,7 @@ import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { applyImport, previewImport } from './lib/ghl-import.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env), fetchImpl = fetch } = {}) => {
-  const { response, access } = guard(request, { env, methods: ['POST'] });
+  const { response, access } = await guard(request, { env, openStore, methods: ['POST'] });
   if (response) return response;
   try {
     const body = await readBody(request, 1000);

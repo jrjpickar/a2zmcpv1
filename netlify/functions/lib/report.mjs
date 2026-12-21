@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { readFile, mkdir, rename, writeFile, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { recordMetrics } from './metric-history.mjs';
 import { ExposedError, number } from './http.mjs';
 import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
@@ -29,8 +31,10 @@ function coreSales(env, today, range) {
   const key = today + '|' + range.from + '|' + range.to;
   const previous = entries.get(key);
   const age = previous?.finishedAt ? Date.now() - previous.finishedAt : null;
-  if (previous && (!previous.finishedAt || age < ttl || previous.refreshing)) return previous.promise;
   const limit = ttl + staleLimit(env);
+  const stale = record => record.promise.then(value => ({ ...value, stale: true, lastSuccessAt: value.checkedAt }));
+  if (previous && (!previous.finishedAt || age < ttl)) return previous.promise;
+  if (previous?.refreshing) return age < limit ? stale(previous) : previous.refreshing;
   for (const [k, v] of entries) if (v.finishedAt && Date.now() - v.finishedAt >= limit) entries.delete(k);
   if (entries.size >= 20) entries.delete(entries.keys().next().value);
   const record = { finishedAt: null, ok: false };
@@ -44,9 +48,9 @@ function coreSales(env, today, range) {
   }).then(result => { record.finishedAt = Date.now(); record.ok = result.status === 'ok'; return result; });
   if (!(previous?.ok && age < limit)) { entries.set(key, record); return record.promise; }
   // Serve the last good read now. The new read takes its place only if it succeeds.
-  previous.refreshing = true;
-  record.promise.then(() => { if (record.ok && entries.get(key) === previous) entries.set(key, record); }).finally(() => { previous.refreshing = false; });
-  return previous.promise;
+  previous.refreshing = record.promise;
+  record.promise.then(() => { if (record.ok && entries.get(key) === previous) entries.set(key, record); }).finally(() => { previous.refreshing = null; });
+  return stale(previous);
 }
 
 function sample(today) {
@@ -131,7 +135,8 @@ async function readSources(env, today) {
     billing: env.DATA_MODE === 'test' ? { status: 'ok', data: {} } : appStore().get(SETTINGS_KEY, { type: 'json' }).then(s => ({ status: 'ok', data: s?.billing || {} })).catch(() => ({ status: 'ok', data: {} })),
     builds: Promise.all(Object.entries(siteKeys).map(async ([name, key]) => [name, await source(() => netlifyDeploy(env, key, signal))])).then(Object.fromEntries),
   };
-  return Object.fromEntries(await Promise.all(Object.entries(tasks).map(async ([name, task]) => [name, await task])));
+  const entries = await Promise.all(Object.entries(tasks).map(async ([name, task]) => [name, await task]));
+  return Object.fromEntries(entries.map(([name, result]) => [name, name === 'builds' ? result : { ...result, checkedAt: result.checkedAt || new Date().toISOString() }]));
 }
 
 // Stale-while-revalidate on the VM (A2Z_STORE_DIR set; REPORT_STALE_MS overrides, 0 turns it off). Past the 90 s
@@ -143,12 +148,90 @@ const staleLimit = env => {
   return env.REPORT_STALE_MS !== undefined && env.REPORT_STALE_MS !== '' && Number.isFinite(set) && set >= 0 ? set : env.A2Z_STORE_DIR ? 600_000 : 0;
 };
 
+// Preserve successful source values on transient failures, including independent deploy checks.
+const transient = state => state?.status === 'error' && !/^Upstream HTTP (?:400|401|403|404|422)$/.test(state.detail || '');
+function keepSource(fresh, old, limit) {
+  const goodAt = old?.lastSuccessAt || old?.checkedAt;
+  if (!transient(fresh) || !old?.data || (old.status !== 'ok' && !old.stale) || !Number.isFinite(Date.parse(goodAt)) || Date.now() - Date.parse(goodAt) >= limit) return fresh;
+  return { ...fresh, data: old.data, stale: true, lastSuccessAt: goodAt };
+}
+function mergeSources(fresh, old, env) {
+  if (!old || !staleLimit(env)) return fresh;
+  const limit = ttl + staleLimit(env);
+  const results = Object.fromEntries(Object.entries(fresh).map(([key, value]) => [key, key === 'builds'
+    ? Object.fromEntries(Object.entries(value).map(([name, result]) => [name, keepSource(result, old.builds?.[name], limit)]))
+    : keepSource(value, old[key], limit)]));
+  if (/^Upstream HTTP (?:401|403)$/.test(fresh.ledger?.detail || '') && results.cash?.stale) results.cash = fresh.cash;
+  return results;
+}
+
+function expireStale(sources, env) {
+  const limit = ttl + staleLimit(env);
+  const expire = value => value?.stale && Date.now() - Date.parse(value.lastSuccessAt) >= limit
+    ? (({ data, stale, ...rest }) => rest)(value) : value;
+  if (!Object.values(sources).some(value => value?.stale && expire(value) !== value) && !Object.values(sources.builds || {}).some(value => expire(value) !== value)) return sources;
+  return Object.fromEntries(Object.entries(sources).map(([key, value]) => [key, key === 'builds'
+    ? Object.fromEntries(Object.entries(value).map(([name, result]) => [name, expire(result)])) : expire(value)]));
+}
+
+// One private snapshot per VM data directory. Reuse only the same configuration and Pacific day.
+const restored = new Map();
+const persistEnabled = env => env.REPORT_PERSIST_CACHE === '1' && env.A2Z_STORE_DIR && env.DATA_MODE !== 'sample';
+const snapshotKey = env => cacheKey(Object.fromEntries(Object.entries(env).filter(([key]) => /^(ESTIMATING_|DISPATCH_|LEDGER_|CASH_|GHL_|CORE_|TWILIO_|MAKE_|NETLIFY_|SUPABASE_|USE_CORE_STORAGE$|DATA_MODE$)/.test(key))));
+const snapshotLimit = 8 * 1024 * 1024;
+const snapshotPath = env => join(env.A2Z_STORE_DIR, 'report-snapshot.json');
+async function restoreSnapshot(env, today) {
+  if (!persistEnabled(env)) return;
+  const key = cacheKey(env);
+  if (cache.has(key)) return;
+  if (!restored.has(key)) restored.set(key, (async () => {
+    try {
+      if ((await stat(snapshotPath(env))).size > snapshotLimit) return;
+      const snapshot = JSON.parse(await readFile(snapshotPath(env), 'utf8'));
+      if (!cache.has(key) && snapshot.version === 1 && snapshot.key === snapshotKey(env) && snapshot.today === today &&
+          Number.isFinite(snapshot.finishedAt) && snapshot.finishedAt <= Date.now() && Date.now() - snapshot.finishedAt < ttl + staleLimit(env) && snapshot.sources?.builds) {
+        cache.set(key, { today, finishedAt: snapshot.finishedAt, promise: Promise.resolve(snapshot.sources), value: snapshot.sources });
+      }
+    } catch { /* Missing, invalid or expired snapshots get a normal source refresh. */ }
+  })());
+  return restored.get(key);
+}
+async function persistSnapshot(env, key, record, sources) {
+  if (!persistEnabled(env) || cache.get(key) !== record) return;
+  const path = snapshotPath(env), temporary = path + '.' + randomUUID();
+  try {
+    await mkdir(env.A2Z_STORE_DIR, { recursive: true, mode: 0o700 });
+    const serialized = JSON.stringify({ version: 1, key: snapshotKey(env), today: record.today, finishedAt: record.finishedAt, sources });
+    if (Buffer.byteLength(serialized) > snapshotLimit) { console.warn('Report snapshot exceeds the size limit.'); return; }
+    await writeFile(temporary, serialized, { mode: 0o600, flag: 'wx' });
+    if (cache.get(key) === record) await rename(temporary, path);
+  } catch { console.warn('Report snapshot unavailable.'); }
+  finally { await rm(temporary, { force: true }).catch(() => {}); }
+}
+
+export function reportReadiness(env = process.env) {
+  if (env.DATA_MODE === 'sample') return { ready: true, ageMs: 0 };
+  const record = cache.get(cacheKey(env));
+  const last = record?.kept || record;
+  const ageMs = last?.finishedAt ? Date.now() - last.finishedAt : null;
+  const configured = ['estimating', 'dispatch', 'ledger'].filter(name => env[name.toUpperCase() + '_URL']);
+  if (useCore(env) || env.GHL_PIT_TOKEN) configured.push('ghl');
+  const required = String(env.MCP_READY_SOURCES ?? configured.join(',')).split(',').map(value => value.trim()).filter(Boolean);
+  const sources = last?.value;
+  const freshEnough = last?.today === day(new Date()) && ageMs !== null && ageMs < ttl + staleLimit(env);
+  const healthy = required.every(name => sources?.[name]?.status === 'ok' && (!sources[name].stale || Date.now() - Date.parse(sources[name].lastSuccessAt) < ttl + staleLimit(env)));
+  return { ready: !required.length || freshEnough && healthy, ageMs };
+}
+
 function startRead(key, env, today, kept) {
   const record = { today, finishedAt: null, kept };
   record.promise = readSources(env, today).then(result => {
+    const sources = mergeSources(result, kept?.value, env);
     record.finishedAt = Date.now();
     record.kept = null;
-    return result;
+    record.value = sources;
+    void persistSnapshot(env, key, record, sources);
+    return sources;
   }).catch(error => {
     if (cache.get(key) === record) {
       if (kept) cache.set(key, kept); else cache.delete(key);
@@ -172,7 +255,7 @@ function cachedSources(env, today, info = {}) {
   info.staleEnabled = stale > 0;
   info.ageMs = age;
   if (previous?.today === today && (!previous.finishedAt || Date.now() - previous.finishedAt < ttl)) {
-    info.state = previous.finishedAt || (previous.kept && usable) ? 'fresh' : 'miss';
+    info.state = previous.finishedAt ? 'fresh' : previous.kept && usable ? 'stale' : 'miss';
     info.missReason = info.state === 'fresh' ? 'none' : 'no_record';
     return previous.kept && usable ? previous.kept.promise : previous.promise;
   }
@@ -187,9 +270,10 @@ function cachedSources(env, today, info = {}) {
 
 // Background warm read for the long-running server. Same single-flight path as a request: a read already in flight
 // for today is joined, never doubled. Resolves when the read lands; callers catch.
-export function refreshReport(env = process.env, now = new Date()) {
+export async function refreshReport(env = process.env, now = new Date()) {
   const key = cacheKey(env);
   const today = day(now);
+  if (persistEnabled(env)) await restoreSnapshot(env, today);
   const previous = cache.get(key);
   if (previous?.today === today && !previous.finishedAt) return previous.promise;
   const base = previous?.kept ?? previous;
@@ -209,24 +293,28 @@ export async function report(input = {}, env = process.env, now = new Date()) {
   const range = rangeFor(input, now);
   const today = day(now);
   const info = {};
-  const sources = await cachedSources(env, today, info);
+  if (persistEnabled(env)) await restoreSnapshot(env, today);
+  const sources = expireStale(await cachedSources(env, today, info), env);
   const t1 = performance.now();
   const memoKey = range.from + '|' + range.to;
   const memoized = !useCore(env) && memos.get(sources)?.get(memoKey);
   const base = memoized || await build(sources, range, today, env, now);
   if (!memoized && !useCore(env)) {
     if (!memos.has(sources)) memos.set(sources, new Map());
-    memos.get(sources).set(memoKey, base);
+    const entries = memos.get(sources);
+    if (entries.size >= 20) entries.delete(entries.keys().next().value);
+    entries.set(memoKey, base);
   }
-  const result = { ...base, generatedAt: now.toISOString() };
+  const result = { ...base, generatedAt: now.toISOString(), cache: { state: info.state, ageMs: info.ageMs } };
   const t2 = performance.now();
   const seen = recorded.get(sources) || recorded.set(sources, new Set()).get(sources);
   const preset = input.from && input.to ? null : input.preset || 'mtd';
   const recordKey = memoKey + '|' + preset;
   if (!seen.has(recordKey)) {
+    if (seen.size >= 200) seen.delete(seen.values().next().value);
     seen.add(recordKey);
     const timestamps = Object.fromEntries(Object.entries(sources).map(([source, state]) => [source,
-      state?.data?.asOf || state?.data?.generatedAt || state?.data?.updatedAt || null]));
+      state?.lastSuccessAt || state?.data?.asOf || state?.data?.generatedAt || state?.data?.updatedAt || null]));
     const write = recordMetrics(result, { env, sourceTimes: timestamps, preset }).catch(() => {
       seen.delete(recordKey);
       console.warn('Metric snapshot unavailable.');
@@ -251,7 +339,7 @@ async function build(sources, range, today, env, now) {
     MONTHLY_CASH_BURN_USD: '29000',
     MAKE_CYCLE_START: today, MAKE_CYCLE_CREDITS: '5500', NETLIFY_CREDITS_REMAINING: '232', NETLIFY_CREDITS_AS_OF: today,
   } : env;
-  const status = ({ status, detail }) => ({ status, detail });
+  const status = ({ status, detail, checkedAt, stale, lastSuccessAt }) => ({ status, detail, checkedAt: checkedAt || null, ...(stale && { stale: true, lastSuccessAt }) });
   // All sales values come from GoHighLevel won opportunities. The Labor pipeline is Labor sales; the rest are pipeline sales.
   const sales = { pipelines: null, labor: null };
   if (ghl.data) {

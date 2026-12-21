@@ -1,7 +1,7 @@
 import { authorized, json } from './lib/http.mjs';
 import { readBody } from './lib/jarvis-http.mjs';
-import { adminOrigin, adminSessionAuthorized, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
-import { donutKey, ownerSigningKey } from './lib/dashboard-auth.mjs';
+import { adminOrigin, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
+import { adminCookies, donutKey, ownerSigningKey } from './lib/dashboard-auth.mjs';
 import { loadDirectory, slackAdmins } from './lib/users.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 
@@ -10,7 +10,16 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     const key = env.DASHBOARD_KEY;
     const origin = new URL(request.url).origin;
     const ownerKey = ownerSigningKey(env);
-    if (request.method === 'GET') return json({ active: Boolean((key?.length >= 24 && adminSessionAuthorized(request, key)) || (ownerKey && adminSessionAuthorized(request, ownerKey))) });
+    if (request.method === 'GET') {
+      const { adminCookie, ownerCookie } = adminCookies(request, env);
+      const identity = adminCookie || ownerCookie;
+      try {
+        if (!identity?.slackUserId) return json({ active: Boolean(identity) });
+        const directory = await loadDirectory({ env, openStore, strict: true });
+        return json({ active: slackAdmins(directory, env).includes(identity.slackUserId) && (directory.userBySlack(identity.slackUserId)?.accessRevokedAt || 0) <= identity.issuedAt });
+      }
+      catch { return json({ active: false }, 503); }
+    }
     if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
     if (origin !== adminOrigin(env) || request.headers.get('origin') !== origin) return json({ error: 'Origin rejected.' }, 403);
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({ error: 'Expected JSON.' }, 415);
@@ -24,13 +33,13 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     }
     if (body?.action !== 'redeem' || !key || key.length < 24) return json({ error: 'Invalid admin request.' }, 400);
     try {
-      const directory = await loadDirectory({ env, openStore });
+      const directory = await loadDirectory({ env, openStore, strict: true });
       const admins = slackAdmins(directory, env);
       // A Slack admin link for the owner (the directory person whose HighLevel ID is the configured Desk operator) signs in as the owner,
       // so Call Jose works from that admin view. Everyone else keeps the dashboard-key session.
       const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
       const isOwner = slackId => Boolean(ownerKey && operator && directory.userBySlack(slackId)?.ghlUserId === operator);
-      const session = await redeemAdminLink(await openStore(), key, body.token, admins, slackId => (isOwner(slackId) ? ownerKey : key));
+      const session = await redeemAdminLink(await openStore(), key, body.token, admins, slackId => (isOwner(slackId) ? ownerKey : key), directory);
       if (session) return json({ active: true }, 200, { 'set-cookie': session });
       return json({ error: 'This link expired or was already used. Ask JARVIS for a new admin link in Slack.' }, 403);
     } catch {

@@ -1,7 +1,8 @@
+import { createDirectory, usersFromEnv } from '../netlify/functions/lib/users.mjs';
+import { accessDirectory } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { voiceLaunchText } from '../netlify/functions/slack-voice.mjs';
 import { digest } from '../netlify/functions/lib/voice/state.mjs';
 import { WebSocket } from 'ws';
-import { loadDirectory } from '../netlify/functions/lib/users.mjs';
 import { createSlackWorker, slackApi } from '../netlify/functions/lib/slack.mjs';
 
 export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebSocketImpl = WebSocket, fetchImpl = fetch }) {
@@ -39,16 +40,18 @@ export function startSlackSocket({ env, openStore, jarvis, memory, execute, WebS
         if (typeof envelope.envelope_id !== 'string') return;
         if (envelope.type === 'slash_commands') {
           const fields = envelope.payload || {};
-          let text = 'This command is unavailable.';
-          try {
-            if (fields.command === '/call-a2z') {
-              text = voiceLaunchText(env, fields, { expires: Date.now() + 120000,
-                id: digest(fields.trigger_id || envelope.envelope_id),
-                directory: await loadDirectory({ env, openStore }).catch(() => null) });
-            }
-          } catch { text = 'Call Brain is unavailable. Check VOICE_ORIGIN on the server.'; }
-          current.send(JSON.stringify({ envelope_id: envelope.envelope_id,
-            payload: { response_type: 'ephemeral', text, unfurl_links: false, unfurl_media: false } }));
+          const sendLaunch = directory => {
+            let text = 'This command is unavailable.';
+            try {
+              if (fields.command === '/call-a2z') text = voiceLaunchText(env, fields, { expires: Date.now() + 120000,
+                id: digest(fields.trigger_id || envelope.envelope_id), directory });
+            } catch { text = 'Call Brain is unavailable. Check VOICE_ORIGIN on the server.'; }
+            current.send(JSON.stringify({ envelope_id: envelope.envelope_id,
+              payload: { response_type: 'ephemeral', text, unfurl_links: false, unfurl_media: false } }));
+          };
+          if (openStore || env.SUPABASE_URL || env.NETLIFY) {
+            void accessDirectory(env, openStore).then(sendLaunch, () => sendLaunch(createDirectory([], true)));
+          } else sendLaunch(createDirectory(usersFromEnv(env), Boolean(env.A2Z_USERS)));
           return;
         }
         const eventId = envelope.payload?.event_id;

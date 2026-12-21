@@ -3,6 +3,7 @@ import { assertJarvisKey } from './jarvis-store.mjs';
 
 export function withMemoryOutbox(remote, disk) {
   const queueKey = 'outbox';
+  const securityKey = key => key === 'config:users' || key.startsWith('admin-link/');
   let pending = Promise.resolve();
   let degraded = false;
   const serial = run => {
@@ -16,6 +17,7 @@ export function withMemoryOutbox(remote, disk) {
     let conflicts = 0;
     while (entries.length) {
       const entry = entries[0];
+      if (securityKey(entry.args[0])) { entries.shift(); await disk.setJSON(queueKey, entries); console.warn('Discarded an obsolete queued security configuration change. Review user access.'); continue; }
       if (entry.method === 'setJSON') {
         const result = await remote.setJSON(...entry.args, entry.id);
         if (!result.modified) {
@@ -36,13 +38,16 @@ export function withMemoryOutbox(remote, disk) {
   }
   const observed = new Map();
   const unavailable = () => Object.assign(new Error('Shared memory is unavailable.'), { status: 503 });
+  const directSecurity = (key, direct, queued) => {
+    assertJarvisKey(key);
+    return securityKey(key) ? direct() : serial(queued);
+  };
   return {
     get degraded() { return degraded; },
     flush: () => serial(async () => {
       try { await replay(); } catch { degraded = true; }
     }),
-    getWithMetadata: (key, options) => serial(async () => {
-      assertJarvisKey(key);
+    getWithMetadata: (key, options) => directSecurity(key, () => remote.getWithMetadata(key, options), async () => {
       try {
         await replay();
         const entry = await remote.getWithMetadata(key, options);
@@ -57,8 +62,7 @@ export function withMemoryOutbox(remote, disk) {
         return mirror.entry;
       }
     }),
-    setJSON: (key, value, condition = {}) => serial(async () => {
-      assertJarvisKey(key);
+    setJSON: (key, value, condition = {}) => directSecurity(key, () => remote.setJSON(key, value, condition), async () => {
       const id = randomUUID();
       try {
         await replay();
@@ -82,8 +86,7 @@ export function withMemoryOutbox(remote, disk) {
         throw unavailable();
       }
     }),
-    delete: key => serial(async () => {
-      assertJarvisKey(key);
+    delete: key => directSecurity(key, () => remote.delete(key), async () => {
       try {
         await replay();
         await remote.delete(key);

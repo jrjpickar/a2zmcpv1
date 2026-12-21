@@ -3,6 +3,7 @@ import { metricHistory, metricHistorySchema } from './metric-history.mjs';
 // One entry per tool: the MCP definition (name, description, annotations, inputSchema, unchanged), a scope,
 // a risk level (read, draft, write), whether MCP lists it, and run(). MCP and JARVIS read the same list.
 // Writes keep the Desk's own preview, hash and idempotency checks; nothing here sends without them.
+import { compact } from './groq.mjs';
 import { report } from './report.mjs';
 import { draftInput, mailFeed } from './mail-feed.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
@@ -43,15 +44,23 @@ const mailRead = (name, description, inputSchema, feed) => ({
 export const actions = [
   {
     name: 'a2z_operating_report',
-    description: 'Read A2Z leads, proposals, jobs won, labor and container sales, won sales by pipeline, workforce, runway and system health.',
+    description: 'Read A2Z leads, proposals, jobs won, labor and container sales, won sales by pipeline, workforce, runway and system health. Set summary=true for a compact report or section for one KPI group.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: { type: 'object', properties: {
       preset: { type: 'string', enum: ['today', 'wtd', 'mtd', '30d', 'ytd'] },
       from: { type: 'string', description: 'Pacific date YYYY-MM-DD. Requires to.' },
       to: { type: 'string', description: 'Pacific date YYYY-MM-DD. Requires from.' },
+      summary: { type: 'boolean' },
+      section: { type: 'string', enum: ['funnel', 'labor', 'containers', 'pipelines', 'workforce', 'runway', 'system'] },
     } },
     scope: 'report:read', risk: 'read', mcp: true, enabled: () => true, meta: reportToolMeta,
-    run: (args, { env }) => report(args, env),
+    run: async (args, { env }) => {
+      const result = await report(args, env);
+      if (!args.section && !args.summary) return result;
+      const common = { range: result.range, mode: result.mode, generatedAt: result.generatedAt, sources: result.system.sources };
+      if (args.section) return { ...common, [args.section]: args.section === 'system' ? result.system : result.kpis[args.section] };
+      return { ...compact(result), ...common };
+    },
   },
   {
     name: 'metric_history', description: 'Read historical A2Z KPI samples and the trend over a date range.',

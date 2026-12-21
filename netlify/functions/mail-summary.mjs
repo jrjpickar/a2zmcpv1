@@ -1,12 +1,12 @@
 import { loadMailFilters } from './mail-filters.mjs';
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { mailSample, summarizePage } from './lib/mail.mjs';
 
 export default async (request, { env = process.env, fetchImpl = fetch, openStore } = {}) => {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
   if (env.DATA_MODE === 'sample') return json(mailSample);
-  const access = dashboardAccess(request, env);
+  const access = (await verifiedDashboardAccess(request, env, openStore));
   if (!access) {
     return json({ error: 'Dashboard key required' }, 401);
   }

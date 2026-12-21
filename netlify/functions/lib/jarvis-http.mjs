@@ -1,11 +1,11 @@
 // Request guards shared by the JARVIS endpoints. Reuses the dashboard access check (x-a2z-key with DASHBOARD_KEY,
 // or a HighLevel session) and requires admin. POST also needs a same-origin Origin header and a JSON body.
-import { dashboardAccess } from './dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './dashboard-auth.mjs';
 import { json } from './http.mjs';
 
-export function guard(request, { env = process.env, methods = ['POST'] } = {}) {
+export async function guard(request, { env = process.env, openStore, methods = ['POST'] } = {}) {
   if (!methods.includes(request.method)) return { response: json({ error: 'Method not allowed.' }, 405, { Allow: methods.join(', ') }) };
-  const access = dashboardAccess(request, env);
+  const access = await verifiedDashboardAccess(request, env, openStore);
   if (!access) return { response: json({ error: 'Dashboard key required' }, 401) };
   if (!access.admin) return { response: json({ error: 'Administrator access required.' }, 403) };
   if (request.method === 'POST') {

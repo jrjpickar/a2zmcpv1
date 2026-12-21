@@ -39,7 +39,7 @@ jobs:
           docker run -d --name a2z-mcp-ci --network none --read-only --tmpfs /tmp --tmpfs /data:mode=0700,uid=1000,gid=1000 -e MCP_AUTH_TOKEN=ci-fixture-key-no-live-access -e DATA_MODE=sample a2z-mcp:ci
           trap 'docker rm -f a2z-mcp-ci >/dev/null' EXIT
           for i in {1..30}; do
-            if docker exec a2z-mcp-ci node -e 'fetch("http://127.0.0.1:8080/health").then(r=>r.json()).then(x=>process.exit(x.status==="ok"?0:1)).catch(()=>process.exit(1))'; then exit 0; fi
+            if docker exec a2z-mcp-ci node -e 'fetch("http://127.0.0.1:8080/ready").then(r=>r.json()).then(x=>process.exit(x.status==="ready"?0:1)).catch(()=>process.exit(1))'; then exit 0; fi
             sleep 1
           done
           docker logs a2z-mcp-ci

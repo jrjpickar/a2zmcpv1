@@ -1,10 +1,12 @@
+import { accessDirectory } from './lib/dashboard-auth.mjs';
+import { resolveActor } from './lib/users.mjs';
 import { guard, readBody } from './lib/jarvis-http.mjs';
 import { json } from './lib/http.mjs';
 import { action } from './lib/actions.mjs';
 
 export function createHandler({ env = process.env, book = body => action('a2z_create_opportunity').run(body, { env }) } = {}) {
-  return async function handler(request) {
-    const { access, response } = guard(request, { env });
+  return async function handler(request, { openStore } = {}) {
+    const { access, response } = await guard(request, { env, openStore });
     if (response) return response;
     let body;
     try {
@@ -16,8 +18,12 @@ export function createHandler({ env = process.env, book = body => action('a2z_cr
     } catch (error) {
       return json({ error: 'Invalid opportunity request.' }, error.status === 413 ? 413 : 400);
     }
+    let who;
+    try { who = resolveActor(access, env, await accessDirectory(env, openStore)); }
+    catch { return json({ error: 'User directory is unavailable.' }, 503); }
+    if (!who.deskAccess?.admin || who.unlinked) return json({ error: 'Desk write access required.' }, 403);
     const { status, data } = await book({
-      dryRun: body.dryRun, args: body.args, actor: access.userId || 'dashboard key',
+      dryRun: body.dryRun, args: body.args, actor: who.deskActor || access.userId || 'dashboard key',
       ...(body.dryRun ? {} : { hash: body.hash, idempotencyKey: body.idempotencyKey }),
     });
     return json(data, status);

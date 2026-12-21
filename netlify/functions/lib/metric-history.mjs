@@ -30,6 +30,7 @@ function collectedKpis(report, sourceTimes, preset) {
   }
   for (const [group, value] of Object.entries(report.kpis || {})) {
     const source = sources[group] || 'report';
+    if (report.system?.sources?.[source]?.stale || (group === 'runway' && report.system?.sources?.cash?.stale)) continue;
     const dims = { ...bounds, sourceTime: sourceTimes[source] || null };
     if (group === 'pipelines') {
       for (const row of value || []) {

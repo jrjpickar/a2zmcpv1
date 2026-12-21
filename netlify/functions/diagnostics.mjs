@@ -1,12 +1,14 @@
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { readiness } from './ready.mjs';
+import { mcpTelemetry } from './lib/mcp-runtime.mjs';
 import { json } from './lib/http.mjs';
 import { diagnostics } from './lib/report.mjs';
 import { alertStore, lastRun, loadSettings, schedulerStatus } from './lib/alerts.mjs';
 
 // GET /api/diagnostics[?fresh=1]. Needs the dashboard key. Shows status, timing and record counts, never secret values.
-export default async (request, { env = process.env, store = alertStore(), fetchImpl = fetch, historyStore } = {}) => {
+export default async (request, { env = process.env, openStore, store = alertStore(), fetchImpl = fetch, historyStore } = {}) => {
   if (request.method !== 'GET') return json({ error: 'GET required' }, 405, { Allow: 'GET' });
-  const access = dashboardAccess(request, env);
+  const access = (await verifiedDashboardAccess(request, env, openStore));
   if (!access) return json({ error: 'Dashboard key required' }, 401);
   if (!access.admin) return json({ error: 'Administrator access required' }, 403);
   try {
@@ -25,7 +27,10 @@ export default async (request, { env = process.env, store = alertStore(), fetchI
       { id: 'alerts', group: 'Services', label: 'Alert scheduler (every 15 min)', ...scheduler, checkedAt: run?.at || null,
         records: { rulesEnabled: rules, webhook: settings?.webhookUrl ? new URL(settings.webhookUrl).host : null, cooldownMinutes: settings?.cooldownMinutes ?? null } },
     );
-    return json(result);
+    const ready = readiness(env, openStore);
+    const mcp = mcpTelemetry();
+    result.checks.push({ id: 'mcp-readiness', group: 'Services', label: 'MCP readiness', status: ready.ready ? 'ok' : ready.checking ? 'setup' : 'error', detail: ready.ready ? 'Ready for tool calls' : ready.checking ? 'Checking dependencies' : 'Dependencies or source cache unavailable', checkedAt: new Date().toISOString(), records: { active: mcp.active, tools: Object.keys(mcp.tools).length } });
+    return json({ ...result, mcp: { ...mcp, readiness: ready } });
   } catch (error) {
     console.error('Diagnostics failed', error);
     return json({ error: 'Diagnostics unavailable' }, 500);

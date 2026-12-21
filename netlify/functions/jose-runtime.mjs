@@ -1,9 +1,9 @@
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { enqueueRelay, readRelayStatus } from './lib/jose-relay.mjs';
 import { json } from './lib/http.mjs';
 
-export default async function handler(request, { env = process.env, fetchImpl = fetch } = {}) {
-  if (!dashboardAccess(request, env)?.admin) return json({ error: 'Admin access required' }, 403);
+export default async function handler(request, { env = process.env, openStore, fetchImpl = fetch } = {}) {
+  if (!(await verifiedDashboardAccess(request, env, openStore))?.admin) return json({ error: 'Admin access required' }, 403);
   if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed' }, 405);
   const origin = request.headers.get('origin');
   if (request.method === 'POST' && origin && origin !== new URL(request.url).origin) {

@@ -27,7 +27,7 @@ export function diagnosticView(data, primary, configuredBackup) {
 
 export default async function diagnostics(request, options = {}) {
   const { env = process.env, openStore = () => openJarvisStore(env) } = options;
-  const { response } = guard(request, { env, methods: ['GET'] });
+  const { response } = await guard(request, { env, openStore, methods: ['GET'] });
   if (response) return response;
   try {
     const store = await openStore();

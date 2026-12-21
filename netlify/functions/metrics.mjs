@@ -1,12 +1,12 @@
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { report } from './lib/report.mjs';
 import { evaluate, loadSettings } from './lib/alerts.mjs';
 import { emailMetrics } from './lib/email-mcp.mjs';
 
-export default async (request, { env = process.env, alertSettingsStore } = {}) => {
+export default async (request, { env = process.env, openStore, alertSettingsStore } = {}) => {
   if (request.method !== 'GET') return json({ error: 'GET required' }, 405, { Allow: 'GET' });
-  const access = dashboardAccess(request, env);
+  const access = (await verifiedDashboardAccess(request, env, openStore));
   if (!access && env.DATA_MODE !== 'sample') {
     return json({ error: 'Dashboard key required' }, 401);
   }
