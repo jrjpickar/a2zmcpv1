@@ -53,8 +53,9 @@ export function writeRefusal(text, intent, { writesOn }) {
   writeRefused: true, suggestedTool: writesOn ? 'jose_desk_preview' : null, suggestedAction: writesOn ? action : null };
 }
 
-async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask }) {
-  const access = { admin: true, mailbox: Boolean(env.MCP_MAIL_TOKEN) };
+async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox }) {
+  // mailbox=false for a person: Jose's mail paths read the default mailbox, which is not theirs.
+  const access = { admin: true, mailbox: mailbox !== false && Boolean(env.MCP_MAIL_TOKEN) };
   const writesOn = env.MCP_DESK_WRITE === 'on' && Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);
   if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
   if (isEmailDraftStart(text)) return { reply: 'I do not draft or send email from this tool. Use the mailbox tools for drafts. I never send email or texts.', writeRefused: true };
@@ -85,7 +86,7 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   return { reply: result.answer };
 }
 
-export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask } = {}) {
+export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox } = {}) {
   const started = performance.now();
   let status = 'ok';
   try {
@@ -99,7 +100,7 @@ export async function joseChat(args, { env, fetchImpl, openStore, actor, caller 
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.')), timeoutMs); });
     let out;
-    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask }), late]); }
+    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask, mailbox }), late]); }
     catch (error) {
       if (error instanceof ExposedError || error instanceof RangeError) throw error;
       if (signal.aborted) throw new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.');

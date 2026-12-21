@@ -1,3 +1,5 @@
+import { assertMailbox } from './caller-mailbox.mjs';
+
 // Client for the A2Z Email app's MCP server (Streamable HTTP, JSON responses).
 // EMAIL_MCP_URL defaults to https://a2zemails.netlify.app/mcp. EMAIL_MCP_API_KEY reads; EMAIL_MCP_WRITE_API_KEY saves drafts.
 // The email app runs its tools in code (no AI), so the orchestrator does the reasoning.
@@ -13,13 +15,14 @@ export function emailMcpUrl(env) {
 }
 
 let counter = 0;
-export async function emailTool(name, args, { env, fetchImpl = fetch, write = false }) {
+// mailbox (optional): the signed-in person's own address. The email app opens that mailbox only and names it in _meta.mailbox.
+export async function emailTool(name, args, { env, fetchImpl = fetch, write = false, mailbox = null }) {
   const token = (write ? env.EMAIL_MCP_WRITE_API_KEY : env.EMAIL_MCP_API_KEY)?.trim();
   const url = emailMcpUrl(env);
   if (!token || !url) throw Object.assign(new Error('The email MCP connection is not configured.'), { mailError: true });
   const response = await fetchImpl(url, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(28000),
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++counter, method: 'tools/call', params: { name, arguments: args ?? {} } }),
   });
   if (response.status === 429) throw Object.assign(new Error('Email rate limit'), { retryAfter: Number(response.headers.get('retry-after')) || 30 });
@@ -27,7 +30,9 @@ export async function emailTool(name, args, { env, fetchImpl = fetch, write = fa
   const data = await response.json();
   if (data.error) throw Object.assign(new Error(data.error.message || 'Email tool error'), { mailError: true });
   if (data.result?.isError) throw Object.assign(new Error(data.result.content?.[0]?.text || 'Email tool error'), { mailError: true });
-  return data.result?.structuredContent ?? JSON.parse(data.result?.content?.[0]?.text || '{}');
+  const result = data.result?.structuredContent ?? JSON.parse(data.result?.content?.[0]?.text || '{}');
+  if (mailbox) assertMailbox(mailbox, result?._meta?.mailbox);
+  return result;
 }
 
 // Email KPIs for the dashboard. Returns null when the email app is unavailable (never zeros).

@@ -14,6 +14,7 @@ import { update } from './jarvis-memory.mjs';
 import { audit } from './intel/safety.mjs';
 import { loadDirectory } from './users.mjs';
 import { configKeys } from './behavior.mjs';
+import { isPersonCaller } from './caller-mailbox.mjs';
 
 const ORIGIN = 'https://a2z.internal';
 const HASH = /^[a-f0-9]{64}$/;
@@ -49,6 +50,21 @@ async function gate(ctx, { write = false } = {}) {
   if (directory.empty && !write) return { actor: env.ESTIMATING_DASHBOARD_USER_ID?.trim() || 'owner-key', directory };
   const { actor } = await operatorFor(env, { person, openStore }, { write });
   return { actor, directory };
+}
+
+// ---- brain_snapshot for named people -------------------------------------------------------------------------------------
+// BRAIN_SNAPSHOT_USERS: comma-separated user directory uids (for example u_abc123) whose own person key may call the read-only
+// brain_snapshot and open its view. Shared keys never qualify; the owner key always does. Unset means owner only, as before.
+export const brainUsers = env => String(env?.BRAIN_SNAPSHOT_USERS || '').split(',').map(value => value.trim()).filter(value => /^[\w.@-]{1,100}$/.test(value));
+export const brainGranted = (env, { user, person, caller } = {}) =>
+  isPersonCaller({ user, person, caller }) && typeof user?.id === 'string' && brainUsers(env).includes(user.id);
+// Run time: the person must also be active in the user directory now. A removed or deactivated person is refused.
+async function brainGate(ctx) {
+  if (ctx.owner === true) return gate(ctx);
+  if (!brainGranted(ctx.env, ctx)) throw new ExposedError('brain_snapshot is not enabled for this key.');
+  let person = null;
+  try { person = (await loadDirectory({ env: ctx.env, openStore: storeOf(ctx), strict: true })).userByUid(ctx.user.id); } catch { person = null; }
+  if (!person) throw new ExposedError('brain_snapshot needs an active person in the user directory.');
 }
 
 // ---- secrets never leave --------------------------------------------------------------------------------------------
@@ -124,6 +140,11 @@ const ownerTool = (name, description, inputSchema, run, extra = {}) => ({
   scope: 'owner:admin', risk: 'read', mcp: true, chatOnly: true, ownerOnly: true, enabled: () => true,
   run: async (args, ctx) => { await gate(ctx); return scrub(await run(args, ctx), ctx.env); }, ...extra,
 });
+// brain_snapshot: the owner key, or a person named in BRAIN_SNAPSHOT_USERS (granted is checked when listing; brainGate again when run).
+const brainTool = (name, description, inputSchema, run, extra = {}) => ({
+  ...ownerTool(name, description, inputSchema, run, extra), description: description + ' Owner key, or a person enabled in BRAIN_SNAPSHOT_USERS.',
+  granted: brainGranted, run: async (args, ctx) => { await brainGate(ctx); return scrub(await run(args, ctx), ctx.env); },
+});
 const section = async work => {
   try { return { status: 'ok', data: await work() }; } catch (error) { return { status: 'unavailable', error: error instanceof ExposedError ? error.message : 'Could not be read.' }; }
 };
@@ -166,7 +187,7 @@ export const donutReads = [
     schema({ view: { type: 'string', enum: INTEL_VIEWS }, q: { type: 'string', maxLength: 300 }, kind: string, status: string, scope: string, id: string }),
     (args, ctx) => admin(ctx, 'intel', { query: args })),
   ownerTool('donut_sandbox_log', 'The JARVIS execution sandbox audit log.', schema(), (_args, ctx) => admin(ctx, 'execute')),
-  ownerTool('brain_snapshot', 'One read-only view of the brain: operating state (KPIs and open alerts), Jose memory (playbook, lessons, company memory, bots) ' +
+  brainTool('brain_snapshot', 'One read-only view of the brain: operating state (KPIs and open alerts), Jose memory (playbook, lessons, company memory, bots) ' +
     'and the Call Brain (voice rules and custom instructions). Each section reports its own status; an unavailable section is not zero.', schema(), async (_args, ctx) => {
     const { env } = ctx;
     const [operating, memory, callBrain] = await Promise.all([

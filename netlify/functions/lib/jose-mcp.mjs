@@ -10,6 +10,7 @@ import { capabilityAnswer, capabilities } from './jose-task.mjs';
 import { ExposedError } from './http.mjs';
 import { loadDirectory, sharedKeyAllowed } from './users.mjs';
 import { joseChat } from './jose-chat.mjs';
+import { isPersonCaller } from './caller-mailbox.mjs';
 
 const string = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -60,6 +61,8 @@ const cleanArgs = (value, max = 4000) => {
 };
 
 const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+// Jose's mail paths use the default mailbox. Only shared keys (MCP_KEY, DONUT_KEY) and service tokens may use them; a person may not.
+const sharedMailbox = ctx => Boolean(ctx.env.MCP_MAIL_TOKEN) && !isPersonCaller(ctx);
 
 export const joseActions = [
   {
@@ -67,10 +70,11 @@ export const joseActions = [
     description: 'What Jose can do on this connection right now, the Desk flow, and the rules for writes. Call this first in a new chat.',
     annotations: { ...hints, openWorldHint: false }, inputSchema: schema({}),
     scope: 'report:read', risk: 'read', mcp: true, chatOnly: true, enabled: env => deskConfigured(env) || edgeConfigured(env),
-    run: async (_args, { env, person, openStore }) => {
+    run: async (_args, ctx) => {
+      const { env, person, openStore } = ctx;
       const canWrite = await operatorFor(env, { person, openStore }, { write: true }).then(() => true, () => false);
       const canRead = canWrite || await operatorFor(env, { person, openStore }).then(() => true, () => false);
-      const access = { admin: canRead, mailbox: Boolean(env.MCP_MAIL_TOKEN) };
+      const access = { admin: canRead, mailbox: sharedMailbox(ctx) };
       const { can, list } = capabilities(env, access);
       return { summary: capabilityAnswer(env, access), can: { ...can, deskWrite: writeOn(env) && canWrite, dashboard: true, chat: canRead }, list: canRead ? [...list, 'answer plain-words questions through jose_chat (read only)'] : list, deskFlow: FLOW_TEXT,
         rules: INSTRUCTIONS, writesEnabled: writeOn(env) && canWrite, writeActions: writeOn(env) && canWrite ? WRITE_ACTIONS : [] };
@@ -86,10 +90,11 @@ export const joseActions = [
       conversationId: { type: 'string', maxLength: 64, description: 'Echoed back. Jose keeps no history between messages, so include needed context in the message.' },
       jobId: { type: 'string', maxLength: 64, description: 'A verified job id from an earlier result, to focus the question' } }, ['message']),
     scope: 'desk:read', risk: 'read', mcp: true, chatOnly: true, enabled: env => deskConfigured(env) || edgeConfigured(env),
-    run: async (args, { env, fetchImpl, person, openStore, caller, chatTest }) => {
+    run: async (args, ctx) => {
+      const { env, fetchImpl, person, openStore, caller, chatTest } = ctx;
       const { actor } = await operatorFor(env, { person, openStore });
       // chatTest is a seam for unit tests (fake reasoning, short timeout). The MCP handler never sets it.
-      return joseChat(args, { env, fetchImpl, openStore, actor, caller, ...chatTest });
+      return joseChat(args, { env, fetchImpl, openStore, actor, caller, mailbox: sharedMailbox(ctx), ...chatTest });
     },
   },
   {
@@ -100,13 +105,14 @@ export const joseActions = [
     inputSchema: schema({ view: { type: 'string', enum: READ_VIEWS, description: 'What to read. Default status.' }, query: { type: 'string', maxLength: 200, description: 'Job name or street address' },
       jobId: { type: 'string', maxLength: 64 }, offset: { type: 'integer', minimum: 0, maximum: 500 }, next: { type: 'boolean', description: 'Add the next step for the stage (status view)' } }),
     scope: 'desk:read', risk: 'read', mcp: true, chatOnly: true, enabled: deskConfigured,
-    run: async (args, { env, fetchImpl, person, openStore }) => {
+    run: async (args, ctx) => {
+      const { env, fetchImpl, person, openStore } = ctx;
       const { actor } = await operatorFor(env, { person, openStore });
       const view = args.view || 'status';
       if (!READ_VIEWS.includes(view)) throw new RangeError('Unknown view.');
       if (!args.query && !args.jobId && !view.startsWith('list_')) throw new RangeError('Give a query (job name or address) or a jobId.');
       const result = await deskRead({ view, ...(args.query ? { query: args.query } : {}), ...(args.jobId ? { jobId: args.jobId } : {}), offset: args.offset || 0, ...(args.next ? { next: true } : {}) },
-        { env, fetchImpl, actor, capabilities: { env, access: { admin: true, mailbox: Boolean(env.MCP_MAIL_TOKEN) } } });
+        { env, fetchImpl, actor, capabilities: { env, access: { admin: true, mailbox: sharedMailbox(ctx) } } });
       return { answer: result.answer, verified: Boolean(result.verified), jobId: result.state?.jobId || null, choices: result.state?.choices || null,
         hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(result.reason ? { reason: result.reason } : {}) };
     },

@@ -1,16 +1,19 @@
+import { assertMailbox } from './caller-mailbox.mjs';
+
 export const commandCenterUrl = 'https://a2zemails.netlify.app/api/mcp/command-center';
 
 const base = new URL('/api/mcp/mail/', commandCenterUrl);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-export async function mailFeed(action, { token, query, draft, fetchImpl = fetch }) {
+// mailbox (optional): the signed-in person's own address. The Inbox opens that mailbox only, and echoes it in X-A2Z-Mailbox.
+export async function mailFeed(action, { token, query, draft, mailbox = null, fetchImpl = fetch }) {
   const url = new URL(action, base);
   for (const [key, value] of Object.entries(query ?? {})) {
     if (value != null) url.searchParams.set(key, value);
   }
   const response = await fetchImpl(url, {
     headers: { Authorization: 'Bearer ' + token, Accept: 'application/json',
-      ...(draft ? { 'Content-Type': 'application/json' } : {}) },
+      ...(draft ? { 'Content-Type': 'application/json' } : {}), ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) },
     method: draft ? 'POST' : 'GET',
     body: draft ? JSON.stringify(draft) : undefined,
     redirect: 'error',
@@ -21,6 +24,15 @@ export async function mailFeed(action, { token, query, draft, fetchImpl = fetch 
     throw Object.assign(new Error('Mailbox rate limit'), { retryAfter: Math.min(120, Math.max(5, delay)) });
   }
   if (!response.ok) {
+    if (mailbox && (response.status === 403 || response.status === 409)) {
+      let code = null;
+      try { code = (await response.json())?.code; } catch { /* not JSON */ }
+      if (code === 'mailbox_switch') {
+        throw Object.assign(new Error(response.status === 409
+          ? 'Your mailbox password is not saved in the Inbox Team access. Ask an admin to save it. Nothing was read.'
+          : 'Your mailbox is not active in the Inbox Team access. Ask an admin to activate it. Nothing was read.'), { mailError: true });
+      }
+    }
     const safeMessages = {
       400: 'The mailbox rejected the request. Check the fields or the saved draft limit.',
       404: 'The message or folder is no longer available.',
@@ -28,6 +40,7 @@ export async function mailFeed(action, { token, query, draft, fetchImpl = fetch 
     };
     throw Object.assign(new Error(safeMessages[response.status] || 'The mailbox feed is unavailable.'), { mailError: true });
   }
+  assertMailbox(mailbox, response.headers.get('x-a2z-mailbox'));
   return response.json();
 }
 

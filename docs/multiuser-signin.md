@@ -73,6 +73,16 @@ Admin opens **Person keys** in the dashboard settings (next to Jarvis behavior),
 - Linked identity: the server acts as the person using the directory's GHL and Slack ids. Slack sends use the person's own Slack user token, linked by an admin (`/api/slack-link`, see `docs/slack-as-person.md`). Not built: the Slack OAuth consent screen itself, and any GHL OAuth per person.
 - `MCP_TOKENS` still works for service tokens and the old format.
 
+## Per-person mailbox
+
+The mail tools (`a2z_mail_*`, `email_*`) use shared server tokens. For a person key the MCP sends `X-A2Z-Mailbox: <their GHL email>`. The Inbox then opens only that mailbox, under its Team access rules, and returns the same mailbox in the reply (`X-A2Z-Mailbox` header, or `_meta.mailbox` from the email app). If any check fails, the call is refused:
+
+- the person's email is not found
+- the Inbox refuses the mailbox (not active, or no saved password)
+- the reply names a different mailbox, or no mailbox
+
+A refused call never falls back to the default mailbox. Jose chat does not read the default mailbox for a person. `MCP_KEY`, `DONUT_KEY` and service tokens with no person keep the default mailbox (`MCP_IONOS_EMAIL` on the Inbox).
+
 ## Account mapping (GHL user id)
 
 One GHL user id per person links them across systems. It lives in the users list (`ghlUserId`). `whoami` returns `accounts`:

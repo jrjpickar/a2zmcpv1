@@ -85,12 +85,16 @@ test('whoami answers for every caller and holds no secret', async () => {
 test('audit: one line per tools/call with ts, user, tool, ok; no token, key or argument text', async () => {
   const lines = [];
   const audit = line => lines.push(line);
-  const env = { ...baseEnv, MCP_MAIL_TOKEN: 'mail-read-secret-value', MCP_MAIL_DRAFT_TOKEN: 'mail-draft-secret-value' };
+  const env = { ...baseEnv, MCP_MAIL_TOKEN: 'mail-read-secret-value', MCP_MAIL_DRAFT_TOKEN: 'mail-draft-secret-value', GHL_PIT_TOKEN: 'ghl-audit-test', GHL_LOCATION_ID: 'loc-audit' };
   const secretBody = 'DRAFT BODY SECRET TEXT';
+  // ada is a person: her draft goes to her own mailbox (her GHL email), and the Inbox echoes it.
+  const draftFetch = async input => new URL(String(input)).hostname === 'services.leadconnectorhq.com'
+    ? Response.json({ users: [{ id: 'ghl-a', name: 'Ada', email: 'ada@example.test' }] })
+    : Response.json({ status: 'draft_saved' }, { headers: { 'x-a2z-mailbox': 'ada@example.test' } });
   await rpc(T.adm, 'tools/list', undefined, { env, audit });
   await rpc(T.adm, 'tools/call', { name: 'whoami', arguments: {} }, { env, audit });
   await rpc(T.adm, 'tools/call', { name: 'a2z_mail_create_draft', arguments: { id: '2469fce3-ae54-4d08-bd4c-618f4828ea13', body: secretBody, to: 'someone@example.test' } },
-    { env, audit, fetchImpl: async () => Response.json({ status: 'draft_saved' }) });
+    { env, audit, fetchImpl: draftFetch });
   await rpc(T.view, 'tools/call', { name: 'a2z_mail_create_draft', arguments: { body: secretBody } }, { env, audit }); // not allowed: unknown to this caller
   await rpc(KEY, 'tools/call', { name: 'a2z_operating_report', arguments: { preset: 'nope' } }, { env, audit }); // fails: ok false
   assert.equal(lines.length, 4, 'tools/list is not audited');
@@ -101,7 +105,7 @@ test('audit: one line per tools/call with ts, user, tool, ok; no token, key or a
     assert.ok(Number.isFinite(Date.parse(line.ts)));
   }
   const text = JSON.stringify(lines);
-  for (const secret of [...Object.values(T), KEY, 'winner-token', 'mail-read-secret-value', 'mail-draft-secret-value', secretBody, 'someone@example.test', ...tokens.map(t => t.sha256)]) {
+  for (const secret of [...Object.values(T), KEY, 'winner-token', 'mail-read-secret-value', 'mail-draft-secret-value', secretBody, 'someone@example.test', 'ada@example.test', ...tokens.map(t => t.sha256)]) {
     assert.ok(!text.includes(secret), 'audit holds no ' + secret.slice(0, 12));
   }
 });

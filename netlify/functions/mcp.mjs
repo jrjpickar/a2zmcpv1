@@ -119,7 +119,12 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     if (!msg || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !validId ||
         (msg.params !== undefined && (!msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params)))) return fail(-32600, 'Invalid request', 400);
     if (msg.id === undefined) return new Response(null, { status: 202 });
-    const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && allowed(entry, scopes) && (!entry.ownerOnly || scopes.owner === true));
+    // Owner-only tools need the owner key. A tool with granted() also opens to the people it names (brain_snapshot, BRAIN_SNAPSHOT_USERS).
+    const who = { user, person: scopes.person, caller: scopes.caller };
+    const grantedTo = entry => typeof entry.granted === 'function' && entry.granted(env, who) === true;
+    const permitted = entry => !entry.ownerOnly ? allowed(entry, scopes) : scopes.owner === true ? allowed(entry, scopes) : grantedTo(entry);
+    const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && permitted(entry));
+    const brainView = scopes.owner === true || tools.some(entry => entry.name === 'brain_snapshot');
     const version = msg.params?.protocolVersion;
     switch (msg.method) {
       case 'initialize': return respond({ protocolVersion: protocols.includes(version) ? version : protocols[0],
@@ -128,10 +133,10 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
       case 'ping': return respond({});
       case 'tools/list': return respond({ tools: tools.map(mcpTool) });
       // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
-      case 'resources/list': return respond({ resources: [...resources(env), ...(scopes.owner ? brainResources : [])] });
+      case 'resources/list': return respond({ resources: [...resources(env), ...(brainView ? brainResources : [])] });
       case 'resources/templates/list': return respond({ resourceTemplates: [] });
       case 'resources/read': {
-        const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (scopes.owner ? readBrainResource(msg.params.uri) : null)) : null;
+        const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (brainView ? readBrainResource(msg.params.uri) : null)) : null;
         return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
       }
       case 'tools/call': {
