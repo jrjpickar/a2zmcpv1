@@ -19,6 +19,9 @@ const encrypted = {
 };
 
 function configure() {
+  // The Netlify build runs these tests with production settings. NETLIFY and SUPABASE_URL would make sign-in read the
+  // live user directory instead of these fixtures, so the tests drop them and never touch production storage.
+  for (const name of ['NETLIFY', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'A2Z_USERS']) delete process.env[name];
   Object.assign(process.env, {
     DATA_MODE: 'live',
     GHL_APP_SHARED_SECRET: 'a-highlevel-test-shared-secret',
