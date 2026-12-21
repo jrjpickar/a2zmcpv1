@@ -178,7 +178,7 @@ $DOCKER image tag a2z-mcp:candidate a2z-mcp:latest
 want=$($DOCKER image inspect -f '{{.Id}}' a2z-mcp:candidate)
 for _ in $(seq 1 "$TRIES"); do
   running=$($DOCKER inspect -f '{{.Image}}' a2z-mcp 2>/dev/null || true)
-  if [ "$running" = "$want" ] && curl -fsS -m 5 http://127.0.0.1:8080/health >/dev/null 2>&1; then
+  if [ "$running" = "$want" ] && curl -fsS -m 5 http://127.0.0.1:8080/health >/dev/null 2>&1 && curl -fsS -m 5 http://127.0.0.1:8080/ready >/dev/null 2>&1; then
     done_ok=1
     break
   fi

@@ -193,3 +193,26 @@ test('voice page assets load without sign-in while app files and the dashboard s
     assert.equal((await fetch(server.base + file)).status, 401, file);
   }
 });
+
+test('VM readiness and managed MCP person keys follow the shared user admin route', async t => {
+  const key = 'user-admin-fixture-key-0123456789';
+  // A2Z_LEGACY_SHARED_KEY lets the fixture manage users with the dashboard key; production uses a named admin sign-in.
+  const server = await start({ DASHBOARD_KEY: key, A2Z_LEGACY_SHARED_KEY: '1' });
+  t.after(server.stop);
+  assert.equal((await fetch(server.base + '/ready')).status, 200);
+  const uid = 'u_abcdefghij';
+  const user = { name: 'Fixture', slackUserId: 'U123', ghlUserId: 'ghl123', active: true, roles: [] };
+  const admin = { u_adminadmin: { name: 'Admin', active: true, roles: ['admin'] } };
+  const post = (path, body) => fetch(server.base + path, { method: 'POST', headers: {
+    'x-a2z-key': key, 'content-type': 'application/json', origin: server.base }, body: JSON.stringify(body) });
+  assert.equal((await post('/api/behavior', { key: 'users', expectedVersion: 0, value: { ...admin, [uid]: user } })).status, 200);
+  const issued = await (await post('/api/keys', { action: 'create', uid, roles: ['viewer'] })).json();
+  assert.match(issued.key, /^a2z_/);
+  const auth = { authorization: 'Bearer ' + issued.key };
+  const list = await rpc(server.base, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, auth);
+  assert.equal(list.status, 200);
+  assert.ok((await list.json()).result.tools.some(item => item.name === 'a2z_operating_report'));
+  assert.equal((await post('/api/behavior', { key: 'users', expectedVersion: 1, value: { ...admin, [uid]: { ...user, active: false } } })).status, 200);
+  assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, auth)).status, 401);
+  assert.ok(!server.output().includes(issued.key));
+});

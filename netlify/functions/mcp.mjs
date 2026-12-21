@@ -9,6 +9,7 @@ import { brainResources, readBrainResource } from './lib/brain-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
 import { DONUT_INSTRUCTIONS } from './lib/donut-mcp.mjs';
 import { ExposedError } from './lib/http.mjs';
+import { admit, executionDeadline, recordTool, validateArguments, waitForTool } from './lib/mcp-runtime.mjs';
 
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
@@ -66,10 +67,31 @@ export function scopesFor(request, env, now = Date.now()) {
   return null;
 }
 
+// Streamed body read with a hard size cap, so an oversized request is cut off before it is buffered.
+async function readMessage(request) {
+  const reader = request.body?.getReader();
+  const chunks = [];
+  let size = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 16000) { await reader.cancel(); throw Object.assign(new Error('Payload too large'), { status: 413 }); }
+        chunks.push(Buffer.from(value));
+      }
+    } finally { reader.releaseLock(); }
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 // One line per tools/call: when, who, which tool, whether it worked. No arguments, results, tokens or keys.
 const auditLine = line => console.log(JSON.stringify(line));
 
 export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine, now = Date.now } = {}) => {
+  const origin = request.headers.get('origin');
+  if (origin && origin !== new URL(request.url).origin && !String(env.MCP_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).includes(origin)) return json({ error: 'Origin rejected' }, 403);
   // Env keys and tokens first (no storage). Then an admin-made per-person key (a2z_...), which lives in the store and follows the user directory.
   const auth = scopesFor(request, env) || await keyAuth(request, { env, openStore: openStore || (() => openJarvisStore(env)) });
   if (!auth) {
@@ -77,62 +99,85 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
   }
   const { scopes, user } = auth;
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
-  let msg;
+  const protocol = request.headers.get('mcp-protocol-version');
+  if (protocol && !protocols.includes(protocol)) return json({ error: 'Unsupported MCP protocol version' }, 400);
+  const type = request.headers.get('content-type')?.split(';')[0].trim();
+  if (type && !['application/json', 'text/plain'].includes(type)) return json({ error: 'Expected JSON' }, 415);
+  // Per-client rate and concurrency, plus a per-instance ceiling. The client is a hash of the bearer token, never the token itself.
+  const client = createHash('sha256').update(/^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '').digest('hex');
+  const release = admit(client, env);
+  if (!release) return json({ error: 'MCP request limit reached' }, 429, { 'Retry-After': '5' });
+  let releaseAfterWork = false;
   try {
-    const body = await request.text();
-    if (body.length > 16000) return json({ error: 'Payload too large' }, 413);
-    msg = JSON.parse(body);
-  } catch {
-    return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
-  }
-  const id = msg?.id ?? null;
-  const respond = result => json({ jsonrpc: '2.0', id, result });
-  const fail = (code, message, status = 200) => json({ jsonrpc: '2.0', id, error: { code, message } }, status);
-  if (msg?.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(-32600, 'Invalid request', 400);
-  if (msg.id === undefined) return new Response(null, { status: 202 });
-  const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && allowed(entry, scopes) && (!entry.ownerOnly || scopes.owner === true));
-  const version = msg.params?.protocolVersion;
-  switch (msg.method) {
-    case 'initialize': return respond({ protocolVersion: protocols.includes(version) ? version : protocols[0],
-      capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'a2z-mcp', version: '1.0.0' },
-      ...((tools.some(tool => tool.name.startsWith('jose_')) || scopes.owner) && { instructions: [tools.some(tool => tool.name.startsWith('jose_')) && INSTRUCTIONS, scopes.owner && DONUT_INSTRUCTIONS].filter(Boolean).join(' ') }) });
-    case 'ping': return respond({});
-    case 'tools/list': return respond({ tools: tools.map(mcpTool) });
-    // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
-    case 'resources/list': return respond({ resources: [...resources(env), ...(scopes.owner ? brainResources : [])] });
-    case 'resources/templates/list': return respond({ resourceTemplates: [] });
-    case 'resources/read': {
-      const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (scopes.owner ? readBrainResource(msg.params.uri) : null)) : null;
-      return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
-    }
-    case 'tools/call': {
-      const name = msg.params?.name;
-      const entry = tools.find(item => item.name === name);
-      // Write tools may add a short hash prefix through note(). Nothing else reaches the audit line: no body text, number or token.
-      const extra = {};
-      const note = value => { if (typeof value?.hash === 'string' && /^[a-f0-9]{8}$/.test(value.hash)) extra.hash = value.hash; };
-      const record = ok => { try { audit({ event: 'mcp_call', ts: new Date().toISOString(), user: user.id, tool: entry ? entry.name : 'unknown', ok, ...extra }); } catch { /* audit never blocks a call */ } };
-      if (!entry) { record(false); return fail(-32602, 'Unknown tool'); }
-      const args = msg.params.arguments ?? {};
-      if (!args || typeof args !== 'object' || Array.isArray(args)) { record(false); return fail(-32602, 'Invalid arguments'); }
-      try {
-        const data = await entry.run(args, { env, fetchImpl, openStore, now: now(), note, person: scopes.person, owner: scopes.owner === true, caller: scopes.caller,
-          user, scopes: scopes.has('*') ? ['*'] : [...scopes] });
-        record(true);
-        return respond({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
-      } catch (error) {
-        record(false);
-        const message = (error instanceof ExposedError || (entry.chatOnly && error instanceof RangeError)) ? error.message
-          : entry.chatOnly ? 'That request failed. Nothing was written.'
-          : entry.scope?.startsWith('ops:') ? (error instanceof RangeError ? error.message : entry.risk === 'write' ? 'Send failed. Nothing was sent.' : 'Ops data unavailable')
-          : entry.name === 'a2z_operating_report' ? (error instanceof RangeError ? error.message : 'Report unavailable')
-          : entry.name === 'metric_history' ? (error instanceof RangeError ? error.message : 'Metric history unavailable')
-          : entry.scope === 'core:read' ? (error instanceof RangeError ? error.message : 'Core storage unavailable')
-          : (error.mailError ? error.message : error.retryAfter ? 'The mailbox rate limit was reached. Try again shortly.' : 'Mailbox request failed. Check the arguments and try again.');
-        return respond({ content: [{ type: 'text', text: message }], isError: true });
+    let msg;
+    try { msg = await readMessage(request); }
+    catch (error) { return error.status === 413 ? json({ error: 'Payload too large' }, 413) : json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400); }
+    const validId = msg?.id === undefined || msg.id === null || typeof msg.id === 'string' || Number.isFinite(msg.id);
+    const id = validId ? msg?.id ?? null : null;
+    const respond = result => json({ jsonrpc: '2.0', id, result });
+    const fail = (code, message, status = 200) => json({ jsonrpc: '2.0', id, error: { code, message } }, status);
+    if (!msg || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !validId ||
+        (msg.params !== undefined && (!msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params)))) return fail(-32600, 'Invalid request', 400);
+    if (msg.id === undefined) return new Response(null, { status: 202 });
+    const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && allowed(entry, scopes) && (!entry.ownerOnly || scopes.owner === true));
+    const version = msg.params?.protocolVersion;
+    switch (msg.method) {
+      case 'initialize': return respond({ protocolVersion: protocols.includes(version) ? version : protocols[0],
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'a2z-mcp', version: '1.0.0' },
+        ...((tools.some(tool => tool.name.startsWith('jose_')) || scopes.owner) && { instructions: [tools.some(tool => tool.name.startsWith('jose_')) && INSTRUCTIONS, scopes.owner && DONUT_INSTRUCTIONS].filter(Boolean).join(' ') }) });
+      case 'ping': return respond({});
+      case 'tools/list': return respond({ tools: tools.map(mcpTool) });
+      // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
+      case 'resources/list': return respond({ resources: [...resources(env), ...(scopes.owner ? brainResources : [])] });
+      case 'resources/templates/list': return respond({ resourceTemplates: [] });
+      case 'resources/read': {
+        const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (scopes.owner ? readBrainResource(msg.params.uri) : null)) : null;
+        return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
       }
+      case 'tools/call': {
+        const name = msg.params?.name;
+        const entry = tools.find(item => item.name === name);
+        // Write tools may add a short hash prefix through note(). Nothing else reaches the audit line: no body text, number or token.
+        const extra = {};
+        const note = value => { if (typeof value?.hash === 'string' && /^[a-f0-9]{8}$/.test(value.hash)) extra.hash = value.hash; };
+        const record = ok => { try { audit({ event: 'mcp_call', ts: new Date().toISOString(), user: user.id, tool: entry ? entry.name : 'unknown', ok, ...extra }); } catch { /* audit never blocks a call */ } };
+        if (!entry) { record(false); return fail(-32602, 'Unknown tool'); }
+        let args = msg.params.arguments ?? {};
+        if (!args || typeof args !== 'object' || Array.isArray(args)) { record(false); return fail(-32602, 'Invalid arguments'); }
+        if (entry.name === 'a2z_mail_list' && Number.isInteger(args.limit) && args.limit > 25) args = { ...args, limit: 25 };
+        const started = performance.now();
+        let outcome = 'error';
+        const signal = executionDeadline(env, request.signal);
+        const toolError = message => respond({ content: [{ type: 'text', text: message }], isError: true });
+        try {
+          validateArguments(entry.inputSchema || {}, args, entry.scope === 'core:read');
+          const boundedFetch = (url, options = {}) => fetchImpl(url, { ...options, signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal });
+          const work = Promise.resolve().then(() => entry.run(args, { env, fetchImpl: boundedFetch, signal, openStore, now: now(), note, person: scopes.person,
+            owner: scopes.owner === true, caller: scopes.caller, user, scopes: scopes.has('*') ? ['*'] : [...scopes] }));
+          // A timed-out operation still holds its admission slot until it stops executing.
+          releaseAfterWork = true;
+          work.then(release, release);
+          const data = await waitForTool(work, signal);
+          const text = JSON.stringify(data);
+          if (Buffer.byteLength(text) > 1048576) { record(false); return toolError('Result exceeds the size limit. Narrow the query.'); }
+          outcome = 'ok';
+          record(true);
+          return respond({ content: [{ type: 'text', text }], structuredContent: data });
+        } catch (error) {
+          record(false);
+          if (signal.aborted) { outcome = 'timeout'; return toolError('Tool deadline exceeded. Try a narrower request.'); }
+          const message = (error instanceof ExposedError || error instanceof RangeError) ? error.message
+            : entry.chatOnly ? 'That request failed. Nothing was written.'
+            : entry.scope?.startsWith('ops:') ? (entry.risk === 'write' ? 'Send failed. Nothing was sent.' : 'Ops data unavailable')
+            : entry.name === 'a2z_operating_report' ? 'Report unavailable'
+            : entry.name === 'metric_history' ? 'Metric history unavailable'
+            : entry.scope === 'core:read' ? 'Core storage unavailable'
+            : (error.mailError ? error.message : error.retryAfter ? 'The mailbox rate limit was reached. Try again shortly.' : 'Mailbox request failed. Check the arguments and try again.');
+          return toolError(message);
+        } finally { recordTool(entry.name, outcome, performance.now() - started, env); }
+      }
+      default: return fail(-32601, 'Method not found');
     }
-    default: return fail(-32601, 'Method not found');
-  }
+  } finally { if (!releaseAfterWork) release(); }
 };
-export const config = { path: '/mcp' };
+export const config = { path: '/mcp', rateLimit: { windowLimit: 240, windowSize: 60, aggregateBy: ['ip', 'domain'] } };

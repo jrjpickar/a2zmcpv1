@@ -1,5 +1,5 @@
 import { update } from './jarvis-memory.mjs';
-import { clearUsersCache, parseUsers } from './users.mjs';
+import { clearUsersCache, parseUsers, initialUsers } from './users.mjs';
 
 export const configKeys = ['prompts', 'routing', 'agents', 'flags', 'users'];
 const cache = new WeakMap();
@@ -22,21 +22,46 @@ export async function behaviorHistory(store, key) {
   return (await store.getWithMetadata('config:' + key))?.data || empty();
 }
 
-export async function saveBehavior(store, key, value, rollback, scope = store, by = null) {
+// by: who made the change (a uid, ghl:<id> or shared-key), recorded on the version. expectedVersion: optimistic concurrency for the editor.
+export async function saveBehavior(store, key, value, rollback, scope = store, by = null, expectedVersion) {
   if (!configKeys.includes(key)) throw new RangeError('Unknown configuration key.');
   const { data } = await update(store, 'config:' + key, empty, state => {
+    if (expectedVersion !== undefined && state.version !== expectedVersion) throw Object.assign(new Error('Configuration changed. Reload and retry.'), { status: 409 });
     if (rollback !== undefined) {
+      if (key === 'users') throw new RangeError('Change user access directly. User credentials cannot be restored from history.');
       const old = state.versions.find(entry => entry.version === rollback);
       if (!old) throw new RangeError('Unknown configuration version.');
       value = old.value;
     }
-    if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(value).length > 12000) {
-      throw new RangeError('Enter a JSON object under 12 KB.');
+    if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(value).length > (key === 'users' ? 60000 : 12000)) {
+      throw new RangeError('Configuration is too large or is not a JSON object.');
     }
     if (key === 'users') {
-      // Universal user IDs: validated by lib/users.mjs. Never save a directory nobody can administer.
       const next = parseUsers(value);
+      // Never save a directory nobody can administer.
       if (next.length && !next.some(user => user.active && user.roles.includes('admin'))) throw new RangeError('Keep at least one active user with the admin role.');
+      const stored = state.versions[0]?.value ? parseUsers(state.versions[0].value) : undefined;
+      const previous = state.managed ? stored || [] : initialUsers(scope, stored);
+      const wasManaged = state.managed === true;
+      state.managed = true;
+      // Before the first managed save, legacy allowlist people the caller did not send (for example a HighLevel import)
+      // are carried over unchanged, so the cutover never silently drops someone's access record.
+      if (!wasManaged) for (const user of previous) {
+        if (!next.some(item => item.uid === user.uid || (user.ghlUserId && item.ghlUserId === user.ghlUserId) || (user.slackUserId && item.slackUserId === user.slackUserId))) next.push(user);
+      }
+      // Preserve identities and history. Offboard by setting active to false.
+      if (wasManaged && previous.some(user => !next.some(item => item.uid === user.uid))) throw new RangeError('Offboard users instead of deleting their records.');
+      value = Object.fromEntries(next.map(({ uid, ...user }) => {
+        const old = previous.find(person => person.uid === uid);
+        const changed = !wasManaged || !old || old.active !== user.active || old.slackUserId !== user.slackUserId || old.ghlUserId !== user.ghlUserId ||
+          old.deskAdmin !== user.deskAdmin || old.accessManaged !== user.accessManaged || JSON.stringify(old.roles) !== JSON.stringify(user.roles);
+        user.accessRevokedAt = changed ? Math.max(Date.now(), (old?.accessRevokedAt || 0) + 1) : old.accessRevokedAt || 0;
+        // Offboarding time. Person keys made before it stay dead after reactivation; ordinary edits do not touch keys.
+        delete user.deactivatedAt;
+        const deactivatedAt = !user.active && old?.active !== false ? Date.now() : old?.deactivatedAt;
+        if (deactivatedAt) user.deactivatedAt = deactivatedAt;
+        return [uid, user];
+      }));
     }
     else for (const [name, setting] of Object.entries(value)) {
       const valid = key === 'flags' ? typeof setting === 'boolean'

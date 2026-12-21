@@ -10,7 +10,7 @@ import { makeWorld } from '../test/support/report-world.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'a2z-sim-'));
 const noWarmer = process.argv.includes('--no-warmer');
-const world = makeWorld('sim', { MCP_KEY: 'sim-key-sim-key-sim-key', A2Z_STORE_DIR: dir, DATA_DIR: dir });
+const world = makeWorld('sim', { MCP_KEY: 'sim-key-sim-key-sim-key', MCP_TOOL_LOGS: 'off', A2Z_STORE_DIR: dir, DATA_DIR: dir });
 const { env } = world;
 mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-11-16T12:00:00Z') });
 globalThis.fetch = world.fetchStub;

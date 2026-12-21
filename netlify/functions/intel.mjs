@@ -4,7 +4,7 @@
 // POST { op, ... } with op in: research, memory.add, memory.update, memory.delete, memory.purge, knowledge.ingest, knowledge.delete,
 //      knowledge.sync, tool.run, tool.approve, dev.create, dev.cancel
 import { json } from './lib/http.mjs';
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { boundedText } from './lib/worker-auth.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
@@ -22,7 +22,7 @@ const readLive = async filters => compact(await report(filters && typeof filters
 export function createIntelHandler({ env = process.env, fetchImpl = fetch, openStore = () => openJarvisStore(env), live = readLive, dispatch = null } = {}) {
   return async function handler(request) {
     if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed.' }, 405, { allow: 'GET, POST' });
-    const access = dashboardAccess(request, env)?.admin;
+    const access = (await verifiedDashboardAccess(request, env, openStore))?.admin;
     if (!access) return json({ error: 'Administrator key rejected.' }, 401);
     let store;
     try { store = await openStore(); } catch { return json({ error: 'JARVIS storage is unavailable.' }, 503); }

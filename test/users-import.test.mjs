@@ -108,13 +108,14 @@ test('non-admins and the shared dashboard key are refused once the directory has
   const before = JSON.stringify(await stored(store));
   const fetchImpl = ghlFetch({ users: ghlRows() });
   const cases = [
-    ['shared key', { 'x-a2z-key': DASH }],
-    ['named person without admin role', session(e, 'g-dana')],
-    ['signed in but not in directory', session(e, 'g-new1')],
+    ['shared key', { 'x-a2z-key': DASH }, 403],
+    ['named person without admin role', session(e, 'g-dana'), 403],
+    // The saved directory is authoritative: a HighLevel user missing from it has no session at all.
+    ['signed in but not in directory', session(e, 'g-new1'), 401],
   ];
-  for (const [label, headers] of cases) for (const action of ['preview', 'apply']) {
+  for (const [label, headers, status] of cases) for (const action of ['preview', 'apply']) {
     const response = await call(e, openStore, fetchImpl, action, headers);
-    assert.equal(response.status, 403, label + ' ' + action);
+    assert.equal(response.status, status, label + ' ' + action);
   }
   assert.equal((await call(e, openStore, fetchImpl, 'apply', {})).status, 401, 'no key');
   assert.equal(fetchImpl.calls.length, 0, 'refused before any GHL call');
@@ -126,7 +127,7 @@ test('non-admins and the shared dashboard key are refused once the directory has
 test('deactivated admin is refused, and an empty directory cannot be applied into', async () => {
   const gone = await setup([ADMIN, DANA, person('u_cccccccccc', 'Gone (sample)', 'g-gone', { roles: ['admin'], active: false })]);
   const e = env({ GHL_MARKETPLACE_ALLOWED_USERS: 'g-admin,g-gone', GHL_MARKETPLACE_ADMIN_USERS: 'g-admin,g-gone' });
-  assert.equal((await call(e, gone.openStore, ghlFetch({ users: ghlRows() }), 'preview', session(e, 'g-gone'))).status, 403);
+  assert.equal((await call(e, gone.openStore, ghlFetch({ users: ghlRows() }), 'preview', session(e, 'g-gone'))).status, 401, 'a deactivated person loses the session');
   const empty = await setup(null);
   const response = await call(env(), empty.openStore, ghlFetch({ users: ghlRows() }), 'apply', { 'x-a2z-key': DASH });
   assert.equal(response.status, 409);

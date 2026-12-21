@@ -34,7 +34,7 @@ const { createJarvisHandler } = await import('../netlify/functions/jarvis.mjs');
 const { createJarvisMemoryHandler } = await import('../netlify/functions/jarvis-memory.mjs');
 const { createExecuteHandler } = await import('../netlify/functions/jarvis-execute.mjs');
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
-const { dashboardAccess, donutKey } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+const { verifiedDashboardAccess, donutKey } = await import('../netlify/functions/lib/dashboard-auth.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
 const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
@@ -120,6 +120,30 @@ function checkLoginLimit(headers, remoteAddress) {
   }
   return true;
 }
+const mcpIngress = new Map();
+let mcpReading = 0;
+function admitMcpIngress(req, res) {
+  const address = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
+  const now = Date.now();
+  let entry = mcpIngress.get(address);
+  if (!entry || now >= entry.until) {
+    if (!entry && mcpIngress.size >= 1024) {
+      for (const [key, value] of mcpIngress) if (!value.active && now >= value.until) mcpIngress.delete(key);
+      if (mcpIngress.size >= 1024) return false;
+    }
+    entry = { until: now + 60000, calls: 0, active: entry?.active || 0 };
+    mcpIngress.set(address, entry);
+  }
+  if (entry.calls >= 240 || entry.active >= 24 || mcpReading >= 48) return false;
+  entry.calls++;
+  entry.active++;
+  mcpReading++;
+  let finished = false;
+  const release = () => { if (!finished) { finished = true; mcpIngress.get(address).active--; mcpReading--; } };
+  res.once('finish', release);
+  res.once('close', release);
+  return true;
+}
 const loginPage = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>A2Z sign in</title><h1>A2Z Operations</h1><form method="post" action="/login"><label>Dashboard access key <input name="key" type="password" autocomplete="current-password" required></label><button>Sign in</button></form></html>';
 // Two kinds of browser session: the shared dashboard key and the owner key (DONUT_KEY). Each cookie is signed with its own key.
 const sessionSecret = kind => (kind === 'donut' ? donutKey(env) || '' : (env.DASHBOARD_KEY || '').length >= 16 ? env.DASHBOARD_KEY : '');
@@ -171,13 +195,13 @@ async function handle(req, res) {
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
   const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
-  const protocolRoute = voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
+  const protocolRoute = path === '/ready' || voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
     ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));
   if (session) {
     if (!headers['x-a2z-session']) headers['x-a2z-key'] = session === 'donut' ? env.DONUT_KEY : env.DASHBOARD_KEY;
     if (!['GET', 'HEAD'].includes(req.method) && headers.origin !== url.origin) return send(res, 403, 'Origin rejected.');
-  } else if (!protocolRoute && !dashboardAccess(new Request(url, { headers }), env)) {
+  } else if (!protocolRoute && !await verifiedDashboardAccess(new Request(url, { headers }), env, openStore)) {
     if ((path === '/' || path === '/index.html') && ['GET', 'HEAD'].includes(req.method)) {
       return send(res, 401, req.method === 'HEAD' ? '' : loginPage, { 'Content-Type': types.html });
     }
@@ -194,13 +218,17 @@ async function handle(req, res) {
     path = '/mcp';
   }
 
+  if (path === '/mcp' && !admitMcpIngress(req, res)) return send(res, 429, JSON.stringify({ error: 'MCP request limit reached' }), { 'Content-Type': 'application/json', 'Retry-After': '5' });
   if (path === '/api/slack/events' && env.SLACK_APP_TOKEN) return send(res, 404, '');
   const fn = routes[path];
   if (fn) {
     const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readRequestBody(req, bodyLimits[path] || 65536);
     if (body === null) return send(res, 413, JSON.stringify({ error: 'Request body exceeds the size limit.' }), { 'Content-Type': 'application/json' });
     url.pathname = path;
-    const request = new Request(url, { method: req.method, headers, body });
+    const controller = new AbortController();
+    req.once('aborted', () => controller.abort());
+    res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+    const request = new Request(url, { method: req.method, headers, body, signal: controller.signal });
     const response = await fn(request, {
       openStore,
       ...((path === '/api/voice' || (path === '/api/ask' && headers['x-a2z-voice'])) && { store: voiceStore }),

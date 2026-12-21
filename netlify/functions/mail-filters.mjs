@@ -15,7 +15,7 @@ export async function loadMailFilters(openStore = openJarvisStore, env = process
 }
 
 export default async function mailFilters(request, { env = process.env, openStore = () => openJarvisStore(env) } = {}) {
-  const { response } = guard(request, { env, methods: ['GET', 'PUT'] });
+  const { response } = await guard(request, { env, openStore, methods: ['GET', 'PUT'] });
   if (response) return response;
   if (request.method === 'GET') {
     try { return json(await loadMailFilters(openStore, env)); }

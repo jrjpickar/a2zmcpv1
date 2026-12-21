@@ -1,8 +1,8 @@
 import { createHmac } from 'node:crypto';
+import { accessDirectory } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { digest, linkedIdentity, origin, safeEqual, signLaunch } from './lib/voice/state.mjs';
 import { readBody } from './lib/voice/providers.mjs';
-import { loadDirectory } from './lib/users.mjs';
 
 const reply = text => json({ response_type: 'ephemeral', text, unfurl_links: false, unfurl_media: false });
 
@@ -17,7 +17,7 @@ export function voiceLaunchText(env, fields, { expires, id, now = Date.now(), di
   }
   if (expires <= now) return 'This command expired. Run /call-a2z again.';
   // A replay produces the same token. Only one redemption can create its session.
-  const payload = Buffer.from(JSON.stringify({ slackId, expires, id })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ slackId, expires, id, issuedAt: now })).toString('base64url');
   const token = payload + '.' + signLaunch(env, payload).toString('base64url');
   return '<' + origin(env) + '/voice.html#launch=' + token + '|Open Call Jose> · Expires in up to 2 minutes.';
 }
@@ -35,8 +35,7 @@ export default async (request, { env = process.env, now = Date.now(), openStore 
     const expected = createHmac('sha256', env.SLACK_SIGNING_SECRET).update('v0:' + timestamp + ':').update(body).digest();
     if (!safeEqual(Buffer.from(signature.slice(3), 'hex'), expected)) return json({ error: 'Invalid Slack signature' }, 401);
     const params = new URLSearchParams(body.toString('utf8'));
-    return reply(voiceLaunchText(env, Object.fromEntries(params), { expires: Number(timestamp) * 1000 + 120000, id: digest(signature), now,
-      directory: await loadDirectory({ env, openStore }).catch(() => null) }));
+    return reply(voiceLaunchText(env, Object.fromEntries(params), { expires: Number(timestamp) * 1000 + 120000, id: digest(signature), now, directory: await accessDirectory(env, openStore) }));
   } catch (error) {
     return json({ error: 'Slack voice unavailable' }, error.status || 503);
   }

@@ -7,7 +7,7 @@ import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { createKey, listKeys, revokeKey, roleNames } from './lib/user-keys.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env) } = {}) => {
-  const { response, access } = guard(request, { env, methods: ['GET', 'POST'] });
+  const { response, access } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
   if (response) return response;
   try {
     const store = await openStore();

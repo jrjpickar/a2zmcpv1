@@ -79,8 +79,9 @@ export async function keyAuth(request, { env, openStore, now = Date.now() }) {
       if (typeof item?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) && timingSafeEqual(digest, Buffer.from(item.sha256, 'hex'))) entry = item;
     }
     if (!entry || dead(entry, now)) return null;
-    const person = (await loadDirectory({ env, openStore, now })).userByUid(entry.uid); // deactivated or removed person: null
-    if (!person) return null;
+    const person = (await loadDirectory({ env, openStore, now, strict: true })).userByUid(entry.uid); // deactivated or removed person: null
+    // Offboarding ends every key made before it, so reactivating a person does not bring old keys back. Other edits keep keys.
+    if (!person || (person.deactivatedAt && !(Date.parse(entry.createdAt) > person.deactivatedAt))) return null;
     const roles = entry.roles.filter(role => roleNames.includes(role));
     if (!roles.length) return null;
     const scopes = new Set(roles.flatMap(role => ROLES[role]));

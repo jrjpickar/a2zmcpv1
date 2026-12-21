@@ -46,7 +46,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
   const modelFetch = log.wrap(fetchImpl);
   const transport = backup && backup !== primary ? createGroqFailover({ primary, backup, openStore, fetchImpl: modelFetch }) : modelFetch;
   return async function handler(request, context) {
-    const { access, response } = guard(request, { env });
+    const { access, response } = await guard(request, { env, openStore });
     if (response) return response;
     let role, prompt, previousTask, threadId, newThread, preset, plan;
     try {

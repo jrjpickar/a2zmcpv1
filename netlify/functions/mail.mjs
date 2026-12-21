@@ -1,11 +1,11 @@
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json, readJson } from './lib/http.mjs';
 
 import { commandCenterUrl, mailFeed } from './lib/mail-feed.mjs';
 const counters = ['unreadIncoming', 'bidInvitations', 'urgentUnread', 'awaitingReply', 'unreadInvoiceMail'];
 const sample = { unreadIncoming: 6, bidInvitations: 2, urgentUnread: 1, awaitingReply: 5, unreadInvoiceMail: 2 };
 
-export default async (request, { env = process.env } = {}) => {
+export default async (request, { env = process.env, openStore } = {}) => {
   if (request.method !== 'GET') return json({ error: 'GET required' }, 405, { Allow: 'GET' });
   const queues = new URL(request.url).searchParams.get('view') === 'command-center';
   if (env.DATA_MODE === 'sample') {
@@ -15,7 +15,7 @@ export default async (request, { env = process.env } = {}) => {
     }, recent: [] });
     return json({ status: 'ok', stats: sample, asOf: new Date().toISOString() });
   }
-  const access = dashboardAccess(request, env);
+  const access = (await verifiedDashboardAccess(request, env, openStore));
   if (!access) {
     return json({ error: 'Dashboard key required' }, 401);
   }

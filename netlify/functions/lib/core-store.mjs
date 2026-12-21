@@ -18,10 +18,13 @@ export async function coreSql(env = process.env) {
   if (!coreEnabled(env)) throw new RangeError(CORE_OFF_MESSAGE);
   const url = env.CORE_READER_DB_URL.trim();
   if (client && clientUrl === url) return client;
-  if (client) client.end({ timeout: 1 }).catch(() => {});
   const { default: postgres } = await import('postgres');
+  if (client && clientUrl === url) return client;
+  if (client) client.end({ timeout: 1 }).catch(() => {});
   // prepare: false is required by the Supabase transaction pooler (port 6543).
-  client = postgres(url, { max: 1, prepare: false, idle_timeout: 20, connect_timeout: 10, connection: { application_name: 'a2z-jarvis-mcp' } });
+  const requested = Number(env.CORE_POOL_SIZE);
+  const max = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 4) : 1;
+  client = postgres(url, { max, prepare: false, idle_timeout: 60, connect_timeout: 10, connection: { application_name: 'a2z-jarvis-mcp' } });
   clientUrl = url;
   return client;
 }

@@ -11,6 +11,8 @@ services:
       # The VM has IPv6 egress only. Try IPv6 first so Node does not wait on unreachable IPv4 addresses.
       HOST: 0.0.0.0
       REQUIRE_SHARED_MEMORY: "1"
+      REPORT_PERSIST_CACHE: "1"
+      CORE_POOL_SIZE: ${CORE_POOL_SIZE:-2}
       SEARXNG_URL: http://searxng:8080
       INTEL_WORKER_ON: vm
       NODE_OPTIONS: --max-old-space-size=320 --dns-result-order=ipv6first

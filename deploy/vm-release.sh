@@ -24,10 +24,11 @@ if [[ -d deploy/searxng ]]; then cp -a -- deploy/searxng "$backup/"; fi
 changed=false
 health() {
   local wanted=$1
+  local endpoint=${2:-health}
   local attempts=${A2Z_HEALTH_ATTEMPTS:-45}
   for ((attempt=0; attempt<attempts; attempt++)); do
     if [[ $(docker inspect -f '{{.Image}}' a2z-mcp 2>/dev/null) == "$wanted" ]] &&
-       curl --max-time 3 -fsS http://127.0.0.1:8080/health >/dev/null; then return 0; fi
+       curl --max-time 3 -fsS http://127.0.0.1:8080/$endpoint >/dev/null; then return 0; fi
     sleep "${A2Z_HEALTH_INTERVAL:-2}"
   done
   return 1
@@ -69,7 +70,7 @@ install -m 0644 -- "$release/docker-compose.yml" docker-compose.yml
 install -d -m 0755 deploy/searxng
 install -m 0644 -- "$release/searxng/settings.yml" deploy/searxng/settings.yml
 docker compose up -d --no-build
-health "$expected"
+health "$expected" ready
 if [[ -f "$release/commit" ]]; then
   read -r commit < "$release/commit"
   if [[ $commit =~ ^[a-f0-9]{40}$ ]]; then

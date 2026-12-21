@@ -19,18 +19,21 @@ export function origin(env) {
   return url.origin;
 }
 
-// slackId is "TEAM:USER". When the user directory has people it is the only source of Slack-to-person links:
+// slackId is "TEAM:USER". When the user directory has people (or is managed) it is the only source of Slack-to-person links:
 // VOICE_SLACK_LINKS is then ignored, so deactivating or unlinking a person in the directory ends their voice access.
-// With an empty directory (not yet rolled out) the old VOICE_SLACK_LINKS map still applies.
+// With an empty, unmanaged directory (not yet rolled out) the old VOICE_SLACK_LINKS map still applies.
+// VOICE_SLACK_TEAM_ID pins the Slack workspace; without it, a team seen in VOICE_SLACK_LINKS is required when any are listed.
 export function linkedIdentity(env, slackId, directory = null) {
-  let userId = null;
-  if (directory && !directory.empty) {
-    userId = directory.userBySlack(String(slackId).split(':')[1])?.ghlUserId ?? null;
-  } else {
-    const links = JSON.parse(env.VOICE_SLACK_LINKS || '{}');
-    userId = Object.hasOwn(links, slackId) ? links[slackId] : null;
-  }
-  return marketplaceIdentity({ userId, companyId: env.GHL_MARKETPLACE_COMPANY_ID, activeLocation: env.GHL_LOCATION_ID }, env);
+  const match = /^T[A-Z0-9]+:([UW][A-Z0-9]{2,20})$/.exec(slackId || '');
+  if (!match || (env.VOICE_SLACK_TEAM_ID && !slackId.startsWith(env.VOICE_SLACK_TEAM_ID + ':'))) return null;
+  const links = JSON.parse(env.VOICE_SLACK_LINKS || '{}');
+  const teams = new Set(Object.keys(links).map(key => key.split(':')[0]));
+  if (!env.VOICE_SLACK_TEAM_ID && teams.size && !teams.has(slackId.split(':')[0])) return null;
+  const known = directory?.knownSlack(match[1]);
+  const userId = known ? (known.active ? known.ghlUserId : null)
+    : directory && (!directory.empty || directory.managed) ? null
+    : Object.hasOwn(links, slackId) ? links[slackId] : null;
+  return marketplaceIdentity({ userId, companyId: env.GHL_MARKETPLACE_COMPANY_ID, activeLocation: env.GHL_LOCATION_ID }, env, directory);
 }
 
 export function signLaunch(env, payload) {

@@ -1,6 +1,6 @@
-import { identityRefusal, loadDirectory, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
+import { identityRefusal, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
-import { dashboardAccess, donutKey, marketplaceIdentity } from './lib/dashboard-auth.mjs';
+import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
@@ -26,7 +26,8 @@ function launchIdentity(env, token, directory) {
   const launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
   if (launch.expires <= Date.now() || !Number.isSafeInteger(launch.expires) || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
   const identity = linkedIdentity(env, launch.slackId, directory);
-  if (!identity) throw invalidSession();
+  const revoked = directory?.userByGhl(identity?.userId)?.accessRevokedAt || 0;
+  if (!identity || (revoked && (!Number.isSafeInteger(launch.issuedAt) || revoked > launch.issuedAt))) throw invalidSession();
   return { identity, slackId: launch.slackId, launchId: launch.id };
 }
 
@@ -34,24 +35,33 @@ function launchIdentity(env, token, directory) {
 function assertSession(session, env, directory) {
   if (!session || session.ended || session.expires <= Date.now()) throw invalidSession();
   if (session.slackId && linkedIdentity(env, session.slackId, directory)?.userId !== session.userId) throw invalidSession();
-  if (session.userId && !marketplaceIdentity(session, env)) throw invalidSession();
+  if (session.userId && !marketplaceIdentity(session, env, directory)) throw invalidSession();
   if (session.userId && (directory.revokedGhl(session.userId) || (session.uid && directory.userByUid(session.uid)?.ghlUserId !== session.userId))) throw invalidSession();
   if (session.donut && (!donutKey(env) || session.donut !== digest(env.DONUT_KEY))) throw invalidSession();
-  if (session.dashboard && (session.dashboard !== digest(env.DASHBOARD_KEY || '') || !sharedKeyAllowed(directory, env))) throw invalidSession();
+  // A dashboard-key session opened from a Slack admin link is person-bound, so it stays valid while that person is a mapped Slack admin.
+  if (session.dashboard && (session.dashboard !== digest(env.DASHBOARD_KEY || '') ||
+      !(sharedKeyAllowed(directory, env) || (session.adminSlackId && slackAdmins(directory, env).includes(session.adminSlackId))))) throw invalidSession();
+  if (session.adminSlackId && !slackAdmins(directory, env).includes(session.adminSlackId)) throw invalidSession();
+  const person = session.userId ? directory?.userByGhl(session.userId) : directory?.userBySlack(session.adminSlackId);
+  if (person?.accessRevokedAt && (!session.issuedAt || person.accessRevokedAt > session.issuedAt)) throw invalidSession();
   return session;
 }
 
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
-  // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1.
+  // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1 or it is a Slack admin's.
   if (session.donut) return { admin: true, mailbox: true, donut: true };
-  if (session.dashboard) return { admin: true, mailbox: true };
-  const access = marketplaceIdentity(session, env);
+  if (session.dashboard) {
+    const user = session.adminSlackId && directory?.userBySlack(session.adminSlackId);
+    const mailbox = user ? user.roles.includes('mailbox') || (!user.accessManaged && String(env.GHL_MARKETPLACE_MAIL_USERS || '').split(',').map(id => id.trim()).includes(user.ghlUserId)) : true;
+    return { admin: true, mailbox, ...(session.adminSlackId && { slackUserId: session.adminSlackId }) };
+  }
+  const access = marketplaceIdentity(session, env, directory);
   if (!access) return { admin: false, mailbox: false };
   // Only signed, still-linked Slack sessions may use the existing Slack admin allowlist.
   // Marketplace-only sessions retain their own permissions. Desk writes are further narrowed by resolveActor.
   const slackId = session.slackId;
-  const linked = slackId && linkedIdentity(env, slackId)?.userId === session.userId;
+  const linked = slackId && linkedIdentity(env, slackId, directory)?.userId === session.userId;
   const slackAdmin = linked && slackAdmins(directory, env).includes(slackId.split(':')[1]);
   return { ...access, admin: Boolean(access.admin || slackAdmin) };
 }
@@ -102,10 +112,10 @@ function validateWav(wav) {
 
 async function begin(request, body, env, store, openStore, directory) {
   const launch = body.launch ? launchIdentity(env, body.launch, directory) : null;
-  const identity = launch?.identity || dashboardAccess(request, env);
+  const identity = launch?.identity || await verifiedDashboardAccess(request, env, openStore);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
   // A shared key is not a person. Once users exist it cannot open a call unless A2Z_LEGACY_SHARED_KEY=1.
-  if (!identity.userId && !identity.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
+  if (!identity.userId && !identity.donut && !(identity.slackUserId && slackAdmins(directory, env).includes(identity.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
   if (identity.userId && directory.revokedGhl(identity.userId)) throw fault(403, 'This A2Z user is deactivated.');
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
@@ -114,7 +124,7 @@ async function begin(request, body, env, store, openStore, directory) {
   }
   await charge(store, env, 'session');
   const expires = Date.now() + limit(env, 'VOICE_SESSION_MINUTES', 10, 15) * 60000;
-  const session = { expires, turns: [], active: null };
+  const session = { expires, issuedAt: Date.now(), turns: [], active: null };
   if (identity.userId) {
     const { userId, companyId, activeLocation } = identity;
     const person = directory.userByGhl(userId);
@@ -123,6 +133,7 @@ async function begin(request, body, env, store, openStore, directory) {
     session.donut = digest(env.DONUT_KEY);
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
+    if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
   }
   const token = nonce();
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
@@ -168,6 +179,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   const signal = AbortSignal.any([controller.signal, request.signal, AbortSignal.timeout(Math.min(25000, remainingMs))]);
   const ctx = { env, signal, fetchImpl, openStore };
   async function currentTurn() {
+    signal.throwIfAborted();
+    directory = await accessDirectory(env, openStore);
     signal.throwIfAborted();
     const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
     if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
@@ -367,12 +380,13 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
     if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    const directory = await accessDirectory(env, openStore);
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
-    const directory = await loadDirectory({ env, openStore });
     if (body.action === 'prepare') {
-      if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : dashboardAccess(request, env))) throw fault(401, 'Dashboard sign-in required.');
-      if (!body.launch && !dashboardAccess(request, env)?.userId && !dashboardAccess(request, env)?.donut && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
+      const access = body.launch ? null : await verifiedDashboardAccess(request, env, openStore);
+      if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : access)) throw fault(401, 'Dashboard sign-in required.');
+      if (!body.launch && !access?.userId && !access?.donut && !(access?.slackUserId && slackAdmins(directory, env).includes(access.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       return json({ tts: ttsConfig(env) });
     }
     store ||= stateStore(env);

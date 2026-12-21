@@ -1,10 +1,10 @@
-import { dashboardAccess } from './lib/dashboard-auth.mjs';
+import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { alertStore, evaluate, loadSettings, payload, post, runCheck, saveSettings } from './lib/alerts.mjs';
 
 // GET: settings, metric catalog and what is triggered now. PUT: save settings. POST: { action: 'test' | 'check' }.
-export default async (request, { env = process.env, store = alertStore(), fetchImpl = fetch } = {}) => {
-  const access = dashboardAccess(request, env);
+export default async (request, { env = process.env, openStore, store = alertStore(), fetchImpl = fetch } = {}) => {
+  const access = (await verifiedDashboardAccess(request, env, openStore));
   if (access && !access.admin) return json({ error: 'Administrator access required' }, 403);
   const keyed = Boolean(access);
   if (!keyed && !(request.method === 'GET' && env.DATA_MODE === 'sample')) return json({ error: 'Dashboard key required' }, 401);

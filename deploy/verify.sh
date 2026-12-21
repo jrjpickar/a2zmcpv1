@@ -33,6 +33,14 @@ done
 echo; echo "== /health and Healthchecks.io"
 code=$(curl -sS -o /tmp/a2z-health -w '%{http_code}' http://127.0.0.1:8080/health); echo "local GET /health -> $code $(cat /tmp/a2z-health)"
 [ "$code" = 200 ] && ok "/health 200" || bad "/health $code"
+ready_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 http://127.0.0.1:8080/ready || true)
+[ "$ready_code" = 200 ] && ok "/ready 200" || bad "/ready $ready_code"
+if [[ -n ${MCP_PUBLIC_ORIGIN:-} ]]; then
+  if [[ $MCP_PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9.-]+$ && $MCP_PUBLIC_ORIGIN != *trycloudflare.com ]]; then
+    public_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$MCP_PUBLIC_ORIGIN/ready" || true)
+    [ "$public_code" = 200 ] && ok "stable public HTTPS readiness" || bad "public readiness HTTP $public_code"
+  else bad "MCP_PUBLIC_ORIGIN must be a stable HTTPS origin"; fi
+else echo 'PENDING  Set MCP_PUBLIC_ORIGIN to verify stable public ingress.'; fi
 case "$(grep -E '^HC_PING_URL=' .env | cut -d= -f2-)" in
   https://hc-ping.com/?*) ok "HC_PING_URL set in .env (value hidden)";;
   *) bad "HC_PING_URL missing or not https://hc-ping.com/...";;

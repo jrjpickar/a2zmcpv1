@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const scripts = ['deploy.sh', ...readdirSync('deploy').filter(name => name.endsWith('.sh')).map(name => 'deploy/' + name)];
 
@@ -149,4 +152,26 @@ test('verify.sh parses real VM output from the first run (systemd 255 query form
     assert.equal(result.stderr, '', 'no traceback for ' + JSON.stringify(usage));
     assert.equal(result.stdout.trim(), expected.trim());
   }
+});
+
+test('backup verify accepts a matching archive, rejects tampering, and restore refuses unsafe volume names before Docker', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2z-backup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'fixture.json'), '{"fixture":true}');
+  const archive = join(dir, 'backup.tar.gz');
+  execFileSync('tar', ['-C', dir, '-czf', archive, 'fixture.json']);
+  const sum = createHash('sha256').update(readFileSync(archive)).digest('hex');
+  writeFileSync(archive + '.sha256', sum + '\n');
+  // PATH without docker proves these paths never reach the container runtime.
+  const run = (...args) => spawnSync('bash', ['deploy/backup-data.sh', ...args], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+  assert.equal(run('verify', archive).status, 0);
+  assert.equal(run('restore', archive, '../escape').status, 2);
+  assert.equal(run('restore', archive, '').status, 2);
+  assert.notEqual(run('backup', archive).status, 0, 'existing archive path is never overwritten');
+  assert.equal(run('verify', join(dir, 'missing.tar.gz')).status, 1);
+  writeFileSync(archive, Buffer.concat([readFileSync(archive), Buffer.from('x')]));
+  const tampered = run('verify', archive);
+  assert.equal(tampered.status, 1);
+  assert.match(tampered.stderr, /checksum mismatch/);
+  assert.equal(run('verify').status, 2);
 });
