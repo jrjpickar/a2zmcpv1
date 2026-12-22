@@ -243,3 +243,13 @@ test('server: the Donut release route checks its own bearer key, and never accep
   assert.equal(large.status, 413);
   assert.doesNotMatch(server.output(), new RegExp(owner));
 });
+
+test('server: the Connect Slack page opens without a sign-in and says when it is not set up; linking by hand still needs one', async t => {
+  const server = await start();
+  t.after(server.stop);
+  const page = await fetch(server.base + '/connect-slack');
+  assert.equal(page.status, 503);
+  assert.match(await page.text(), /not set up/);
+  assert.equal((await fetch(server.base + '/admin-link.css')).status, 200);
+  assert.equal((await fetch(server.base + '/api/slack-link')).status, 401);
+});

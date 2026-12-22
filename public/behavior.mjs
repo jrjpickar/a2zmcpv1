@@ -80,6 +80,18 @@ export function mountUsers(root, headers) {
   const status = root.querySelector('[role=status]');
   const search = root.querySelector('[name=search]');
   const toggle = root.querySelector('[data-toggle-user]');
+  const slackState = root.querySelector('[data-slack-state]'), slackOff = root.querySelector('[data-slack-off]');
+  root.querySelector('[data-slack-page]').textContent = location.origin + '/connect-slack';
+  let slack = null; // uid -> linked Slack ID. null means the list could not be read, which is not the same as "not connected".
+  const slackText = (uid, user) => !user.slackUserId ? 'No Slack' : !slack ? 'Slack ID saved' : slack.get(uid) === user.slackUserId ? 'Slack connected' : 'Slack not connected yet';
+  async function slackLinks(body) {
+    const response = await fetch('/api/slack-link', { cache: 'no-store', headers: headers(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Slack links are unavailable.');
+    return data;
+  }
+  const readSlack = async () => { try { slack = new Map((await slackLinks()).links.map(link => [link.uid, link.slackUserId])); } catch { slack = null; } };
   let records = {}, permissions = {}, version = 0, selected = null, busy = false;
   function render() {
     const query = search.value.trim().toLowerCase();
@@ -90,7 +102,7 @@ export function mountUsers(root, headers) {
       button.type = 'button';
       button.className = 'user-admin-row';
       button.setAttribute('aria-pressed', String(uid === selected));
-      button.textContent = `${user.name} · ${user.active === false ? 'Inactive' : 'Active'} · ${user.slackUserId ? 'Slack linked' : 'No Slack'} · ${user.ghlUserId ? 'HighLevel linked' : 'No HighLevel'}`;
+      button.textContent = `${user.name} · ${user.active === false ? 'Inactive' : 'Active'} · ${slackText(uid, user)} · ${user.ghlUserId ? 'HighLevel linked' : 'No HighLevel'}`;
       button.onclick = () => select(uid);
       return button;
     }));
@@ -107,6 +119,8 @@ export function mountUsers(root, headers) {
     form.elements.admin.checked = permissions[uid]?.admin ?? user.roles?.includes('admin') ?? false;
     form.elements.mailbox.checked = permissions[uid]?.mailbox ?? user.roles?.includes('mailbox') ?? false;
     form.elements.deskAdmin.checked = Boolean(user.deskAdmin);
+    slackState.textContent = slackText(uid, user) + (user.slackUserId && !slack ? '. Connection status is unavailable.' : '.');
+    slackOff.hidden = !slack?.has(uid);
     toggle.hidden = !records[uid];
     toggle.textContent = user.active === false ? 'Reactivate user' : 'Offboard user';
     render();
@@ -137,7 +151,7 @@ export function mountUsers(root, headers) {
   }
   async function reload() {
     if (busy) return;
-    try { apply((await request()).users); if (selected && records[selected]) select(selected); status.textContent = ''; }
+    try { const [data] = await Promise.all([request(), readSlack()]); apply(data.users); if (selected && records[selected]) select(selected); status.textContent = ''; }
     catch (error) { status.textContent = error.message; }
   }
   root.ontoggle = () => { if (root.open) void reload(); };
@@ -160,6 +174,11 @@ export function mountUsers(root, headers) {
       apply(await request({ key: 'users', value: { ...records, [selected]: user }, expectedVersion: version }));
       select(selected); status.textContent = 'User saved.';
     });
+  };
+  slackOff.onclick = async () => {
+    const uid = selected;
+    if (busy || !await askConfirm('Disconnect Slack for ' + (records[uid]?.name || uid) + '? Donut can no longer post as them until they connect again.')) return;
+    void execute(async () => { await slackLinks({ action: 'unlink', uid }); await readSlack(); select(uid); status.textContent = 'Slack disconnected.'; });
   };
   toggle.onclick = () => void execute(async () => {
     const user = records[selected];
