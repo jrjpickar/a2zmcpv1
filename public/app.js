@@ -1519,6 +1519,7 @@ usersPanel.innerHTML = `<summary>Users and access</summary>
     <label>Find a user <input name="search" type="search" placeholder="Name, Slack ID or HighLevel ID"></label>
     <div class="user-admin-list" data-users></div>
     <div><button type="button" data-add-user>Add user</button> <button type="button" data-refresh-users>Refresh directory</button></div>
+    <p>To let people post in Slack as themselves, save their Slack user ID, then send them this page: <a data-slack-page href="/connect-slack" target="_blank" rel="noopener"></a></p>
     <small data-directory-version></small>
     <form hidden><h3 data-user-title></h3>
       <label>Name <input name="name" required maxlength="80"></label>
@@ -1531,6 +1532,8 @@ usersPanel.innerHTML = `<summary>Users and access</summary>
         <label><input name="deskAdmin" type="checkbox"> Desk write access</label>
       </fieldset>
       <button type="submit">Save user</button> <button type="button" data-toggle-user></button>
+      <p data-slack-state></p>
+      <button type="button" data-slack-off hidden>Disconnect Slack</button>
       <p>MCP keys for this person: use <strong>Person keys</strong> below. Offboarding ends every key made before it.</p>
     </form>
     <p role="status" aria-live="polite"></p>

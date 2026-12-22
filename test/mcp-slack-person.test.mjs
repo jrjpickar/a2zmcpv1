@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import mcp from '../netlify/functions/mcp.mjs';
+import slackConnect from '../netlify/functions/slack-connect.mjs';
 import slackLink from '../netlify/functions/slack-link.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { clearUsersCache, createDirectory, parseUsers } from '../netlify/functions/lib/users.mjs';
@@ -235,4 +236,62 @@ test('sms_send: a viewer key works and the rate limit and idempotency are per pe
   // shared keys still send, as before
   assert.equal((await send('main-mcp-key-at-least-sixteen', 'admin-key-0001')).result.structuredContent.sent, true);
   assert.equal((await send(DONUT, 'owner-key-0001')).result.structuredContent.sent, true);
+});
+
+// Connect Slack page: a fake Slack answers the code exchange. The person comes only from Slack's answer.
+const connectEnv = extra => ({ ...env(), SLACK_CLIENT_ID: '111.222', SLACK_CLIENT_SECRET: 'client-secret-sample', ...extra });
+const STATE = 's'.repeat(43), stateCookie = '__Host-a2z-slack-state=' + STATE;
+const oauthSlack = ({ who = 'U0DANA', token = TOK.dana, team = 'T0A2Z', scope = 'chat:write', ok = true, seen = [] } = {}) => async (url, init) => {
+  if (String(url).endsWith('/oauth.v2.access')) { seen.push(init); return Response.json(ok ? { ok, team: { id: team }, authed_user: { id: who, scope, access_token: token, token_type: 'user' } } : { ok, error: 'invalid_code' }); }
+  if (init.headers.authorization === 'Bearer ' + BOT) return Response.json({ ok: true, user_id: 'B0BOT', team_id: 'T0A2Z' });
+  return fakeSlack()(url, init);
+};
+const connect = (w, query = '', { e = connectEnv(), cookie = stateCookie, slack = oauthSlack(), method = 'GET' } = {}) =>
+  slackConnect(new Request(base + '/connect-slack' + query, { method, headers: cookie ? { cookie } : {} }), { env: e, openStore: w.openStore, fetchImpl: slack });
+
+test('/connect-slack: start asks Slack for chat:write only, with a fresh state in a locked-down cookie', async () => {
+  const w = await world({ link: [] });
+  const first = await connect(w);
+  assert.equal(first.status, 200);
+  assert.match(first.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const [a, b] = [await connect(w, '?start=1'), await connect(w, '?start=1')];
+  const to = new URL(a.headers.get('location'));
+  assert.equal(to.origin + to.pathname, 'https://slack.com/oauth/v2/authorize');
+  assert.deepEqual([to.searchParams.get('user_scope'), to.searchParams.get('scope'), to.searchParams.get('redirect_uri')], ['chat:write', null, base + '/connect-slack']);
+  const set = a.headers.get('set-cookie');
+  assert.ok(set.startsWith('__Host-a2z-slack-state=' + to.searchParams.get('state') + ';') && /Secure; HttpOnly; SameSite=Lax/.test(set));
+  assert.notEqual(set, b.headers.get('set-cookie'));
+  assert.equal((await connect(w, '', { method: 'POST' })).status, 405);
+  for (const name of ['SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'A2Z_SLACK_TOKEN_KEY']) assert.equal((await connect(w, '?start=1', { e: connectEnv({ [name]: '' }) })).status, 503, name);
+});
+
+test('/connect-slack: links the person Slack names, never shows the token, and the person can then post', async () => {
+  const w = await world({ link: [] }), seen = [], sent = [];
+  const done = await connect(w, '?code=sample-code&uid=u_cccccccccc&state=' + STATE, { slack: oauthSlack({ seen }) });
+  const html = await done.text();
+  assert.equal(done.status, 200);
+  assert.match(html, /Slack is connected/); assert.match(html, /Dana/);
+  assert.ok(!/xoxp|client-secret/.test(html + JSON.stringify([...done.headers])));
+  assert.match(done.headers.get('set-cookie'), /Max-Age=0/);
+  assert.deepEqual([seen[0].body.get('code'), seen[0].body.get('redirect_uri')], ['sample-code', base + '/connect-slack']);
+  assert.deepEqual((await listSlackLinks(w.store)).map(l => [l.uid, l.linkedBy]), [['u_bbbbbbbbbb', 'u_bbbbbbbbbb']]);
+  assert.equal(await readSlackToken(w.store, w.e, { id: 'u_bbbbbbbbbb', slackUserId: 'U0DANA' }), TOK.dana);
+});
+
+test('/connect-slack: forged state, cancel, other workspace, unknown or inactive person, missing scope and bad codes store nothing', async () => {
+  const w = await world({ link: [] });
+  const go = '?code=sample-code&state=' + STATE;
+  const inactive = JSON.stringify(USERS.map(u => (u.uid === 'u_bbbbbbbbbb' ? { ...u, active: false } : u)));
+  for (const [name, query, options, status] of [
+    ['no cookie', go, { cookie: '' }, 400], ['other state', '?code=sample-code&state=' + 'x'.repeat(43), {}, 400], ['no state', '?code=sample-code', {}, 400], ['empty both', '?code=c&state=', { cookie: '__Host-a2z-slack-state=' }, 400],
+    ['cancel', '?error=access_denied&state=' + STATE, {}, 200], ['bad code', go, { slack: oauthSlack({ ok: false }) }, 502], ['workspace', go, { slack: oauthSlack({ team: 'T0OTHER' }) }, 403],
+    ['stranger', go, { slack: oauthSlack({ who: 'U0STRANGER' }) }, 403], ['inactive', go, { e: connectEnv({ A2Z_USERS: inactive }) }, 403], ['scope', go, { slack: oauthSlack({ scope: 'identify' }) }, 400],
+    ['token of another person', go, { slack: oauthSlack({ token: TOK.eli }) }, 400], ['rotating token', go, { slack: oauthSlack({ token: 'xoxe.xoxp-1-sample-rotating' }) }, 400]]) {
+    clearUsersCache();
+    const response = await connect(w, query, options);
+    assert.equal(response.status, status, name);
+    assert.ok(!/xoxp-|xoxe/.test((await response.text()).replace('(xoxp-...)', '')), name);
+    assert.ok(!w.store.items.has('config:slack-user-tokens'), name + ' stored nothing');
+  }
+  clearUsersCache();
 });

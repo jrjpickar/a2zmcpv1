@@ -33,13 +33,17 @@ A is the only version that is "as the person". B can only label a bot message an
 - `whoami` returns `slackLinked: true|false`. It is true only when a token decrypts for that person now.
 - Scope: `ops:slack:write` for dispatcher, estimator, comms, admin. Not viewer. Flagged for Jesse to confirm. A scope alone does nothing until that person is linked.
 
-## What Jesse must do for A to go live
+## Connect Slack page
 
-1. Slack app (the one that owns the A2Z bot): add the **user** scope `chat:write` (OAuth & Permissions > User Token Scopes). Reinstall. Each person then authorizes once and Slack gives them an `xoxp-` token.
-2. Set `A2Z_SLACK_TOKEN_KEY` (32 random bytes, hex) in Netlify. Keep it with the other secrets. Losing it unlinks everyone.
-3. Link each person: an admin posts that person's token to `/api/slack-link`. The person must have `slackUserId` in the users list.
-4. `SLACK_BOT_TOKEN` is no longer used for sends. The Slack reads still use it.
+`/connect-slack` (`netlify/functions/slack-connect.mjs`). Each person opens it once, presses Connect Slack, then Allow. The page is public: Slack proves who the person is. The server links only the active person in the users list with that Slack user ID, and only in the workspace of `SLACK_BOT_TOKEN`. It asks Slack for `chat:write` only.
 
-## Next step (not built)
+One-time setup, in the Slack app that owns the A2Z bot:
 
-The consent flow: a "Connect Slack" page in the dashboard that sends the person to Slack's OAuth authorize URL (user scope `chat:write`), receives the code on a callback, exchanges it for the token, and calls the same `linkSlackToken`. It needs the app's client id, client secret and a redirect URL. Until then an admin links tokens by hand with the endpoint above.
+1. OAuth & Permissions > User Token Scopes: add `chat:write`.
+2. OAuth & Permissions > Redirect URLs: add `https://a2zmcpv1.netlify.app/connect-slack`.
+3. Leave token rotation off. A rotating token is refused.
+4. In Netlify, set `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `A2Z_SLACK_TOKEN_KEY` (only if it is not set yet), then redeploy.
+
+Each person: save their Slack user ID in Users and access, then send them the page. Users and access shows "Slack connected" and has Disconnect Slack. Disconnect deletes the token here; removing the app in Slack revokes it there. An admin can still link by hand with `/api/slack-link`.
+
+`SLACK_BOT_TOKEN` is not used for sends. The Slack reads and the workspace check use it.

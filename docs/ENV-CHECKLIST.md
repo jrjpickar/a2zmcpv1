@@ -130,6 +130,8 @@ Models and limits (optional; the code sets defaults and caps):
 - [ ] `SLACK_BOT_TOKEN` (N): briefings and posts.
 - [ ] `SLACK_BRIEFING_CHANNEL` (N).
 - [ ] `A2Z_SLACK_CHANNELS` (N, plus VM if it serves MCP): comma list `C0123ABCD:ops,C0456EFGH:dispatch`. Channel IDs the Donut Slack reads and sends may use. Without it `ops_slack_feed` and `ops_slack_channels` stay hidden. The bot must be a member of each channel (scopes `channels:history`, `groups:history`, `users:read`).
+- [ ] `A2Z_SLACK_TOKEN_KEY` (N): 32 random bytes, 64 hex characters. Encrypts each person's Slack token. Changing it disconnects everyone.
+- [ ] `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` (N): from the Slack app's Basic Information page. They turn on the `/connect-slack` page. See `docs/slack-as-person.md`.
 - [ ] `SLACK_ALLOWED_USERS`, `A2Z_SLACK_ADMIN_USERS` (N).
 - [ ] `SLACK_APP_TOKEN` (VM): only if the VM answers `/call-a2z` through Socket Mode.
 
