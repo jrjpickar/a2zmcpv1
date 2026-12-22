@@ -13,6 +13,7 @@ import { contractDocumentLink, contractDocuments, contractJobStatus, contractsRe
 import { emailTool } from './email-mcp.mjs';
 import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
+import { donutUpdateAction } from './donut-release.mjs';
 import { reportToolMeta } from './dashboard-widget.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { opsConversationLines, opsConversations, opsSlackChannels, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
@@ -281,7 +282,7 @@ actions.push(
 );
 
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.
-actions.push(...donutActions);
+actions.push(...donutActions, donutUpdateAction);
 
 export const action = name => actions.find(entry => entry.name === name) || null;
 // scope null = any caller with a valid token (whoami).

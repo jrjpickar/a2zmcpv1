@@ -123,7 +123,7 @@ test('brain_snapshot and its view open only to people in BRAIN_SNAPSHOT_USERS', 
   const names = async token => (await rpc(e, openStore, token, 'tools/list')).result.tools.map(tool => tool.name);
   const riderTools = await names(rider);
   assert.ok(riderTools.includes('brain_snapshot'));
-  assert.ok(!riderTools.some(name => name.startsWith('donut_')), 'only brain_snapshot, not the admin view');
+  assert.deepEqual(riderTools.filter(name => name.startsWith('donut_')), ['donut_update_check'], 'only brain_snapshot and the update check, not the admin view');
   const listed = (await rpc(e, openStore, rider, 'tools/list')).result.tools.find(tool => tool.name === 'brain_snapshot');
   assert.equal(listed.annotations.readOnlyHint, true);
   assert.ok(listed._meta?.ui?.resourceUri || listed._meta?.['ui/resourceUri'], 'the tool points at its view');
