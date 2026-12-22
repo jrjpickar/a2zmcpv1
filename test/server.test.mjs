@@ -227,3 +227,19 @@ test('the HighLevel page shell loads without sign-in only when HighLevel sign-in
   for (const file of ['/', '/index.html', '/api/metrics', '/api/jose-review', '/server/index.mjs']) assert.equal((await fetch(server.base + file)).status, 401, file);
   assert.equal((await fetch(server.base + '/api/metrics', { headers: { 'x-a2z-session': 'cookie', cookie: '__Host-a2z-ghl=x.y' } })).status, 401);
 });
+
+test('server: the Donut release route checks its own bearer key, and never accepts one in the address', async t => {
+  const owner = 'c0ffee00'.repeat(4);
+  const server = await start({ DONUT_KEY: owner });
+  t.after(server.stop);
+  const path = '/api/donut/release';
+  assert.equal((await fetch(server.base + path)).status, 401);
+  assert.equal((await fetch(server.base + path + '?key=' + owner)).status, 401);
+  assert.equal((await fetch(server.base + path, { headers: { authorization: 'Bearer ' + token } })).status, 401, 'the shared MCP key names no person');
+  const listed = await fetch(server.base + path, { headers: { authorization: 'Bearer ' + owner } });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), { releases: [] });
+  const large = await fetch(server.base + path + '?sha256=' + 'a'.repeat(64) + '&part=0', { method: 'PUT', headers: { authorization: 'Bearer ' + owner }, body: Buffer.alloc(4_000_001) });
+  assert.equal(large.status, 413);
+  assert.doesNotMatch(server.output(), new RegExp(owner));
+});

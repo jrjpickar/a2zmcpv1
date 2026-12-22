@@ -71,7 +71,8 @@ const intelWorker = createIntelWorker({ env, openStore });
 routes['/api/intel'] = createIntelHandler({ env, openStore, dispatch: async body => {
   void intelWorker(JSON.parse(body)).catch(() => console.error('Intel background job failed.'));
 } });
-const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384 };
+const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384,
+  '/api/donut/release': 4_000_000 };
 
 // Same response headers as netlify.toml.
 const securityHeaders = {
@@ -201,7 +202,7 @@ async function handle(req, res) {
   const frameShell = ['GET', 'HEAD'].includes(req.method) && Boolean(env.GHL_APP_SHARED_SECRET) && (env.GHL_SESSION_SECRET || '').length >= 32 &&
     (path === '/' ? url.searchParams.get('highlevel') === '1' : path !== '/index.html' && staticFiles.has(path.slice(1)));
   const protocolRoute = frameShell || path === '/ready' || voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
-    ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
+    ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice', '/api/donut/release'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));
   if (session) {
     if (!headers['x-a2z-session']) headers['x-a2z-key'] = session === 'donut' ? env.DONUT_KEY : env.DASHBOARD_KEY;
