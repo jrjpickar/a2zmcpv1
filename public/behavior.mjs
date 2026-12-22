@@ -103,6 +103,7 @@ export function mountUsers(root, headers) {
     form.hidden = false;
     root.querySelector('[data-user-title]').textContent = `${user.name || 'New user'} (${uid})`;
     for (const field of ['name', 'slackUserId', 'ghlUserId']) form.elements[field].value = user[field] || '';
+    form.elements.dashboard.checked = permissions[uid]?.dashboard ?? (user.deskAdmin || user.roles?.some(role => ['dashboard', 'admin', 'mailbox'].includes(role))) ?? false;
     form.elements.admin.checked = permissions[uid]?.admin ?? user.roles?.includes('admin') ?? false;
     form.elements.mailbox.checked = permissions[uid]?.mailbox ?? user.roles?.includes('mailbox') ?? false;
     form.elements.deskAdmin.checked = Boolean(user.deskAdmin);
@@ -151,8 +152,9 @@ export function mountUsers(root, headers) {
     event.preventDefault();
     void execute(async () => {
       const previous = records[selected] || { active: true, roles: [] };
-      const roles = (previous.roles || []).filter(role => !['admin', 'mailbox'].includes(role));
-      for (const role of ['admin', 'mailbox']) if (form.elements[role].checked) roles.push(role);
+      const roles = (previous.roles || []).filter(role => !['dashboard', 'admin', 'mailbox'].includes(role));
+      if (!form.elements.dashboard.checked && ['admin', 'mailbox', 'deskAdmin'].some(name => form.elements[name].checked)) throw new Error('Administrator, mailbox and Desk write need "Can open this app". Turn it on, or turn those off.');
+      for (const role of ['dashboard', 'admin', 'mailbox']) if (form.elements[role].checked) roles.push(role);
       const user = { ...previous, name: form.elements.name.value.trim(), slackUserId: form.elements.slackUserId.value.trim() || null,
         ghlUserId: form.elements.ghlUserId.value.trim() || null, deskAdmin: form.elements.deskAdmin.checked, roles, accessManaged: true };
       apply(await request({ key: 'users', value: { ...records, [selected]: user }, expectedVersion: version }));
@@ -166,4 +168,52 @@ export function mountUsers(root, headers) {
     apply(await request({ key: 'users', value: { ...records, [selected]: updated }, expectedVersion: version }));
     select(selected); status.textContent = active ? 'User reactivated.' : 'User offboarded. Sessions and person keys are revoked.';
   });
+}
+
+// Backup Groq keys. The key goes from the password box to the server and is cleared at once. It is never kept in the page or storage.
+export function mountGroqKeys(root, headers) {
+  const form = root.querySelector('form');
+  const list = root.querySelector('[data-keys]');
+  const status = root.querySelector('[role=status]');
+  async function request(body) {
+    const response = await fetch('/api/groq-keys', { cache: 'no-store', headers: headers(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Backup keys are unavailable.');
+    return data;
+  }
+  function show(data) {
+    list.replaceChildren(...data.keys.map(entry => {
+      const row = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + entry.label);
+      remove.onclick = async () => {
+        if (!await askConfirm('Remove backup key "' + entry.label + '"?')) return;
+        remove.disabled = true;
+        try { show(await request({ action: 'remove', id: entry.id })); status.textContent = 'Removed. Also delete it at Groq if it is no longer needed.'; }
+        catch (error) { remove.disabled = false; status.textContent = error.message; }
+      };
+      row.append(entry.label + ' · ' + (entry.usable ? 'ends in ' + entry.ending : 'cannot be read, remove it and add it again') + ' · added ' + new Date(entry.addedAt).toLocaleDateString() + ' ', remove);
+      return row;
+    }));
+    if (!data.keys.length) list.textContent = 'No backup keys yet.';
+    form.querySelector('button').disabled = data.keys.length >= data.max;
+  }
+  root.ontoggle = async () => {
+    if (!root.open) { form.reset(); return; }
+    try { show(await request()); status.textContent = ''; } catch (error) { list.textContent = ''; status.textContent = error.message; }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const body = { action: 'add', label: form.elements.label.value.trim(), key: form.elements.key.value.trim() };
+    form.elements.key.value = '';
+    const button = form.querySelector('button');
+    button.disabled = true;
+    status.textContent = 'Checking with Groq...';
+    try { show(await request(body)); form.reset(); status.textContent = 'Saved.'; }
+    catch (error) { button.disabled = false; status.textContent = error.message; }
+  };
+  return { clear() { form.reset(); list.replaceChildren(); status.textContent = ''; } };
 }

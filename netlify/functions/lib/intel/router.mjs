@@ -2,7 +2,7 @@
 // Deterministic: a regex classifier picks the task class, a route table picks an ordered provider list,
 // configured and healthy providers are tried in order. 429 and 5xx open a per-model cooldown (circuit) shared through storage.
 // INTEL_ROUTES (JSON) can override any class: {"coding":["groq:openai/gpt-oss-120b","gemini:gemini-3.1-flash-lite"]}.
-import { DEFAULT_MODEL } from '../groq.mjs';
+import { groqModelName } from '../groq.mjs';
 import { CLOUDFLARE_MODEL, GEMINI_MODEL, cloudflareModel, geminiModel, groqModel, modelTimeout } from '../jarvis-agents.mjs';
 import { update } from '../jarvis-memory.mjs';
 
@@ -21,8 +21,8 @@ export function classify(text) {
 }
 
 const defaults = env => {
-  const small = env.JARVIS_GROQ_MODEL?.trim() || DEFAULT_MODEL;
-  const large = env.INTEL_GROQ_LARGE_MODEL?.trim() || 'openai/gpt-oss-120b';
+  const small = groqModelName(env.JARVIS_GROQ_MODEL);
+  const large = groqModelName(env.INTEL_GROQ_LARGE_MODEL);
   const gemini = env.GEMINI_MODEL?.trim() || GEMINI_MODEL;
   const cf = env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL;
   return {

@@ -15,6 +15,11 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 const fresh = () => ({ keys: [] });
 export const roleNames = Object.keys(ROLES);
 
+// Same rule as the dashboard sign-in: the directory decides, and the env lists count until an admin has saved the person in the editor.
+const listed = (value, id) => Boolean(id) && String(value || '').split(',').map(item => item.trim()).includes(id);
+const currentAccess = (person, env) => Object.fromEntries([['admin', env.GHL_MARKETPLACE_ADMIN_USERS], ['mailbox', env.GHL_MARKETPLACE_MAIL_USERS]]
+  .map(([role, value]) => [role, person.roles.includes(role) || (!person.accessManaged && listed(value, person.ghlUserId))]));
+
 const readKeys = async store => (await store.getWithMetadata(STORE_KEY))?.data?.keys ?? [];
 const dead = (entry, now) => Boolean(entry.revokedAt) || Date.parse(entry.expires) < now;
 
@@ -27,13 +32,14 @@ export async function listKeys(store, now = Date.now()) {
   return (await readKeys(store)).map(entry => publicKey(entry, now));
 }
 
-export async function createKey(store, { uid, roles, expires, label }, { directory, by = null, now = Date.now() }) {
+export async function createKey(store, { uid, roles, expires, label }, { directory, by = null, now = Date.now(), env = {} }) {
   if (directory.empty) throw new RangeError('Add people to the users list first. A key belongs to one person.');
   const person = directory.userByUid(uid);
   if (!person) throw new RangeError('That person is not an active user.');
   if (!Array.isArray(roles) || !roles.length || roles.length > roleNames.length || !roles.every(role => roleNames.includes(role))) {
     throw new RangeError('Choose one or more roles from: ' + roleNames.join(', ') + '.');
   }
+  if (roles.includes('admin') && !currentAccess(person, env).admin) throw new RangeError('That person is not an administrator. Turn on Administrator for them first, or choose another role.');
   let end = now + DEFAULT_DAYS * DAY;
   if (expires !== undefined && expires !== null && expires !== '') {
     end = Date.parse(typeof expires === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expires) ? expires + 'T23:59:59.999Z' : expires);
@@ -82,9 +88,11 @@ export async function keyAuth(request, { env, openStore, now = Date.now() }) {
     const person = (await loadDirectory({ env, openStore, now, strict: true })).userByUid(entry.uid); // deactivated or removed person: null
     // Offboarding ends every key made before it, so reactivating a person does not bring old keys back. Other edits keep keys.
     if (!person || (person.deactivatedAt && !(Date.parse(entry.createdAt) > person.deactivatedAt))) return null;
-    const roles = entry.roles.filter(role => roleNames.includes(role));
+    // The key never gives more than the person has now. The admin role needs a current administrator; mail needs mailbox access.
+    const allowed = currentAccess(person, env);
+    const roles = entry.roles.filter(role => roleNames.includes(role) && (role !== 'admin' || allowed.admin));
     if (!roles.length) return null;
-    const scopes = new Set(roles.flatMap(role => ROLES[role]));
+    const scopes = new Set(roles.flatMap(role => ROLES[role]).filter(scope => allowed.mailbox || !scope.startsWith('mail:')));
     scopes.caller = 'key:' + entry.id;
     if (person.ghlUserId) scopes.person = person.ghlUserId;
     return { scopes, user: { id: person.uid, display: person.name, role: roles[0], roles, ghlUserId: person.ghlUserId, slackUserId: person.slackUserId, keyId: entry.id } };

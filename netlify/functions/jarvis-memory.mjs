@@ -1,3 +1,5 @@
+import { groqModelName } from './lib/groq.mjs';
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope } from './lib/caller-mailbox.mjs';
 import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
 // Chat history, learned memory, company memory and custom bots for the A2Z JARVIS agents. Admin dashboard access required.
@@ -6,7 +8,7 @@ import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
 // GET  ?role=build&q=<text>         -> search chat titles and messages (max 20 results)
 // POST { action, role, ... }        -> feedback, rename, delete, pin, lesson-add, lesson-delete, reflect, reset,
 //                                      playbook-restore, shared-add, shared-delete, bot-create, bot-update, bot-delete
-import { agentNames, builtinRoles, groqModel, JARVIS_MODEL, rolePattern } from './lib/jarvis-agents.mjs';
+import { agentNames, builtinRoles, groqModel, rolePattern } from './lib/jarvis-agents.mjs';
 import { botContexts, createMemory, limits, openJarvisStore, publicMemory, shouldReflect, validId } from './lib/jarvis-memory.mjs';
 import { classifyTopic } from './lib/classify-topic.mjs';
 import { guard, readBody } from './lib/jarvis-http.mjs';
@@ -39,7 +41,7 @@ function checkCommand(command) {
 export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch, openStore = () => openJarvisStore(env), classifier } = {}) {
   async function reflect(memory, role, name) {
     if (!env.GROQ_API_KEY) throw Object.assign(new Error('Set GROQ_API_KEY to let agents reflect on feedback.'), { agentStatus: 503 });
-    return memory.reflect(role, groqModel(env.GROQ_API_KEY, fetchImpl, { model: env.JARVIS_GROQ_MODEL?.trim() || JARVIS_MODEL }), name);
+    return memory.reflect(role, groqModel(env.GROQ_API_KEY, withBackupKeys(fetchImpl, { env, openStore }), { model: groqModelName(env.JARVIS_GROQ_MODEL) }), name);
   }
 
   return async function handler(request) {

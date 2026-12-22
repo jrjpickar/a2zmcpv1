@@ -111,7 +111,11 @@ export async function accountsFor(user, env, { fetchImpl = fetch, now = Date.now
         const found = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(8000))).find(row => row.id === id);
         email = { address: found?.email ?? null, source: 'ghl-users', lookup: found ? 'ok' : 'not_found' };
         emailCache.set(cacheKey, { until: now + 300000, value: email });
-      } catch { email = { address: null, source: 'ghl-users', lookup: 'unavailable' }; }
+      } catch (error) {
+        const status = /^Upstream HTTP (\d{3})$/.exec(error?.message || '')?.[1];
+        console.error('HighLevel user lookup failed: ' + (status ? 'HTTP ' + status : 'no usable answer'));
+        email = { address: null, source: 'ghl-users', lookup: status === '401' || status === '403' ? 'denied' : 'unavailable' };
+      }
     }
   }
   return { estimating: linked, dispatch: linked, email };

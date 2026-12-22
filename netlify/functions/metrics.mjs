@@ -1,4 +1,4 @@
-import { accessDirectory, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { accessDirectory, isOwner, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { signInMailbox } from './lib/caller-mailbox.mjs';
 import { ExposedError, json } from './lib/http.mjs';
 import { report } from './lib/report.mjs';
@@ -25,7 +25,7 @@ export default async (request, { env = process.env, openStore, alertSettingsStor
       loadSettings(alertSettingsStore).then(settings => evaluate(settings, { env })).then(r => r.alerts).catch(() => null),
       ownEmail().catch(error => { if (error instanceof ExposedError || error.mailError) emailNote = error.message; return null; }),
     ]);
-    return json({ ...result, email, ...(emailNote ? { emailNote } : {}), access: { mailbox: access?.mailbox ?? true, admin: access?.admin ?? false }, alerts: alerts && alerts.map(({ id, metric, district, message, severity }) => ({ id, metric, district, message, severity })) });
+    return json({ ...result, email, ...(emailNote ? { emailNote } : {}), access: { mailbox: access?.mailbox ?? true, admin: access?.admin ?? false, owner: isOwner(access, env) }, alerts: alerts && alerts.map(({ id, metric, district, message, severity }) => ({ id, metric, district, message, severity })) });
   } catch (error) {
     return error instanceof RangeError ? json({ error: error.message }, 400) : json({ error: 'Report unavailable' }, 500);
   }

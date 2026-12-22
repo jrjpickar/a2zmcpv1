@@ -15,6 +15,7 @@ export const isPersonCaller = ({ user, person, caller } = {}) =>
 const MISSING = {
   not_configured: 'Your mailbox cannot be looked up on this server (GHL_PIT_TOKEN is not set). Nothing was read.',
   not_found: 'Your HighLevel user has no email, so your mailbox cannot be found. Nothing was read.',
+  denied: 'HighLevel refused the user lookup. Ask an admin to give the GHL_PIT_TOKEN private integration the users.readonly scope. Nothing was read.',
   unavailable: 'Your mailbox address could not be looked up right now. Try again shortly. Nothing was read.',
 };
 
@@ -43,6 +44,7 @@ export async function signInMailbox(access, env, { directory, fetchImpl = fetch,
   if (!access?.mailbox) throw new ExposedError('Mailbox access is not enabled for this sign-in.');
   const person = personOf(access, directory);
   if (!person) return null;
+  // The address always comes from the HighLevel users API, by user ID. The page context also names an address, but it has no tamper check.
   return callerMailbox({ user: { id: person.id, ghlUserId: person.ghlUserId }, person: person.id, env, fetchImpl }, lookup ? { lookup } : {});
 }
 

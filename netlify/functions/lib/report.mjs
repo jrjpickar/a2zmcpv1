@@ -1,3 +1,4 @@
+import { groqModelName } from './groq.mjs';
 import { readFile, mkdir, rename, writeFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -445,7 +446,7 @@ export async function diagnostics({ env = process.env, now = new Date(), fresh =
       r.data.latestState && r.data.latestState !== r.data.state && 'latest build ' + r.data.latestState].filter(Boolean).join(', ')) || null,
     ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: r.data ? { publishedAt: r.data.publishedAt } : null });
   // Groq: checks the key and model with the free models endpoint, only on a fresh run.
-  const model = env.GROQ_MODEL || 'openai/gpt-oss-120b';
+  const model = groqModelName(env.GROQ_MODEL);
   let groq = { status: env.GROQ_API_KEY ? 'ok' : 'setup', detail: env.GROQ_API_KEY ? 'Key set. Run a fresh check to verify it' : 'GROQ_API_KEY is not set for functions' };
   if (env.GROQ_API_KEY && fresh && env.DATA_MODE !== 'sample') {
     const t0 = Date.now();

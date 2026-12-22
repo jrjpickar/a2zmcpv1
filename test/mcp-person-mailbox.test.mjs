@@ -12,8 +12,8 @@ const base = 'http://127.0.0.1:8888';
 const DASH = 'test-dashboard-key-0123456789';
 const MCP_KEY = 'main-mcp-key-at-least-sixteen';
 const person = (uid, name, ghl, extra = {}) => ({ uid, name, ghlUserId: ghl, slackUserId: null, deskAdmin: false, roles: [], active: true, ...extra });
-const USERS = [person('u_aaaaaaaaaa', 'Admin (sample)', 'g-admin', { roles: ['admin'] }), person('u_bbbbbbbbbb', 'Rider (sample)', 'g-rider', { roles: ['admin'] }),
-  person('u_cccccccccc', 'Nomail (sample)', 'g-nomail', { roles: ['admin'] })];
+const USERS = [person('u_aaaaaaaaaa', 'Admin (sample)', 'g-admin', { roles: ['admin', 'mailbox'] }), person('u_bbbbbbbbbb', 'Rider (sample)', 'g-rider', { roles: ['admin', 'mailbox'] }),
+  person('u_cccccccccc', 'Nomail (sample)', 'g-nomail', { roles: ['admin', 'mailbox'] })];
 // GHL users: the sample admins' emails. g-nomail has none.
 const GHL = [{ id: 'g-admin', name: 'Admin', email: 'Admin@Example.test' }, { id: 'g-rider', name: 'Rider', email: 'rider@example.test' }, { id: 'g-nomail', name: 'Nomail' }];
 const env = (extra = {}) => ({ DASHBOARD_KEY: DASH, A2Z_LEGACY_SHARED_KEY: '1', MCP_KEY, DATA_MODE: 'sample', A2Z_USERS: JSON.stringify(USERS),
