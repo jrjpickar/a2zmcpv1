@@ -6,7 +6,7 @@ import { createTurnJoiner } from '../public/voice-endpoint.mjs';
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 // Exercise the actual page controller with a small DOM/audio boundary, without downloading a model.
-async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }) {
+async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }, { stt = [], recognition = true, micError = null } = {}) {
   const source = (await readFile(new URL('../public/voice.js', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '').replace('export function mountVoice', 'function mountVoice');
   const elements = new Map();
@@ -24,7 +24,12 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
   const utterances = [], saved = new Map();
   const window = { addEventListener(type, fn) { events.set(type, fn); }, speechSynthesis: {
     getVoices: () => [{ localService: true, lang: 'en-US' }], cancel() {}, speak(utterance) { utterances.push(utterance); },
-  }, localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }, AudioContext: class { async resume() {} } };
+  }, localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }, isSecureContext: true, AudioContext: class { state = 'running'; sampleRate = 48000; currentTime = 0; destination = {}; audioWorklet = { async addModule() {} }; async resume() {} async close() { this.state = 'closed'; }
+    createMediaStreamSource() { return { connect: node => node }; } } };
+  const recognizers = [], worklets = [];
+  if (recognition) window.webkitSpeechRecognition = class { constructor() { recognizers.push(this); } start() { this.started = true; } abort() { this.aborted = true; } };
+  const navigator = { mediaDevices: { async getUserMedia() { if (micError) throw micError; return { getTracks: () => [{ stop() {} }] }; } } };
+  const AudioWorkletNode = class { constructor() { this.port = { postMessage() {} }; worklets.push(this); } connect() { return this; } };
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: element, createTextNode: value => value };
   const fakeJob = () => {
     const { promise: done, resolve } = Promise.withResolvers();
@@ -44,16 +49,17 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     const body = JSON.parse(options.body);
     requests.push(body);
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
-    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: [], tts });
+    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt, tts });
   };
-  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } });
+  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
+    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
   const start = async () => { await get('start').onclick(); await flush(); };
   const send = async () => { get('text').value = 'What is our runway?'; form.onsubmit({ preventDefault() {} }); await flush(); };
-  return { get, call, engines, requests, events, utterances, saved, start, send, emit, finish() { turnController.close(); } };
+  const speakTurn = async () => { worklets.at(-1).port.onmessage({ data: { type: 'utterance', samples: new Float32Array(3200), endedAt: 0 } }); await flush(); };
+  return { recognizers, worklets, speakTurn, get, call, engines, requests, events, utterances, saved, start, send, emit, finish() { turnController.close(); } };
 }
 
 test('voice preloads before Start, stays warm across calls, and closes its worker on page exit', async t => {
@@ -166,4 +172,90 @@ test('call state shown on screen follows real events and never claims the mic is
   assert.equal(attrs['data-state'], 'error');
   assert.match(p.get('help').textContent, /call-a2z/);
   assert.equal(attrs['data-mic-state'], 'off');
+});
+
+test('a browser recognition network error moves to server speech once and keeps the call', async t => {
+  const p = await page(null, { stt: ['local', 'browser'] });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('browser').onclick();
+  await flush();
+  assert.equal(p.recognizers.length, 1);
+  p.recognizers[0].onerror({ error: 'network' });
+  await flush();
+  assert.equal(p.worklets.length, 1, 'server speech is listening');
+  assert.match(p.get('status').textContent, /^Listening · Switched to Jose’s own speech service/);
+  assert.equal(p.get('micstate').textContent, 'Mic on');
+  assert.equal(p.requests.some(r => r.action === 'end'), false);
+  // The server then fails too. It does not bounce back to the browser that just failed.
+  await p.speakTurn();
+  assert.equal(typeof p.requests.at(-1).audio, 'string');
+  p.emit({ type: 'error', status: 502, code: 'speech_unavailable', error: 'Speech transcription failed.' });
+  p.finish();
+  await flush();
+  assert.equal(p.recognizers.length, 1);
+  assert.match(p.get('help').textContent, /speech service is not answering\. Say it again, or type/);
+  assert.equal(p.get('send').disabled, false, 'typing still works');
+});
+
+test('when no speech service is left the page says so and does not blame the connection', async t => {
+  const p = await page(null, { stt: ['browser'] });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('mic').onclick();
+  await flush();
+  p.recognizers[0].onerror({ error: 'network' });
+  await flush();
+  assert.equal(p.worklets.length, 0);
+  assert.match(p.get('help').textContent, /No speech service is working right now.*Your connection is fine\. Type/);
+  assert.doesNotMatch(p.get('help').textContent + p.get('status').textContent, /check/i);
+  assert.equal(p.get('send').disabled, false);
+  // A press on the button is a new try.
+  p.get('mic').onclick();
+  await flush();
+  assert.equal(p.recognizers.length, 2);
+});
+
+test('failed server speech falls back to the browser, then to typing', async t => {
+  const p = await page(null, { stt: ['local', 'groq', 'browser'] });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('mic').onclick();
+  await flush();
+  assert.equal(p.recognizers.length, 0, 'server speech comes first');
+  await p.speakTurn();
+  p.emit({ type: 'error', status: 504, code: 'speech_unavailable', error: 'Speech transcription timed out. Try again.' });
+  p.finish();
+  await flush();
+  assert.equal(p.recognizers.length, 1);
+  assert.match(p.get('status').textContent, /Please say that again/);
+  p.recognizers[0].onerror({ error: 'network' });
+  await flush();
+  assert.equal(p.worklets.length, 1, 'no bounce back to the server');
+  assert.match(p.get('help').textContent, /No speech service/);
+});
+
+test('an ordinary failed turn or a blocked microphone does not change the speech choice', async t => {
+  const p = await page(null, { stt: ['local', 'browser'] });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('mic').onclick();
+  await flush();
+  await p.speakTurn();
+  p.emit({ type: 'error', status: 502, error: 'Voice providers are unavailable.' });
+  p.finish();
+  await flush();
+  assert.equal(p.recognizers.length, 0);
+  assert.equal(p.get('micstate').textContent, 'Mic on');
+  const blocked = await page(null, { stt: ['local', 'browser'], micError: Object.assign(new Error('x'), { name: 'NotAllowedError' }) });
+  t.after(() => blocked.call.unavailable());
+  await blocked.start();
+  blocked.get('mic').onclick();
+  await flush();
+  assert.equal(blocked.recognizers.length, 0);
+  assert.match(blocked.get('status').textContent, /permission denied/);
+  const none = await page(null, { stt: [] });
+  t.after(() => none.call.unavailable());
+  await none.start();
+  assert.match(none.get('help').textContent, /voice input is not set up here/);
 });

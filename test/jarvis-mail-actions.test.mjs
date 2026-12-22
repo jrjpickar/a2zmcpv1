@@ -6,7 +6,7 @@ import { classifyTopic } from '../netlify/functions/lib/classify-topic.mjs';
 test('Email agent uses the existing mailbox draft endpoint and draft credential', async () => {
   let requests = 0;
   const actions = mailActions({
-    env: { MCP_MAIL_TOKEN: 'read', MCP_MAIL_DRAFT_TOKEN: 'draft' },
+    env: { MCP_MAIL_TOKEN: 'read', MCP_MAIL_DRAFT_TOKEN: 'draft' }, mailbox: async () => null,
     fetchImpl: async (url, options) => {
       requests++;
       assert.equal(url.pathname, '/api/mcp/mail/draft');

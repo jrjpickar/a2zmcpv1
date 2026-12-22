@@ -97,6 +97,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let voiceConfig = '', voiceState = '', configuredTts = null, closed = false;
   // Presentation state. Every value here is set from a real call event, never from a timer.
   let failure = null, micIssue = '', hearing = false;
+  // Speech choices that failed on this call. Order: server (our VM, then Groq), browser, typing. Pressing a mic button tries them again.
+  let serverDown = false, browserDown = false;
+  const serverSpeech = () => !serverDown && modes.some(mode => mode !== 'browser');
+  const browserSpeech = () => Boolean(!browserDown && Recognition && modes.includes('browser'));
 
   const LABELS = { idle: 'Ready to connect', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Disconnected',
     ready: 'Connected · mic off', listening: 'Listening', hearing: 'Hearing you', thinking: 'Thinking', speaking: 'Speaking', error: 'Connection problem' };
@@ -119,7 +123,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('pill').textContent = LABELS[state];
     get('micstate').textContent = { on: 'Mic on', opening: 'Opening mic…', blocked: 'Mic blocked', off: 'Mic off' }[micState];
     const barred = canOpenTab && micBarred() ? 'HighLevel does not let this page use the microphone. Open the call in a new tab to talk, or type here.' : '';
-    const help = failure?.help || barred || micIssue || (state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
+    const help = failure?.help || barred || micIssue || (ready && !modes.length ? 'Jose cannot hear you: voice input is not set up here. Type your message.' : state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
     get('help').textContent = help;
     get('help').hidden = !help;
   }
@@ -235,7 +239,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     });
     if (onEvent && response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson') && response.body) return await readEvents(response, onEvent);
     const value = await response.json();
-    if (!response.ok) throw Object.assign(new Error(value.error || 'Call Jose unavailable.'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(value.error || 'Call Jose unavailable.'), { status: response.status, code: value.code });
     return value;
   }
   // Streamed turn: newline-delimited events (transcript, ack, then result or error) arrive as Jose works.
@@ -260,7 +264,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
     handle(buffered);
     if (!final) throw Object.assign(new Error('Call Jose unavailable.'), { status: 502 });
-    if (final.type === 'error') throw Object.assign(new Error(final.error || 'Call Jose unavailable.'), { status: final.status || 503 });
+    if (final.type === 'error') throw Object.assign(new Error(final.error || 'Call Jose unavailable.'), { status: final.status || 503, code: final.code });
     const { type, ...result } = final;
     return result;
   }
@@ -327,6 +331,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     if (connection || ready || (!token && launch === '')) return;
     const controller = new AbortController();
     connection = controller;
+    serverDown = browserDown = false;
     status(token ? 'Reconnecting…' : 'Connecting…');
     controls();
     try {
@@ -570,7 +575,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         history = [...history, { role: 'user', content: result.transcript }, { role: 'assistant', content: result.answer }].slice(-6);
       }
       const { sttMs, mcpMs, reasoningMs, ttsMs, lookupMs, modelMs, storageMs } = result.timings;
-      const segments = ['STT ' + sttMs + ' ms'];
+      const by = { vm: ' (A2Z server)', groq: ' (Groq)' }[result.timings.sttBy] || '';
+      const segments = ['STT ' + sttMs + ' ms' + by];
       if (lookupMs != null) segments.push('Desk ' + lookupMs + ' ms', 'Model ' + modelMs + ' ms', 'Storage ' + storageMs + ' ms');
       else if (result.timings.deskMs != null) segments.push('Desk ' + result.timings.deskMs + ' ms', 'Storage ' + storageMs + ' ms');
       else if (mcpMs != null) segments.push('MCP ' + mcpMs + ' ms', 'Brain ' + reasoningMs + ' ms');
@@ -614,15 +620,26 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
       if (error.name === 'TimeoutError') return disconnect('Voice request timed out. Reconnect to continue.', false, { error: true, help: 'Jose took too long to reply. Press Reconnect to keep going.' });
       if (!error.status) return disconnect('Network error. Reconnect to continue.', false, { error: true, help: 'Your connection dropped. Press Reconnect when you are back online.' });
+      if (input.audio && error.code === 'speech_unavailable') {
+        // No server choice answered. Move to the browser once and keep the call. The words just said are gone, so say that.
+        if (mic?.type === 'worklet') {
+          serverDown = true;
+          if (browserSpeech()) return void enableMic(true, 'Switched to your browser’s speech recognition. Please say that again.');
+          serverDown = false; // nothing else to move to: keep listening, the next try may work
+        }
+        controls();
+        return status('Jose could not turn that into text.', { error: true, help: 'The speech service is not answering. Say it again, or type your message.' });
+      }
       status(error.message, { error: true, help: 'Jose could not finish that request. You can send it again.' });
       controls();
     }
   }
-  async function enableMic(forceBrowser = false) {
+  const NO_SPEECH = 'No speech service is working right now, so Jose cannot hear you. Your connection is fine. Type your message instead.';
+  async function enableMic(forceBrowser = false, notice = '') {
     if (!ready || openingMic) return;
     if (!window.isSecureContext) { micIssue = 'The microphone only works on a secure HTTPS page. You can still type to Jose.'; return status('Microphone requires a secure HTTPS connection.'); }
-    const server = modes.some(mode => mode !== 'browser');
-    const browser = (forceBrowser || !server) && modes.includes('browser') && Recognition;
+    const server = serverSpeech();
+    const browser = (forceBrowser || !server) && browserSpeech();
     if (!server && !browser) { micIssue = 'Voice input is not available in this browser. Type a message instead.'; return status('Speech recognition is unavailable. You can type a message.'); }
     stopMic();
     micIssue = '';
@@ -660,15 +677,20 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         recognition.onerror = event => {
           if (mic !== current || event.error === 'no-speech') return;
           stopMic();
+          if (event.error === 'network') {
+            // The browser could not reach its own speech vendor. That is common inside a frame, and is not the caller's connection.
+            browserDown = true;
+            if (serverSpeech()) return void enableMic(false, 'Switched to Jose’s own speech service.');
+            micIssue = NO_SPEECH;
+            return status('Speech recognition is unavailable. You can type a message.');
+          }
           const problems = {
             'not-allowed': 'Microphone permission denied. Allow access or use text.',
             'audio-capture': 'No microphone found. Connect a device or use text.',
-            network: 'Speech recognition network error. Try again or use text.',
           };
           const helpers = {
             'not-allowed': 'Allow the microphone for this site in your browser, then press Try mic again.',
             'audio-capture': 'Plug in or turn on a microphone, then press Try mic again.',
-            network: 'Speech recognition needs a network connection. Check it and try again.',
           };
           micIssue = helpers[event.error] || 'Browser speech recognition is unavailable. Type a message instead.';
           status(problems[event.error] || 'Browser recognition unavailable. You can type a message.');
@@ -679,7 +701,9 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         };
         recognition.start();
         mic = current;
-        return idle();
+        idle();
+        if (notice) status('Listening · ' + notice);
+        return;
       }
 
       const AudioContext = window.AudioContext || window.webkitAudioContext;
@@ -734,7 +758,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           status('Microphone disconnected. Re-enable it or use text.');
         };
         mic = current;
+        // A mic opened while Jose is talking must know it, or his own voice counts as the caller.
+        if (playback) processor.port.postMessage({ type: 'playback', on: true });
         idle();
+        if (notice) status('Listening · ' + notice);
       } catch (error) {
         stop();
         throw error;
@@ -775,11 +802,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   get('start').onclick = start;
   get('end').onclick = end;
   get('mic').onclick = () => {
-    if (!mic) return void enableMic();
+    if (!mic) { serverDown = browserDown = false; return void enableMic(); }
     stopMic();
     if (!pending && !playback) idle();
   };
-  get('browser').onclick = () => void enableMic(true);
+  get('browser').onclick = () => { browserDown = false; void enableMic(true); };
   get('interrupt').onclick = () => interrupt();
   get('speak').onchange = () => {
     if (!get('speak').checked && playback) {

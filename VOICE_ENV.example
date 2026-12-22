@@ -26,6 +26,11 @@ VOICE_OPENROUTER_MODEL=
 VOICE_WHISPER_URL=
 VOICE_WHISPER_MODEL=whisper-1
 VOICE_WHISPER_KEY=
+# Our own service on the VM (deploy/stt) sits behind Cloudflare Access. These go to that address only, over HTTPS only.
+VOICE_WHISPER_ACCESS_CLIENT_ID=
+VOICE_WHISPER_ACCESS_CLIENT_SECRET=
+# Short on purpose, so Groq still fits in the same turn. At most 6000.
+VOICE_WHISPER_TIMEOUT_MS=3500
 VOICE_GROQ_STT_APPROVED=0
 VOICE_GROQ_STT_MODEL=whisper-large-v3-turbo
 # Browser speech recognition can transmit audio to the browser vendor.

@@ -1,7 +1,8 @@
 import { identityRefusal, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
-import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess, slackMailbox } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
+import { signInMailbox } from './lib/caller-mailbox.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
@@ -57,10 +58,9 @@ function assertSession(session, env, directory) {
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
   // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1 or it is a Slack admin's.
-  if (session.donut) return { admin: true, mailbox: true, donut: true };
+  if (session.donut) return { admin: true, mailbox: slackMailbox(session.adminSlackId, directory, env), donut: true, ...(session.adminSlackId && { slackUserId: session.adminSlackId }) };
   if (session.dashboard) {
-    const user = session.adminSlackId && directory?.userBySlack(session.adminSlackId);
-    const mailbox = user ? user.roles.includes('mailbox') || (!user.accessManaged && String(env.GHL_MARKETPLACE_MAIL_USERS || '').split(',').map(id => id.trim()).includes(user.ghlUserId)) : true;
+    const mailbox = slackMailbox(session.adminSlackId, directory, env);
     return { admin: true, mailbox, ...(session.adminSlackId && { slackUserId: session.adminSlackId }) };
   }
   const access = marketplaceIdentity(session, env, directory);
@@ -107,6 +107,9 @@ export function ackFor(text, { lookup = null, pending = null, context = null, no
   return intent === 'lookup' || intent === 'texts' ? pick(ACKS.check) : pick(ACKS.go);
 }
 
+// Speech could not be turned into text by any server choice. The page then tries the browser, then typing.
+const noSpeech = (status, message) => Object.assign(fault(status, message), { code: 'speech_unavailable' });
+
 function validateWav(wav) {
   if (wav.length < 44 + 3200 || wav.length % 2 || wav.toString('ascii', 0, 4) !== 'RIFF' ||
       wav.readUInt32LE(4) !== wav.length - 8 || wav.toString('ascii', 8, 16) !== 'WAVEfmt ' ||
@@ -138,6 +141,7 @@ async function begin(request, body, env, store, openStore, directory) {
     Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
   } else if (identity.donut) {
     session.donut = digest(env.DONUT_KEY);
+    if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
     if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
@@ -173,7 +177,7 @@ function turnInput(body) {
 async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory) {
   const { text, wav, history, prefix, force } = turnInput(body);
   const modes = speechModes(env);
-  if (wav && !modes.some(mode => mode !== 'browser')) throw fault(503, 'Server transcription is unavailable.');
+  if (wav && !modes.some(mode => mode !== 'browser')) throw noSpeech(503, 'Server transcription is unavailable.');
   const session = await update(store, key, current => {
     assertSession(current, env, directory);
     if (current.turns.includes(body.id)) throw fault(409, 'This turn was already accepted. Send a new turn to continue.');
@@ -212,13 +216,14 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     await currentTurn();
     const started = performance.now();
     const transcriptionSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-    const said = text ?? await transcribe({ ...ctx, signal: transcriptionSignal }, wav, modes).catch(error => {
+    let sttBy = null;
+    const said = text ?? await transcribe({ ...ctx, signal: transcriptionSignal, onProvider: name => { sttBy = name; } }, wav, modes).catch(error => {
       signal.throwIfAborted();
-      if (transcriptionSignal.aborted) throw fault(504, 'Speech transcription timed out. Try again.');
-      throw fault(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
+      if (transcriptionSignal.aborted) throw noSpeech(504, 'Speech transcription timed out. Try again.');
+      throw noSpeech(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
     });
     const sttMs = wav ? Math.round(performance.now() - started) : 0;
-    if (!said || (wav && isNoiseTranscript(said))) return json({ transcript: '', answer: '', timings: { sttMs } });
+    if (!said || (wav && isNoiseTranscript(said))) return json({ transcript: '', answer: '', timings: { sttMs, ...(sttBy ? { sttBy } : {}) } });
     // Words held from an unfinished sentence continue into this one.
     const transcript = prefix && text === undefined ? joinFragments(prefix, said) : said;
     const heard = transcript;
@@ -229,7 +234,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       await update(store, key, current => ({ ...current, turns: current.turns.filter(id => id !== body.id), active: current.active === body.id ? null : current.active }));
       diagnostics.record('held_sentence', { user: session.userId || 'dashboard' });
       emit?.({ type: 'held', text: heard });
-      return json({ transcript: heard, answer: '', held: true, timings: { sttMs } });
+      return json({ transcript: heard, answer: '', held: true, timings: { sttMs, ...(sttBy ? { sttBy } : {}) } });
     }
     if (force) diagnostics.record('forced_after_hold', { user: session.userId || 'dashboard' });
     if (wav) emit?.({ type: 'transcript', text: heard });
@@ -240,7 +245,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const { audio, ...spoken } = await audioOut(answer);
       await currentTurn();
       return json({ answer, transcript, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', audio, ...spoken,
-        timings: { sttMs, mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
+        timings: { sttMs, ...(sttBy ? { sttBy } : {}), mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
     }
     const access = voiceAccess(session, env, directory);
     const who = resolveActor(access, env, directory);
@@ -260,7 +265,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const learn = { env, openStore };
     // Counts and a masked trace of the last few turns. Flagged turns are kept for the weekly review, the rest end with the call.
     const learned = (answer, extra = {}) => ({ unanswered: null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
-    const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
+    const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
+      mailbox: () => signInMailbox(access, env, { directory, fetchImpl }) };
     const route = await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;
@@ -330,7 +336,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       await currentTurn();
       return json({ answer: desk.answer, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio, ...spoken,
         deskLinks: desk.links,
-        timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
+        timings: { sttMs, ...(sttBy ? { sttBy } : {}), ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
     const reportTrace = learned('');
@@ -355,12 +361,12 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       emit({ type: 'answer', answer: result.answer });
       const { ttsMs, ...spoken } = await sentenceAudio.finish();
       await currentTurn();
-      return json({ ...result, transcript, ...spoken, timings: { ...result.timings, sttMs, ttsMs } });
+      return json({ ...result, transcript, ...spoken, timings: { ...result.timings, sttMs, ...(sttBy ? { sttBy } : {}), ttsMs } });
     }
     const ttsStart = performance.now();
     const { audio, ...spoken } = await audioOut(result.answer);
     await currentTurn();
-    return json({ ...result, transcript, audio, ...spoken, timings: { ...result.timings, sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
+    return json({ ...result, transcript, audio, ...spoken, timings: { ...result.timings, sttMs, ...(sttBy ? { sttBy } : {}), ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
   } catch (error) {
     if (controller.signal.aborted || request.signal.aborted) throw fault(409, 'Voice turn interrupted.');
     if (signal.aborted && !error.status) throw fault(504, 'Voice turn timed out.');
@@ -372,7 +378,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
 }
 
 const failureOf = error => ({ status: error instanceof SyntaxError ? 400 : error.status || 503,
-  error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.' });
+  error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.', ...(error.code === 'speech_unavailable' ? { code: error.code } : {}) });
 
 // Same turn, sent as newline-delimited JSON events as it goes: transcript, ack, then the result (or an error).
 // The caller opts in with { stream: true }. Without it nothing changes.
@@ -463,7 +469,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     return json({ ok: true });
   } catch (error) {
     const failure = failureOf(error);
-    return json({ error: failure.error }, failure.status);
+    return json({ error: failure.error, ...(failure.code ? { code: failure.code } : {}) }, failure.status);
   }
 }
 

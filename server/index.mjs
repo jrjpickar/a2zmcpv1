@@ -34,7 +34,7 @@ const { createJarvisHandler } = await import('../netlify/functions/jarvis.mjs');
 const { createJarvisMemoryHandler } = await import('../netlify/functions/jarvis-memory.mjs');
 const { createExecuteHandler } = await import('../netlify/functions/jarvis-execute.mjs');
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
-const { verifiedDashboardAccess, donutKey } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+const { verifiedDashboardAccess, donutKey, adminCookies } = await import('../netlify/functions/lib/dashboard-auth.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
 const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
@@ -254,7 +254,8 @@ async function handle(req, res) {
     const out = Buffer.from(await response.arrayBuffer());
     res.writeHead(response.status, {
       ...securityHeaders, ...Object.fromEntries(response.headers),
-      ...(path === '/api/metrics' && session && !headers['x-a2z-session'] ? { 'X-A2Z-Live': 'websocket' } : {}),
+      // The live feed carries the shared mailbox, so a browser signed in as a person polls /api/mail instead.
+      ...(path === '/api/metrics' && session && !headers['x-a2z-session'] && !Object.values(adminCookies(request, env)).some(cookie => cookie?.slackUserId) ? { 'X-A2Z-Live': 'websocket' } : {}),
     });
     return res.end(req.method === 'HEAD' ? undefined : out);
   }

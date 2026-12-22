@@ -70,7 +70,7 @@ async function hedged(send, signal, afterMs) {
   } finally { clearTimeout(timer); }
 }
 
-export async function readJson(url, options = {}, { policy = retryPolicy, fetchImpl = fetch } = {}) {
+export async function readJson(url, options = {}, { policy = retryPolicy, fetchImpl = fetch, check } = {}) {
   const { signal: outer, ...init } = options;
   const attempts = (init.method || 'GET').toUpperCase() === 'GET' ? policy.maxAttempts : 1;
   for (let attempt = 1; ; attempt++) {
@@ -86,7 +86,7 @@ export async function readJson(url, options = {}, { policy = retryPolicy, fetchI
       await pause(retryDelay(null, attempt, policy), outer);
       continue;
     }
-    if (response.ok) return response.json();
+    if (response.ok) { check?.(response); return response.json(); }
     await response.body?.cancel().catch(() => {});
     if (attempt >= attempts || !retryableStatus(response.status)) throw new Error('Upstream HTTP ' + response.status);
     await pause(retryDelay(response, attempt, policy), outer);

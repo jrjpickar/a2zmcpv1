@@ -148,7 +148,8 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     const names = { main: 'JARVIS', email: 'Email', systems: 'Systems', build: 'Development', qc: 'QC', gemini: 'Gemini', cloudflare: 'Workers AI' };
     const footer = [via.length ? '_via ' + via.map(id => names[id] || bots.find(b => b.id === id)?.name || id).join(' > ') + '_' : '',
       data.plan && data.planHash ? '_Plan ready. QC ' + (data.approved ? 'approved' : 'did not approve') + ' it. Reply `run plan` to test it in the sandbox._' : ''].filter(Boolean).join('\n');
-    const posted = await say((data.answer || 'No answer.') + (footer ? '\n\n' + footer : ''));
+    // Everyone in a channel can read the reply, so an answer from the sender's own mailbox is given only in a DM.
+    const posted = await say(!dm && data.privateMail ? 'That answer comes from your own mailbox, so I only give it in a DM. For another topic here, start with `new chat`.' : (data.answer || 'No answer.') + (footer ? '\n\n' + footer : ''));
     await api('reactions.remove', { channel: event.channel, timestamp: event.ts, name: 'eyes' }).catch(() => {});
     if (posted?.ts && data.messageId && data.threadId) {
       await store.setJSON(keyFor('msg', event.channel, posted.ts), { role: data.agent && parsed.role === 'main' ? parsed.role : parsed.role, threadId: data.threadId, messageId: data.messageId });

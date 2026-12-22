@@ -81,6 +81,8 @@ The mail tools (`a2z_mail_*`, `email_*`) use shared server tokens. For a person 
 - the Inbox refuses the mailbox (not active, or no saved password)
 - the reply names a different mailbox, or no mailbox
 
+The dashboard, the agents (web and Slack) and Call Jose follow the same rule (`signInMailbox()` in `lib/caller-mailbox.mjs`). The mailbox comes from the verified HighLevel session or the linked Slack user, never from the request, the prompt or a model reply. The `mailbox` permission is still required. Counts, queues, summaries, email numbers, contacts and drafts are for that person's mailbox. Caches are keyed by mailbox, and a person's Email agent snapshot is held in memory for up to 15 minutes and never saved. The saved snapshot (`mail/snapshot`), the 30-minute sync and the live feed on the VM are the default mailbox and serve `DASHBOARD_KEY` and `DONUT_KEY` only. Saved answers made from mail carry their owner; everyone else sees a short notice in place of the text.
+
 A refused call never falls back to the default mailbox. Jose chat does not read the default mailbox for a person. `MCP_KEY`, `DONUT_KEY` and service tokens with no person keep the default mailbox (`MCP_IONOS_EMAIL` on the Inbox).
 
 ## Account mapping (GHL user id)

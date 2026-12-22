@@ -1,3 +1,4 @@
+import { mailScope } from './lib/caller-mailbox.mjs';
 import { identityRefusal, loadDirectory, resolveActor } from './lib/users.mjs';
 // Chat history, learned memory, company memory and custom bots for the A2Z JARVIS agents. Admin dashboard access required.
 // GET  ?role=build                  -> chats, learned memory, company memory and bots
@@ -56,11 +57,13 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
     }
     const role = command?.role ?? url.searchParams.get('role');
     if (typeof role !== 'string' || !rolePattern.test(role)) return json({ error: 'Select a JARVIS agent.' }, 400);
+    if (role === 'email' && !access.mailbox) return json({ error: 'Mailbox access is not enabled for this sign-in.' }, 403);
     let memory;
     try {
-      const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+      const directory = await loadDirectory({ env, openStore });
+      const who = resolveActor(access, env, directory);
       if (who.denied) return json({ error: identityRefusal(who) }, 403);
-      memory = createMemory(await openStore(), who.chatIdentity);
+      memory = createMemory(await openStore(), who.chatIdentity, mailScope(access, directory));
     } catch {
       return json({ error: 'JARVIS memory storage is unavailable.' }, 503);
     }

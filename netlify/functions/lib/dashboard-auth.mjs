@@ -101,6 +101,12 @@ export const adminCookies = (request, env) => ({
   ownerCookie: ownerSigningKey(env) ? adminSessionIdentity(request, ownerSigningKey(env)) : null,
 });
 
+// May this Slack-linked admin use mail? With no known person the credential itself decides, and callerMailbox still needs a person's address.
+export function slackMailbox(slackUserId, directory, env) {
+  const person = slackUserId && directory?.userBySlack(slackUserId);
+  return person ? person.roles.includes('mailbox') || (!person.accessManaged && list(env.GHL_MARKETPLACE_MAIL_USERS).includes(person.ghlUserId)) : true;
+}
+
 export function dashboardAccess(request, env = process.env, directory) {
   if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env, Date.now(), directory);
   const { adminCookie, ownerCookie } = adminCookies(request, env);
@@ -108,7 +114,9 @@ export function dashboardAccess(request, env = process.env, directory) {
   if (cookieRevoked(adminCookie, directory, env) || cookieRevoked(ownerCookie, directory, env)) return null;
   const keyed = authorized(request, env.DASHBOARD_KEY, 'x-a2z-key');
   const owner = donutKey(env);
-  if (!adminCookie && !keyed && owner && (authorized(request, owner, 'x-a2z-key') || ownerCookie)) return { admin: true, mailbox: true, donut: true };
+  if (!adminCookie && !keyed && owner && authorized(request, owner, 'x-a2z-key')) return { admin: true, mailbox: true, donut: true };
+  // An owner session opened from Slack is still that person: their own mailbox and their own mailbox permission.
+  if (!adminCookie && !keyed && ownerCookie) return { admin: true, mailbox: slackMailbox(ownerCookie.slackUserId, directory, env), donut: true, ...(ownerCookie.slackUserId ? { slackUserId: ownerCookie.slackUserId } : {}) };
   if (!adminCookie && !keyed) return null;
   // The Slack worker calls JARVIS with the dashboard key and names the sender. Only a keyed call may name one.
   const slackUserId = keyed && request.headers.get('x-a2z-slack-user');
@@ -117,8 +125,7 @@ export function dashboardAccess(request, env = process.env, directory) {
     if (directory.managed || directory.knownSlack(slackUserId)) return null;
   }
   const sender = cookieSlack || slackUserId;
-  const person = sender && directory?.userBySlack(sender);
-  return { admin: true, mailbox: person ? person.roles.includes('mailbox') || (!person.accessManaged && list(env.GHL_MARKETPLACE_MAIL_USERS).includes(person.ghlUserId)) : true, ...(/^[UW][A-Z0-9]{2,20}$/.test(sender || '') ? { slackUserId: sender } : {}) };
+  return { admin: true, mailbox: slackMailbox(sender, directory, env), ...(/^[UW][A-Z0-9]{2,20}$/.test(sender || '') ? { slackUserId: sender } : {}) };
 }
 
 

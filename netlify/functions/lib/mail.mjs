@@ -47,8 +47,8 @@ export function filterMailbox(messages, env = process.env) {
   return { included, filtered };
 }
 
-export async function summarizePage({ token, cursor, apiKey, model, fetchImpl = fetch, filters }) {
-  const { messages: page, nextCursor } = await inboxPage({ token, cursor, fetchImpl, includeHeaders: true });
+export async function summarizePage({ token, mailbox = null, cursor, apiKey, model, fetchImpl = fetch, filters }) {
+  const { messages: page, nextCursor } = await inboxPage({ token, mailbox, cursor, fetchImpl, includeHeaders: true });
   const { included: messages, filtered } = filterMailbox(page, filters ? {
     MAIL_SUMMARY_ALLOWLIST: filters.allowlist.join(','),
     MAIL_SUMMARY_BLOCKLIST: filters.blocklist.join(','),
@@ -61,7 +61,7 @@ export async function summarizePage({ token, cursor, apiKey, model, fetchImpl = 
   }));
   const selectedModel = model || DEFAULT_MODEL;
   const input = JSON.stringify(excerpts);
-  const cacheKey = createHash('sha256').update(JSON.stringify([token, apiKey, selectedModel, input])).digest('hex');
+  const cacheKey = createHash('sha256').update(JSON.stringify([token, mailbox, apiKey, selectedModel, input])).digest('hex');
   const cached = summaries.get(cacheKey);
   if (cached && cached.expires > Date.now()) return { summarized: messages.length, summary: cached.summary, nextCursor, ...(filtered.length ? { filtered } : {}) };
   const ai = await fetchImpl('https://api.groq.com/openai/v1/chat/completions', {

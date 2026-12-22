@@ -1,9 +1,13 @@
 // Mailbox snapshot for the JARVIS Email agent. Reads the A2Z email app's command-center endpoint
 // (the same one the Mail district uses) and keeps a short snapshot in JARVIS storage. No Groq calls here.
 // The optional JARVIS_EMAIL_URL overrides the counters endpoint only.
-import { commandCenterUrl, inboxPage } from './mail-feed.mjs';
+import { ExposedError } from './http.mjs';
+import { commandCenterUrl, inboxPage, mailCounts } from './mail-feed.mjs';
 
+// The saved snapshot is the shared mailbox, for service keys only. A person's own snapshot stays in memory, by person and mailbox.
 export const MAIL_KEY = 'mail/snapshot';
+const personal = new Map();
+export const clearPersonalMail = () => personal.clear();
 const maxAgeMs = 15 * 60000;
 const fail = (message, agentStatus) => Object.assign(new Error(message), { agentStatus });
 
@@ -36,7 +40,7 @@ export const sampleMailbox = () => ({
   messagesAvailable: true,
 });
 
-export async function fetchMailbox({ env = process.env, fetchImpl = fetch } = {}) {
+export async function fetchMailbox({ env = process.env, fetchImpl = fetch, mailbox = null } = {}) {
   if (env.DATA_MODE === 'sample') return sampleMailbox();
   const { token, mailToken, url, pages } = mailSettings(env);
   if (!token) throw fail('Set MCP_COMMAND_CENTER_TOKEN so the Email agent can read the mailbox.', 503);
@@ -45,12 +49,12 @@ export async function fetchMailbox({ env = process.env, fetchImpl = fetch } = {}
     if (!response.ok) { await response.body?.cancel(); throw fail('The email app is unavailable (HTTP ' + response.status + ').', 502); }
     return response.json();
   };
-  const { stats = null, asOf = null } = await get(url);
+  const { stats = null, asOf = null } = mailbox ? await mailCounts({ token, url, mailbox, fetchImpl, timeoutMs: 8000 }) : await get(url);
   const messages = [];
   let cursor = null, messagesAvailable = false;
   for (let page = 0; mailToken && page < pages; page++) {
     let data;
-    try { data = await inboxPage({ token: mailToken, cursor, fetchImpl }); } catch (error) {
+    try { data = await inboxPage({ token: mailToken, cursor, fetchImpl, mailbox }); } catch (error) {
       if (page === 0) throw error;
       break;
     }
@@ -78,8 +82,23 @@ export async function syncMailbox({ env = process.env, fetchImpl = fetch, store 
 
 // Fresh snapshot for the Email agent: stored copy when under 15 minutes old, otherwise a live read.
 // A stale copy is used (and flagged) when the live read fails.
-export async function mailboxContext({ env = process.env, fetchImpl = fetch, store = null } = {}) {
+// With a mailbox, only that person's own mail is read. Nothing is saved, and a failed read is an error, never an older or shared copy.
+export async function mailboxContext({ env = process.env, fetchImpl = fetch, store = null, mailbox = null, person = null, now = Date.now } = {}) {
   if (env.DATA_MODE === 'sample') return sampleMailbox();
+  if (mailbox) {
+    const key = JSON.stringify([person, mailbox]);
+    const held = personal.get(key);
+    if (held && now() - held.at < maxAgeMs) return held.snapshot;
+    personal.delete(key);
+    const snapshot = await fetchMailbox({ env, fetchImpl, mailbox }).catch(error => {
+      // Say why this mailbox was refused. Anything else is an outage.
+      if (error.agentStatus) throw error;
+      throw fail(error instanceof ExposedError || error.mailError ? error.message : 'Your mailbox could not be read right now. Try again shortly.', 502);
+    });
+    personal.set(key, { at: now(), snapshot });
+    if (personal.size > 50) personal.delete(personal.keys().next().value);
+    return snapshot;
+  }
   const stored = store ? await store.getWithMetadata(MAIL_KEY, { type: 'json' }).then(entry => entry?.data, () => null) : null;
   if (stored && Date.now() - Date.parse(stored.syncedAt) < maxAgeMs) return stored;
   try {

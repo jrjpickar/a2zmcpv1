@@ -1,3 +1,4 @@
+import { mailScope, signInMailbox } from './lib/caller-mailbox.mjs';
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
 import { identityRefusal, loadDirectory, resolveActor, signInAction } from './lib/users.mjs';
@@ -31,7 +32,7 @@ async function systemContext(preset) {
 
 function assistantRecord(result) {
   const meta = {};
-  for (const name of ['trace', 'approved', 'buildSummary', 'agent', 'plan', 'planHash', 'warnings', 'validation', 'usage', 'mailAsOf', 'execute', 'deskLinks', 'deskContext', 'deskOwner']) {
+  for (const name of ['trace', 'approved', 'buildSummary', 'agent', 'plan', 'planHash', 'warnings', 'validation', 'usage', 'mailAsOf', 'execute', 'deskLinks', 'deskContext', 'deskOwner', 'mailOwner']) {
     if (result[name] !== undefined) meta[name] = result[name];
   }
   if (meta.plan && Buffer.byteLength(JSON.stringify(meta.plan)) > 12000) delete meta.plan;
@@ -64,7 +65,16 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     if (role === 'email' && !access.mailbox) return json({ error: 'Mailbox access is not enabled for this sign-in.' }, 403);
 
     const requestStarted = performance.now();
-    const who = resolveActor(access, env, await loadDirectory({ env, openStore }));
+    const directory = await loadDirectory({ env, openStore });
+    const who = resolveActor(access, env, directory);
+    // Mail in this request: only the signed-in person's own mailbox (the shared one for a service key), looked up once and only when needed.
+    const scope = mailScope(access, directory);
+    let ownMailbox, mailUsed = false;
+    const mailbox = async () => {
+      const found = await (ownMailbox ??= signInMailbox(access, env, { directory, fetchImpl }).catch(error => { throw failure(error.message, 403); }));
+      mailUsed = true;
+      return found;
+    };
     if (who.denied) return json({ error: identityRefusal(who) }, 403);
     const refusal = identityRefusal(who);
     const operator = who.deskActor;
@@ -76,7 +86,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     if (role === 'main' && chat) {
       try {
         store = await openStore();
-        memory = createMemory(store, chatIdentity);
+        memory = createMemory(store, chatIdentity, scope);
         if (threadId) thread = await memory.getThread(role, threadId);
       } catch {
         return json({ error: 'JARVIS memory storage is unavailable.' }, 503);
@@ -108,7 +118,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     if (chat || role.startsWith('bot-') || role === 'main') {
       try {
         store ||= await openStore();
-        memory ||= createMemory(store, chatIdentity);
+        memory ||= createMemory(store, chatIdentity, scope);
         [thread, learned, shared, bots] = await Promise.all([
           thread || (chat && threadId ? memory.getThread(role, threadId) : null),
           chat ? memory.getMemory(role) : null,
@@ -127,6 +137,10 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     const nameOf = id => agentNames[id] || bots.find(bot => bot.id === id)?.name || id;
 
     async function reply(result, status = 200) {
+      // An answer made from mail, or after one in this chat, is saved with its owner so no one else gets the text back.
+      const fromMail = mailUsed || Boolean(thread?.messages?.some(message => message.meta?.mailOwner));
+      if (fromMail && result.deskOwner === undefined) Object.assign(result, { mailOwner: scope.person || 'shared' });
+      if (fromMail && scope.person) result.privateMail = true;
       if (!memory || status !== 200) return json(result, status);
       try {
         if (!thread) {
@@ -140,7 +154,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
           if (result.agent && result.agent !== requestedRole && (builtinRoles.includes(result.agent) || bots.some(bot => bot.id === result.agent))) {
             await memory.recordRun(result.agent, { approved: result.approved });
           }
-          if (result.approved === false && result.trace.includes('qc') && result.agent === 'build') await memory.recordQcFinding('build', result.answer);
+          if (result.approved === false && result.trace.includes('qc') && result.agent === 'build' && !fromMail) await memory.recordQcFinding('build', result.answer);
         }
         return json({ ...result, threadId: thread.id, messageId: stored.id, title });
       } catch (error) {
@@ -246,13 +260,14 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
           env, fetchImpl: modelFetch, store: store || await openStore(),
           readLive: () => readSystems(preset), readTools: behavior.agents?.research?.tools,
         }).run(objective) : null,
-        mailAction: access.mailbox ? mailActions({ env, fetchImpl }) : null,
+        mailAction: access.mailbox ? mailActions({ env, fetchImpl, mailbox }) : null,
         cloudflare: cfAccount && cfToken ? cloudflareModel(cfAccount, cfToken, modelFetch, { model: behavior.agents?.cloudflare?.model || env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL, usage }) : null,
         gemini: geminiKey ? geminiModel(geminiKey, modelFetch, { model: behavior.agents?.gemini?.model || env.GEMINI_MODEL?.trim() || GEMINI_MODEL, usage }) : null,
         systems: () => (systems ??= readSystems(preset).catch(() => { throw failure('A2Z metrics are unavailable right now.', 502); })),
         mail: async () => {
           if (!access.mailbox) throw failure('Mailbox access is not enabled for this sign-in.', 403);
-          return readMail ? readMail() : mailboxContext({ env, fetchImpl, store });
+          const address = await mailbox();
+          return readMail ? readMail() : mailboxContext({ env, fetchImpl, store, mailbox: address, person: scope.person });
         },
         guidance: async id => {
           if (!memory) {

@@ -57,7 +57,7 @@ Marketplace custom page (staff sign-in):
 Set these on both Email Inbox and Operations, then redeploy the Inbox first.
 - [ ] `MCP_COMMAND_CENTER_TOKEN` (N, VM): counts only.
 - [ ] `MCP_MAIL_TOKEN` (N, VM): read mail.
-- [ ] Per-person mail: a person key (admin-made `a2z_...` key, or an `MCP_TOKENS` entry with a `ghlUserId`) reads and drafts only in that person's own mailbox: the email of their HighLevel user (needs `GHL_PIT_TOKEN`). The mailbox must be active in Inbox Team access with its password saved. `MCP_KEY` and `DONUT_KEY` keep the default mailbox. Deploy the Email Inbox change first: an Inbox that does not echo `X-A2Z-Mailbox` is refused for person keys, so nothing from the default mailbox is shown.
+- [ ] Per-person mail: a person key (admin-made `a2z_...` key, or an `MCP_TOKENS` entry with a `ghlUserId`) reads and drafts only in that person's own mailbox: the email of their HighLevel user (needs `GHL_PIT_TOKEN`). The mailbox must be active in Inbox Team access with its password saved. `MCP_KEY` and `DONUT_KEY` keep the default mailbox. People signed in through HighLevel or a linked Slack user follow the same rule on the dashboard, in the agents and on calls (needs `MCP_COMMAND_CENTER_TOKEN` and an Inbox whose `/api/mcp/command-center` honors `X-A2Z-Mailbox`). Deploy the Email Inbox change first: an Inbox that does not echo `X-A2Z-Mailbox` is refused for person keys, so nothing from the default mailbox is shown.
 - [ ] `MCP_MAIL_DRAFT_TOKEN` (N, VM): create drafts.
 - [ ] `EMAIL_MCP_URL`, `EMAIL_MCP_API_KEY`, `EMAIL_MCP_WRITE_API_KEY` (N): JARVIS email tools.
 - [ ] `JARVIS_EMAIL_URL`, `JARVIS_EMAIL_SYNC` (`off` turns it off), `JARVIS_EMAIL_PAGES` (N): optional.
@@ -73,9 +73,11 @@ Required:
 - [ ] `VOICE_SLACK_LINKS` (N): `{"TEAMID:MEMBERID":"<GHL user id>"}` on one line.
 - [ ] `VOICE_APPROVED_REASONING` (N): `groq`, `gemini` or `openrouter`, plus the matching key below.
 
-Speech to text (pick one):
-- [ ] Browser (approved): `VOICE_BROWSER_STT_APPROVED=1`. Leave `VOICE_WHISPER_URL` unset and `VOICE_GROQ_STT_APPROVED` unset or 0.
-- [ ] Or Whisper: `VOICE_WHISPER_URL`, `VOICE_WHISPER_KEY`, `VOICE_WHISPER_MODEL`.
+Speech to text:
+Order: our speech service, then Groq, then the browser, then typing. Set each one you want in the chain. Browser recognition often fails inside HighLevel with a `network` error, so set at least one server choice.
+
+- [ ] Browser (approved): `VOICE_BROWSER_STT_APPROVED=1`. Chrome sends this audio to Google.
+- [ ] Our service on the VM ([deploy/stt](../deploy/stt/README.md)): `VOICE_WHISPER_URL`, `VOICE_WHISPER_KEY`, `VOICE_WHISPER_ACCESS_CLIENT_ID`, `VOICE_WHISPER_ACCESS_CLIENT_SECRET` (N). Optional: `VOICE_WHISPER_TIMEOUT_MS` (3500), `VOICE_WHISPER_MODEL`. Set these only after its speed test passes.
 - [ ] Or Groq STT: `VOICE_GROQ_STT_APPROVED=1`, `VOICE_GROQ_STT_MODEL`.
 
 Text to speech (optional; Kokoro in the browser is the default):
