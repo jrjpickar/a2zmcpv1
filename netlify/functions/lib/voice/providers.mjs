@@ -66,11 +66,11 @@ function adapterSignal(signal, env) {
   return AbortSignal.any([signal, AbortSignal.timeout(limit(env, 'VOICE_PROVIDER_TIMEOUT_MS', 8000, 12000))]);
 }
 
-async function requestProvider(ctx, url, options) {
+async function requestProvider(ctx, url, options, { timeoutMs } = {}) {
   ctx.signal.throwIfAborted();
   const privateSpeech = String(url).startsWith('unix:');
   const signal = privateSpeech ? AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]) : adapterSignal(ctx.signal, ctx.env);
-  const init = { method: 'POST', redirect: 'error', ...options, signal };
+  const init = { method: 'POST', redirect: 'error', ...options, signal: timeoutMs ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : signal };
   const response = await (privateSpeech ? requestUnixSpeech(url, init) : ctx.fetchImpl(url, init));
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
@@ -122,6 +122,12 @@ async function tryProviders(ctx, adapters) {
   throw fault(rateLimited ? 429 : 502, rateLimited ? 'Voice providers are rate limited. Try again shortly.' : 'Voice providers are unavailable.');
 }
 
+// Order: our own speech service (VOICE_WHISPER_URL, on the VM), then Groq if approved. The page falls back to the browser, then typing.
+// Our service gets the audio and nothing else: no caller, session or mailbox detail. Its short time limit leaves room for Groq in the same turn.
+function whisperHeaders(env) {
+  const id = env.VOICE_WHISPER_ACCESS_CLIENT_ID?.trim(), secret = env.VOICE_WHISPER_ACCESS_CLIENT_SECRET?.trim();
+  return id && secret && env.VOICE_WHISPER_URL.startsWith('https://') ? { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret } : {};
+}
 export async function transcribe(ctx, wav, modes) {
   return tryProviders(ctx, modes.filter(mode => mode !== 'browser').map(mode => async () => {
     const local = mode === 'local';
@@ -131,10 +137,11 @@ export async function transcribe(ctx, wav, modes) {
     form.append('response_format', 'json');
     const key = local ? ctx.env.VOICE_WHISPER_KEY : ctx.env.GROQ_API_KEY;
     const response = await requestProvider(ctx, local ? ctx.env.VOICE_WHISPER_URL : 'https://api.groq.com/openai/v1/audio/transcriptions', {
-      headers: key ? { Authorization: 'Bearer ' + key } : {}, body: form,
-    });
+      headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(local ? whisperHeaders(ctx.env) : {}) }, body: form,
+    }, local ? { timeoutMs: limit(ctx.env, 'VOICE_WHISPER_TIMEOUT_MS', 3500, 6000) } : {});
     const { text } = JSON.parse(await readBody(response, 32000));
     if (typeof text !== 'string') throw new Error('Invalid transcript');
+    ctx.onProvider?.(local ? 'vm' : 'groq');
     return text.trim().slice(0, 1000);
   }));
 }

@@ -73,9 +73,11 @@ Required:
 - [ ] `VOICE_SLACK_LINKS` (N): `{"TEAMID:MEMBERID":"<GHL user id>"}` on one line.
 - [ ] `VOICE_APPROVED_REASONING` (N): `groq`, `gemini` or `openrouter`, plus the matching key below.
 
-Speech to text (pick one):
-- [ ] Browser (approved): `VOICE_BROWSER_STT_APPROVED=1`. Leave `VOICE_WHISPER_URL` unset and `VOICE_GROQ_STT_APPROVED` unset or 0.
-- [ ] Or Whisper: `VOICE_WHISPER_URL`, `VOICE_WHISPER_KEY`, `VOICE_WHISPER_MODEL`.
+Speech to text:
+Order: our speech service, then Groq, then the browser, then typing. Set each one you want in the chain. Browser recognition often fails inside HighLevel with a `network` error, so set at least one server choice.
+
+- [ ] Browser (approved): `VOICE_BROWSER_STT_APPROVED=1`. Chrome sends this audio to Google.
+- [ ] Our service on the VM ([deploy/stt](../deploy/stt/README.md)): `VOICE_WHISPER_URL`, `VOICE_WHISPER_KEY`, `VOICE_WHISPER_ACCESS_CLIENT_ID`, `VOICE_WHISPER_ACCESS_CLIENT_SECRET` (N). Optional: `VOICE_WHISPER_TIMEOUT_MS` (3500), `VOICE_WHISPER_MODEL`. Set these only after its speed test passes.
 - [ ] Or Groq STT: `VOICE_GROQ_STT_APPROVED=1`, `VOICE_GROQ_STT_MODEL`.
 
 Text to speech (optional; Kokoro in the browser is the default):

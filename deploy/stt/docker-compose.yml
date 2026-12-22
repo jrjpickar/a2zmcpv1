@@ -1,0 +1,65 @@
+# Speech-to-text for Call Jose. Run it from its own folder on the VM (for example ~/a2z-stt), NOT inside the a2z-mcp repo folder:
+# the auto-update swaps that folder's files.
+#   docker compose up -d --build                    speech only, reachable from nothing outside its own network
+#   docker compose --profile tunnel up -d --build   speech and its Cloudflare tunnel
+# .env in this folder: STT_KEY, STT_TUNNEL_TOKEN, CLOUDFLARED_IMAGE. See README.md.
+name: a2z-stt
+services:
+  a2z-stt:
+    build: .
+    image: a2z-stt:latest
+    container_name: a2z-stt
+    init: true
+    restart: unless-stopped
+    environment:
+      STT_KEY: ${STT_KEY:?set STT_KEY in .env}
+      STT_MODEL_DIR: /models/${STT_MODEL:-base.en}
+      STT_THREADS: ${STT_THREADS:-2}
+    volumes:
+      - ./models:/models:ro
+    networks: [speech]   # internal: no internet, no a2z-mcp, no published port
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    cpus: 1.5
+    cpu_shares: 256      # a2z-mcp (1024) wins when both want the CPU
+    oom_score_adj: 500   # and this goes first if memory runs out
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    pids_limit: 64
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+  tunnel:
+    profiles: [tunnel]
+    # Pin a released tag or digest, for example cloudflare/cloudflared:<version>. Do not use latest.
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:set-a-version}
+    container_name: a2z-stt-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${STT_TUNNEL_TOKEN:-}
+      TUNNEL_EDGE_IP_VERSION: "6"   # the VM has no IPv4 egress, and cloudflared defaults to 4
+    depends_on: [a2z-stt]
+    networks: [speech, egress]   # it can reach the speech service and Cloudflare, not a2z-mcp
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.25
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+networks:
+  speech:
+    internal: true
+  egress:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.31.0/24
+        - subnet: fd00:a2a2:0:3::/64

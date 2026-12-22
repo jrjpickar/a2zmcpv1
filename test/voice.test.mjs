@@ -88,7 +88,7 @@ test('audio traverses local failure, Groq STT, real sample MCP, Gemini fallback,
   assert.equal(result.transcript, 'What is our runway?');
   assert.equal(result.provider, 'gemini');
   assert.deepEqual(result.audio, { type: 'audio/mpeg', base64: 'AQID' });
-  assert.deepEqual(Object.keys(result.timings), ['mcpMs', 'reasoningMs', 'sttMs', 'ttsMs']);
+  assert.deepEqual(Object.keys(result.timings), ['mcpMs', 'reasoningMs', 'sttMs', 'sttBy', 'ttsMs']);
   assert.equal(f.calls.length, 5);
   const messages = JSON.parse(f.calls[3].options.body).messages;
   const report = JSON.parse(messages.at(-1).content).operatingReport;
