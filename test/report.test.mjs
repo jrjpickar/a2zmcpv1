@@ -225,3 +225,21 @@ test('stale-while-revalidate serves the last good read past 90 s, refreshes once
   const expired = await report({}, env, now);
   assert.notEqual(expired.system.sources.estimating.status, 'ok');
 });
+
+test('on Netlify a warm instance keeps the last good value of a source that times out, marked stale, for 15 minutes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: now.getTime() });
+  const env = { ESTIMATING_URL: 'https://estimating.test', ESTIMATING_EXPORT_KEY: 'estimating-keep-key' };
+  let failing = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (failing) throw new DOMException('slow', 'TimeoutError');
+    return Response.json({ version: 1, mainPipelineId: 'p', pipelines: [{ id: 'p', stages: [] }], opportunities: [] });
+  });
+  assert.equal((await report({}, env, new Date())).system.sources.estimating.status, 'ok');
+  failing = true;
+  t.mock.timers.tick(120_000);
+  const kept = (await report({}, env, new Date())).system.sources.estimating;
+  assert.equal(kept.stale, true);
+  assert.equal(kept.status, 'error', 'the failure stays visible');
+  t.mock.timers.tick(17 * 60_000);
+  assert.ok(!(await report({}, env, new Date())).system.sources.estimating.stale, 'too old to stand in');
+});

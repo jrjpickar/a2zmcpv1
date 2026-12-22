@@ -12,7 +12,8 @@ import { findJobs as edgeFindJobs, readTexts as edgeReadTexts } from './edge.mjs
 import { scopeOf, staleNote, wantsFresh } from './lookup-cache.mjs';
 import { deskRead } from './jose-desk-read.mjs';
 import { addressQueries, sameAddress } from './jose-task.mjs';
-import { capabilityAnswer, capabilities, classifyFailure, emailTurn, externalMessageClaim, FAILURE_WORDS, guardCheck, guardRecord, isDispatchQuestion,
+import { forgetContact, saveContact, savedContacts } from './jose-learning.mjs';
+import { capabilityAnswer, capabilities, classifyFailure, continuesDraft, emailTurn, externalMessageClaim, FAILURE_WORDS, guardCheck, guardRecord, isDispatchQuestion,
   isEmailDraftStart, isNewRequest, matchContacts, nameKey, newEmailTask, parseLookup, pickMostRecent, TASK_MS } from './jose-task.mjs';
 
 const SOURCE_NAME = { estimating: 'the Estimating Desk', awarded: 'the awarded jobs', dispatch: 'the dispatch board', texts: 'texts', email: 'the mailbox' };
@@ -36,7 +37,11 @@ function configuredContacts(env) {
 // Contacts Jose may address a draft to: the configured list, recent senders in the mailbox this sign-in can read, and staff names (no address).
 async function contactsFor(deps) {
   const { env, fetchImpl, cache, user, scope, directory, access } = deps;
-  const known = configuredContacts(env);
+  // Addresses this caller told Jose to remember come first, so a correction wins over the configured list.
+  let saved = [];
+  try { saved = (await cache.read({ user, scope, source: 'jose-contacts', query: '' }, 'contact', () => savedContacts(deps, user))).value; } catch { /* storage down: use the other lists */ }
+  const taught = new Set(saved.map(c => nameKey(c.name)));
+  const known = [...saved, ...configuredContacts(env).filter(c => !taught.has(nameKey(c.name)))];
   let senders = [];
   if (access.mailbox && env.MCP_MAIL_TOKEN) {
     try {
@@ -60,7 +65,7 @@ async function emailRoute(text, deps, task, now) {
   const live = liveTask(task, now);
   const base = live?.action === 'draft_email' ? live : newEmailTask(now, text);
   const turn = emailTurn(text, base, { now, contacts, userKey: user, canDraft: can.emailDraft });
-  if (!turn.confirmed) return { answer: turn.answer, task: turn.task, source: 'email' };
+  if (!turn.confirmed) return { answer: turn.answer, task: turn.task, source: 'email', ...(turn.repeated ? { repeated: true } : {}) };
   const pending = turn.confirmed;
   if (turn.task.saved?.includes(pending.id)) return { answer: 'That draft is already saved. Nothing new was written.', task: null };
   try {
@@ -68,7 +73,13 @@ async function emailRoute(text, deps, task, now) {
     const result = await mailFeed('draft', { token: env.MCP_MAIL_DRAFT_TOKEN.trim(), fetchImpl, draft });
     if (result.status === 'draft_saved' && result.id === draft.id) {
       cache.invalidate(user);
-      return { answer: 'Done. The draft is in your Drafts. I did not send it.', task: { action: 'idle', saved: [pending.id], updatedAt: now } };
+      const done = 'Done. The draft is in your Drafts. I did not send it.';
+      const { recipient, address, spokenAddress } = turn.task;
+      // An address the caller spelled out is worth keeping, but only when they say so.
+      if (spokenAddress && recipient && !/@/.test(recipient) && !contacts.some(c => c.email === address && nameKey(c.name) === nameKey(recipient))) {
+        return { answer: done + ' Want me to remember ' + address + ' for ' + recipient + '?', task: { action: 'save_contact', name: recipient, email: address, saved: [pending.id], updatedAt: now }, source: 'email', finished: true };
+      }
+      return { answer: done, task: { action: 'idle', saved: [pending.id], updatedAt: now }, source: 'email', finished: true };
     }
     // Same draft id on a retry, so a second try cannot create a second draft.
     return { answer: "The mailbox didn't confirm the draft was saved. Say confirm to try again.", task: turn.task };
@@ -162,13 +173,31 @@ export async function routeTurn(text, deps) {
   const now = deps.now ?? Date.now();
   const task = liveTask(deps.session?.task, now) || null;
   const t = String(text || '').trim();
+  if (task?.action === 'save_contact') {
+    if (/^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please)[,.!\s]*)+(?:do(?: it| that)?|please|save it|remember it|go ahead)?[.!\s]*$/i.test(t)) {
+      try {
+        await saveContact(deps, deps.user, task, now);
+        deps.cache.invalidate(deps.user);
+        return { answer: 'Saved. Next time you say ' + task.name + ", I'll use " + task.email + '.', task: null, source: 'email' };
+      } catch { return { answer: "I couldn't save that address. The draft is still in your Drafts.", task: null, source: 'email' }; }
+    }
+    if (/^(?:no|nope|nah|not now|no thanks?|don'?t)[.!\s]*$/i.test(t)) return { answer: "Okay, I won't keep it.", task: null, source: 'email' };
+  }
+  const forget = /^(?:jose[,\s]+)?(?:please\s+)?forget\s+(.+?)(?:'s|s'|’s)?\s+(?:e-?mail(?: address)?|address)[.!\s]*$/i.exec(t)?.[1];
+  if (forget && deps.access?.mailbox) {
+    try {
+      const removed = await forgetContact(deps, deps.user, forget);
+      deps.cache.invalidate(deps.user);
+      return { answer: removed ? 'Done. I forgot the address for ' + forget + '.' : "I don't have a saved address for " + forget + '.', task, source: 'email' };
+    } catch { return { answer: "I couldn't reach my saved addresses. Try again in a moment.", task, source: 'email' }; }
+  }
   if (CAPABILITY_QUESTION.test(t) && !isEmailDraftStart(t)) return { answer: capabilityAnswer(deps.env, deps.access), task };
   const external = externalMessageClaim(t);
   if (external) return externalRoute(external, t, deps, task, now);
 
   // An email task in progress keeps short answers ("to Art Jr."). A different explicit request ends it.
   const emailOpen = task?.action === 'draft_email';
-  if (isEmailDraftStart(t) || (emailOpen && !isNewRequest(t))) return emailRoute(t, deps, task, now);
+  if (isEmailDraftStart(t) || (emailOpen && (!isNewRequest(t) || continuesDraft(t)))) return emailRoute(t, deps, task, now);
   const carried = emailOpen && isNewRequest(t) ? null : task;
 
   if (isDispatchQuestion(t)) return { skipDesk: true, source: 'dispatch', task: { ...(carried || {}), action: 'lookup', source: 'dispatch', updatedAt: now } };

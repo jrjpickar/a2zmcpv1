@@ -1,0 +1,19 @@
+[
+  {
+    "name": "2026-12-21 email to Art Jr. asked for the address in a loop",
+    "contacts": [],
+    "turns": [
+      { "you": "Write an email for me.", "jose": "^Who is the email to\\?$" },
+      { "you": "or draft it", "jose": "I still need the name or email address" },
+      { "you": "for Art Junior at A to Z.", "jose": "email address for Art Junior\\." },
+      { "you": "Draft an email.", "jose": "full address for Art Junior" },
+      { "you": "to Art Jr.", "jose": "email address for Art Jr" },
+      { "you": "at a2zcs.net.", "jose": "I got a2zcs\\.net\\. What goes before the at sign" },
+      { "you": "saying hello from Jose.", "jose": "^Got the message\\. I still need the part before @a2zcs\\.net" },
+      { "you": "art dot junior", "jose": "draft to Art Jr \\(art\\.junior@a2zcs\\.net\\): hello from Jose\\. It stays in Drafts" },
+      { "you": "confirm", "jose": "^Done\\. The draft is in your Drafts.*Want me to remember art\\.junior@a2zcs\\.net for Art Jr\\?$" },
+      { "you": "yes", "jose": "^Saved\\." },
+      { "you": "Draft an email to Art Junior saying see you Monday", "jose": "draft to Art Jr \\(art\\.junior@a2zcs\\.net\\): see you Monday" }
+    ]
+  }
+]

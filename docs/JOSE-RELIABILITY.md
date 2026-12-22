@@ -52,3 +52,22 @@ Events are kinds, source, reason, latency bucket and a daily hash of the user. N
 
 `deno test -A --no-check --no-lock test/` : 392 passed, 7 failed. The 7 are `test/report-cache.test.mjs` (node:test MockTimers is not supported by deno), in files this work did not touch. Run `npm test` with Node 22 to confirm.
 New tests: `voice-endpoint`, `jose-task`, `jose-replay`, `jose-diagnostics`, edge list.
+
+## Call review loop (2026-12-21)
+
+Code: `lib/jose-learning.mjs`, `jose-review.mjs`, `jose-review-scheduled.mjs`, `public/jose-review.mjs`.
+
+1. **Catch.** A miss is recorded when Jose repeats a question, the caller repeats a request, a call ends with a task open, or the caller taps "Jose got that wrong".
+2. **Keep.** Only misses keep text: the last few turns, masked (names, addresses, phone numbers, money, message text). Good calls add to counts only. Days older than 14 are removed when a later day is written. No audio.
+3. **Review.** The Jose tab shows this week and the week before, for admins only. "Mark handled" removes a miss. Set `SLACK_REVIEW_CHANNEL` for a Monday post; it holds counts, no call text.
+4. **Fix and lock.** Add the call to `test/fixtures/jose-calls.json` with sample names. `test/jose-learning.test.mjs` replays every entry, so a fixed miss cannot come back unnoticed.
+
+Jose never edits his own rules or code. After a draft he may offer to remember an address, and saves it only on a yes. "Forget Art's address" removes it.
+
+Masking is pattern based. An unusual name in lower case can get through, so treat the review as internal.
+
+### Timeouts
+
+- The three A2Z exports (Estimating, Dispatch, Ledger) get one parallel copy after 3.5 s. GoHighLevel, Twilio, Make and Netlify are never doubled.
+- On Netlify a warm instance keeps one source's last good value for 15 minutes when that source times out. It is marked stale.
+- With one voice provider, a 429 or 5xx is tried once more.

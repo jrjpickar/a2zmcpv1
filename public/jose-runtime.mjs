@@ -5,7 +5,7 @@ export function createRuntimePanel(headers) {
     return node;
   };
   const panel = element('section');
-  panel.className = 'surface rule-group';
+  panel.className = 'surface panel runtime';
   const health = element('p');
   const message = element('p');
   message.setAttribute('role', 'status');
@@ -38,12 +38,27 @@ export function createRuntimePanel(headers) {
   const approval = checkbox('Hold for approval');
   const submit = element('button', 'Queue task');
   submit.type = 'submit';
+  submit.className = 'primary';
+  form.className = 'runtime-form';
   const stop = element('button', 'Emergency stop');
   stop.type = 'button';
+  stop.className = 'danger';
   form.append(profile, prompt, publicData.wrapper, approval.wrapper, submit);
-  panel.append(element('h2', 'JOSE command center'), health, message, form, stop,
-    element('h3', 'Tasks'), queue, element('h3', 'Providers'), providers,
-    element('h3', 'Monitors'), checks, tools, element('h3', 'Execution feed'), feed);
+  const block = (title, list, name = '') => {
+    const box = element('div');
+    box.className = name;
+    box.append(element('h3', title), list);
+    return box;
+  };
+  const head = element('div');
+  head.className = 'panel-head';
+  head.append(element('h2', 'JOSE command center'), stop);
+  const grid = element('div');
+  grid.className = 'runtime-grid';
+  grid.append(block('Tasks', queue), block('Execution feed', feed, 'feed'), block('Providers', providers), block('Monitors', checks));
+  grid.hidden = tools.hidden = true;
+  health.className = message.className = 'muted';
+  panel.append(head, health, message, form, grid, tools);
   form.hidden = stop.hidden = true;
 
   let busy = false;
@@ -55,7 +70,7 @@ export function createRuntimePanel(headers) {
     const response = await fetch('/api/jose-runtime', input ? {
       method: 'POST', headers: headers({ 'content-type': 'application/json' }), body: JSON.stringify(input),
     } : { headers: headers() });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'JOSE runtime unavailable');
     return data;
   }
@@ -77,7 +92,7 @@ export function createRuntimePanel(headers) {
       ...(data.gateway === 'unconfigured' ? [] : ['OpenClaw ' + data.gateway]),
       ...(data.configError ? ['Check runtime configuration'] : []),
     ].join(' · ');
-    form.hidden = stop.hidden = false;
+    form.hidden = stop.hidden = grid.hidden = tools.hidden = false;
     stopped = data.stopped;
     stop.textContent = stopped ? 'Resume execution' : 'Emergency stop';
     if (!profile.options.length) profile.append(...data.profiles.map(name => element('option', name)));

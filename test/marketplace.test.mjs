@@ -4,6 +4,8 @@ import signIn from '../netlify/functions/highlevel-session.mjs';
 import install from '../netlify/functions/highlevel-install.mjs';
 import mail from '../netlify/functions/mail.mjs';
 import mailSummary from '../netlify/functions/mail-summary.mjs';
+import voice from '../netlify/functions/voice.mjs';
+import { memoryStore } from '../netlify/functions/lib/voice/state.mjs';
 import { marketplaceSession } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { summarizePage } from '../netlify/functions/lib/mail.mjs';
 
@@ -130,4 +132,40 @@ test('Groq summaries keep the mailbox page bounded and handle retries without lo
   assert.deepEqual(result, { summarized: 1, summary: 'Confirm crew availability.', nextCursor: '42:9' });
   assert.deepEqual(await run(), result);
   assert.equal(completions, 3);
+});
+
+test('the frame cookie is partitioned and HttpOnly, and counts only with the page header', async () => {
+  configure();
+  const response = await signIn(contextRequest('staff'));
+  const set = response.headers.get('set-cookie');
+  assert.match(set, /^__Host-a2z-ghl=[^;]+; Max-Age=900; Path=\/; Secure; HttpOnly; SameSite=None; Partitioned$/);
+  const cookie = set.split(';')[0];
+  const ask = headers => signIn(new Request(origin + '/api/highlevel/session', { headers }));
+  assert.equal((await ask({ cookie, 'x-a2z-session': 'cookie' })).status, 200);
+  assert.equal((await ask({ cookie })).status, 401, 'a cookie alone, as another site could send, is refused');
+  assert.equal((await ask({ 'x-a2z-session': 'cookie' })).status, 401);
+  const read = headers => mail(new Request(origin + '/api/mail', { headers }));
+  assert.equal((await read({ cookie })).status, 401);
+  assert.equal((await read({ cookie, 'x-a2z-session': 'cookie' })).status, 403, 'signed in, without the mailbox role');
+  process.env.GHL_MARKETPLACE_ALLOWED_USERS = 'mailbox-user';
+  assert.equal((await ask({ cookie, 'x-a2z-session': 'cookie' })).status, 401, 'removing a person ends the cookie');
+});
+
+test('a call link from the frame opens one call as that person, once, for two minutes', async t => {
+  configure();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const env = { ...process.env, VOICE_ENABLED: '1', VOICE_ORIGIN: origin, VOICE_APPROVED_REASONING: 'groq', GROQ_API_KEY: 'g', MCP_KEY: 'test-internal-mcp-key', DASHBOARD_KEY: 'test-dashboard-key-0123456789' };
+  const store = memoryStore();
+  const call = (body, headers = {}) => voice(new Request(origin + '/api/voice', { method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), { env, store });
+  const cookie = (await signIn(contextRequest('staff'))).headers.get('set-cookie').split(';')[0];
+  const link = async () => (await (await call({ action: 'launch' }, { cookie, 'x-a2z-session': 'cookie' })).json()).url.split('launch=')[1];
+  assert.equal((await call({ action: 'launch' })).status, 401);
+  assert.equal((await call({ action: 'launch' }, { 'x-a2z-key': env.DASHBOARD_KEY })).status, 401, 'a shared key is not a person');
+  const launch = await link();
+  assert.equal((await call({ action: 'start', launch: launch.slice(0, -2) + 'AA' })).status, 401);
+  assert.equal((await call({ action: 'start', launch })).status, 200);
+  assert.equal((await call({ action: 'start', launch })).status, 409);
+  const late = await link();
+  t.mock.timers.tick(121000);
+  assert.equal((await call({ action: 'start', launch: late })).status, 401);
 });

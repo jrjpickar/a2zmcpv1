@@ -8,7 +8,7 @@ import { catalogText, validatePlan } from './jarvis-sandbox.mjs';
 
 export const modelTimeout = env => Math.min(60000, Math.max(1500, Number(env.MODEL_TIMEOUT_MS) || 20000));
 
-export const JARVIS_MODEL = 'openai/gpt-oss-20b';
+export const JARVIS_MODEL = 'openai/gpt-oss-120b';
 export const builtinRoles = ['main', 'email', 'systems', 'build', 'qc', 'gemini', 'cloudflare', 'research'];
 export const GEMINI_MODEL = 'gemini-2.5-flash';
 export const CLOUDFLARE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';

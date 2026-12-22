@@ -2,6 +2,7 @@
 //
 // Collected: event kind, source system, failure reason, a latency bucket, a per-day hash of the user. Nothing else by default.
 // Never collected: audio, transcripts, names, addresses, record IDs. Raw audio recording is not part of this module and is off.
+// Masked copies of calls that went wrong are a separate store: see jose-learning.mjs.
 // Retention: 14 days in memory per instance (a restart clears it). Delete: forgetUser() clears one person's events on request.
 // Feedback: the caller can mark a turn "cut me off", "wrong name", "wrong job" or "other". Wording is only kept when the caller
 // chooses to attach it, and only for that turn.

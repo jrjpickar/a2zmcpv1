@@ -1,3 +1,4 @@
+import { askConfirm, askText } from './dialogs.mjs';
 import { mountTopics } from './jarvis-topics.mjs';
 // A2Z Jose panel: per-agent saved chats, learning, company memory, custom bots and the execution sandbox.
 // Text nodes only. No inline styles (the site CSP is style-src 'self').
@@ -186,12 +187,12 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
     const act = (label, title, handler) => node('button', { type: 'button', className: 'jarvis-icon', title, ariaLabel: title, onclick: handler }, label);
     return node('li', {}, button,
       act(entry.pinned ? '◉' : '○', entry.pinned ? 'Unpin chat' : 'Pin chat', () => threadAction({ action: 'pin', threadId: entry.id, pinned: !entry.pinned })),
-      act('✎', 'Rename chat', () => {
-        const title = window.prompt('Chat title', entry.title);
+      act('✎', 'Rename chat', async () => {
+        const title = await askText('Chat title', entry.title);
         if (title?.trim()) threadAction({ action: 'rename', threadId: entry.id, text: title.trim().slice(0, 60) });
       }),
-      act('×', 'Delete chat', () => {
-        if (!confirm('Delete this chat? Learned lessons stay.')) return;
+      act('×', 'Delete chat', async () => {
+        if (!await askConfirm('Delete this chat? Learned lessons stay.')) return;
         threadAction({ action: 'delete', threadId: entry.id }).then(() => { if (entry.id === threadId) { threadId = null; messages = []; renderLog(); } });
       }));
   }
@@ -244,7 +245,7 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
     } }, name, description, instructions, node('label', { className: 'field' }, node('span', {}, 'Data source'), context),
     node('div', { className: 'actions' }, node('button', { type: 'submit', className: 'primary' }, bot ? 'Save bot' : 'Create bot'),
       bot ? node('button', { type: 'button', onclick: async () => {
-        if (!confirm('Delete ' + bot.name + ' with its chats and memory?')) return;
+        if (!await askConfirm('Delete ' + bot.name + ' with its chats and memory?')) return;
         if (await learn({ action: 'bot-delete' }, 'Bot deleted.', bot.id)) { role = 'main'; renderRoles(); roleSelect.onchange(); }
       } }, 'Delete bot') : null));
   }
@@ -263,7 +264,7 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
         : node('p', { className: 'muted' }, 'No playbook yet. Rate replies, then select Reflect now or wait for automatic reflection.'));
     if (versions.length) learning.append(node('h3', {}, 'Earlier versions'), node('ul', {}, ...versions.map(v => node('li', {},
       'v' + v.version + ' · ' + v.rules + ' rules · ' + v.ratings + ' ratings · ' + pct(v.helpfulRate) + ' helpful ',
-      node('button', { type: 'button', onclick: () => { if (confirm('Restore playbook v' + v.version + '?')) learn({ action: 'playbook-restore', version: v.version }, 'Playbook v' + v.version + ' restored.'); } }, 'Restore')))));
+      node('button', { type: 'button', onclick: async () => { if (await askConfirm('Restore playbook v' + v.version + '?')) learn({ action: 'playbook-restore', version: v.version }, 'Playbook v' + v.version + ' restored.'); } }, 'Restore')))));
     if (rollbacks.length) learning.append(node('h3', {}, 'Rollback log'), node('ul', {}, ...rollbacks.slice(0, 5).map(r => node('li', { className: 'muted' },
       new Date(r.at).toLocaleString() + ': v' + r.from + ' (' + pct(r.fromRate) + ') to v' + r.to + ' (' + pct(r.toRate) + ')' + (r.manual ? ', manual' : ', automatic')))));
     const active = lessons.filter(item => !item.consolidated || item.source === 'manual');
@@ -276,7 +277,7 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
     learning.append(form('Add a standing instruction for this agent', 300, 'Add', text => learn({ action: 'lesson-add', text }, 'Instruction saved.'), 'jarvis-lesson'),
       node('div', { className: 'actions' },
         node('button', { type: 'button', id: 'jarvis-reflect', onclick: () => learn({ action: 'reflect' }, 'Playbook rewritten from feedback.') }, 'Reflect now'),
-        node('button', { type: 'button', onclick: () => { if (confirm('Erase everything this agent has learned? Chats stay.')) learn({ action: 'reset' }, 'Memory reset.'); } }, 'Reset memory')));
+        node('button', { type: 'button', onclick: async () => { if (await askConfirm('Erase everything this agent has learned? Chats stay.')) learn({ action: 'reset' }, 'Memory reset.'); } }, 'Reset memory')));
     learning.append(node('h3', {}, 'Company memory (all agents) · ' + shared.length + ' of 20'),
       shared.length ? node('ul', { className: 'jarvis-lessons', id: 'jarvis-shared' }, ...shared.map(item => node('li', {}, item.text + ' ',
         node('button', { type: 'button', className: 'jarvis-icon', title: 'Delete', ariaLabel: 'Delete company fact', onclick: () => learn({ action: 'shared-delete', id: item.id }, 'Company fact removed.') }, '×'))))
@@ -297,7 +298,7 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
     if (!meta.planHash) return box;
     const output = node('div', { className: 'jarvis-run' });
     const runButton = node('button', { type: 'button', className: 'primary jarvis-run-button', onclick: async () => {
-      if (!confirm('Run this plan in the sandbox? It uses a throwaway copy of A2Z data. Nothing is applied to production.')) return;
+      if (!await askConfirm('Run this plan in the sandbox? It uses a throwaway copy of A2Z data. Nothing is applied to production.')) return;
       runButton.disabled = true;
       output.replaceChildren(node('p', { className: 'muted' }, 'Running in the sandbox...'));
       try {

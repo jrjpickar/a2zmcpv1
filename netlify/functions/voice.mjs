@@ -5,27 +5,34 @@ import { json } from './lib/http.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
-import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signLaunch, stateStore, update } from './lib/voice/state.mjs';
+import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
-import { capabilityAnswer, isNewRequest } from './lib/jose-task.mjs';
+import { capabilityAnswer, continuesDraft, isEmailDraftStart, isNewRequest, newEmailTask, TASK_MS } from './lib/jose-task.mjs';
 import { readDeskGuarded, routeTurn, taskAfterDesk } from './lib/jose-router.mjs';
 import { diagnostics } from './lib/jose-diagnostics.mjs';
+import { addTrace, maskReply, avoidRepeat, heardKey, recordCall, repeatsCaller } from './lib/jose-learning.mjs';
 import { createLookupCache, scopeOf, wantsFresh } from './lib/lookup-cache.mjs';
 
 const running = new Map();
 // Shared by every call on this instance. Keys carry the user, permission scope, source and query, so entries never cross people.
 export const lookupCache = createLookupCache();
 const maxAudio = 44 + 16000 * 2 * 12;
+// An email request the caller talked over ("Write an email for me" ... "for Art Junior") still counts for this long.
+const UNANSWERED_MS = 20000;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'];
 const invalidSession = () => fault(401, 'Voice session expired or ended. Reconnect to continue.');
 
 function launchIdentity(env, token, directory) {
   const match = typeof token === 'string' && /^([\w-]{1,1024})\.([\w-]{43})$/.exec(token);
-  if (!match || !env.SLACK_SIGNING_SECRET || !safeEqual(Buffer.from(match[2], 'base64url'), signLaunch(env, match[1]))) throw invalidSession();
-  const launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
+  if (!match) throw invalidSession();
+  let launch;
+  try { launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8')); } catch { throw invalidSession(); }
+  const framed = Boolean(launch?.ghl);
+  if (!launch || (framed ? (env.GHL_SESSION_SECRET?.length || 0) < 32 : !env.SLACK_SIGNING_SECRET) ||
+      !safeEqual(Buffer.from(match[2], 'base64url'), (framed ? signFrameLaunch : signLaunch)(env, match[1]))) throw invalidSession();
   if (launch.expires <= Date.now() || !Number.isSafeInteger(launch.expires) || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
-  const identity = linkedIdentity(env, launch.slackId, directory);
+  const identity = framed ? marketplaceIdentity(launch.ghl, env, directory) : linkedIdentity(env, launch.slackId, directory);
   const revoked = directory?.userByGhl(identity?.userId)?.accessRevokedAt || 0;
   if (!identity || (revoked && (!Number.isSafeInteger(launch.issuedAt) || revoked > launch.issuedAt))) throw invalidSession();
   return { identity, slackId: launch.slackId, launchId: launch.id };
@@ -120,7 +127,7 @@ async function begin(request, body, env, store, openStore, directory) {
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
-    if (!claim.modified) throw fault(409, 'This Slack link has already been used. Run /call-a2z again.');
+    if (!claim.modified) throw fault(409, launch.slackId ? 'This Slack link has already been used. Run /call-a2z again.' : 'This call link has already been used. Open a new one from HighLevel.');
   }
   await charge(store, env, 'session');
   const expires = Date.now() + limit(env, 'VOICE_SESSION_MINUTES', 10, 15) * 60000;
@@ -139,6 +146,7 @@ async function begin(request, body, env, store, openStore, directory) {
   const saved = await store.setJSON('session/' + digest(token), session, { onlyIfNew: true });
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
   void warmVoiceInstructions(env, openStore);
+  await recordCall({ env, openStore }, { counts: { calls: 1 } });
   return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
 }
 
@@ -242,7 +250,17 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const context = session.deskActor === operator ? session.deskContext : null;
     const user = operator || session.userId || 'dashboard';
     const now = Date.now();
-    const deps = { env, fetchImpl, signal, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
+    const openTask = session.task && now - (session.task.updatedAt || 0) < TASK_MS ? session.task : null;
+    const unanswered = session.unanswered && now - session.unanswered.at < UNANSWERED_MS ? session.unanswered : null;
+    const carried = unanswered && openTask?.action !== 'draft_email' && !isEmailDraftStart(transcript) && (!isNewRequest(transcript) || continuesDraft(transcript));
+    if (carried) session.task = newEmailTask(now, unanswered.text);
+    if (carried || isEmailDraftStart(transcript)) await update(store, key, current => current.active === body.id ? { ...current, unanswered: { text: carried ? unanswered.text : transcript.slice(0, 300), at: now } } : current);
+    const names = (directory?.users || []).map(person => person.name).filter(Boolean);
+    const callerRepeated = repeatsCaller(transcript, session.lastHeard);
+    const learn = { env, openStore };
+    // Counts and a masked trace of the last few turns. Flagged turns are kept for the weekly review, the rest end with the call.
+    const learned = (answer, extra = {}) => ({ unanswered: null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
+    const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
     const route = await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;
@@ -272,6 +290,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         } : null,
       });
     if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
+    const firm = desk ? avoidRepeat(desk.answer, session.lastAnswer, transcript) : null;
+    if (firm?.repeated) desk.answer = firm.answer;
     if (desk?.reason) diagnostics.record('lookup_' + desk.reason, { user, source: route?.source || 'estimating', reason: desk.reason });
     if (route?.source && isNewRequest(transcript) && session.pending) diagnostics.record('task_switch', { user, source: route.source });
     if (confirming) lookupCache.invalidate(user);
@@ -288,14 +308,21 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const storageStarted = performance.now();
       // A new request about something else sets any held preview aside, so a later "confirm" cannot confirm it by mistake.
       const aside = Boolean(route?.source) && isNewRequest(transcript);
+      const learnt = learned(desk.answer, { fact: Boolean(desk.verified || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
       await saveState(current => {
         const kept = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
         return { ...current,
           pending: kept && aside && !kept.suspended ? { ...kept, suspended: true } : kept,
           deskActor: operator,
           deskContext: lookup || desk.state ? desk.state : context,
-          task: taskAfterDesk(task, desk.state, now) ?? null };
+          task: taskAfterDesk(task, desk.state, now) ?? null, ...learnt };
       });
+      const repeated = Boolean(route?.repeated || firm?.repeated);
+      const counts = { tasksStarted: Number((route?.task?.action === 'draft_email' && openTask?.action !== 'draft_email') || (Boolean(desk.pending) && !session.pending)),
+        tasksFinished: Number(Boolean(route?.finished) || (confirming && !desk.pending && /^Done\b/.test(desk.answer))), repeatQuestions: Number(repeated) };
+      if (repeated || callerRepeated || counts.tasksStarted || counts.tasksFinished) {
+        await recordCall(learn, { counts, now, miss: repeated || callerRepeated ? { kind: repeated ? 'repeat_question' : 'caller_repeat', turns: learnt.trace } : null });
+      }
       const storageMs = Math.round(performance.now() - storageStarted);
       if (streamAudio) emit({ type: 'answer', answer: desk.answer, deskLinks: desk.links });
       const ttsStart = performance.now();
@@ -306,7 +333,9 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         timings: { sttMs, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
     }
-    if (route?.task !== undefined) await saveState(current => ({ ...current, task: route.task }));
+    const reportTrace = learned('');
+    await saveState(current => ({ ...current, ...reportTrace, ...(route?.task !== undefined ? { task: route.task } : {}) }));
+    if (callerRepeated) await recordCall(learn, { now, miss: { kind: 'caller_repeat', turns: reportTrace.trace } });
     diagnostics.record('turn_latency', { user, source: route?.source || 'report', ms: Math.round(performance.now() - deskStarted) });
     emit?.({ type: 'ack', text: rotating(ACKS.pull) });
     // Opt-in only: old clients and server TTS retain their existing response format.
@@ -379,7 +408,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
-    if (isAsk ? body.action !== 'turn' : !['prepare', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    if (isAsk ? body.action !== 'turn' : !['prepare', 'launch', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
     const directory = await accessDirectory(env, openStore);
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
@@ -388,6 +417,15 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : access)) throw fault(401, 'Dashboard sign-in required.');
       if (!body.launch && !access?.userId && !access?.donut && !(access?.slackUserId && slackAdmins(directory, env).includes(access.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       return json({ tts: ttsConfig(env) });
+    }
+    // Inside a HighLevel frame the microphone can be blocked. A signed-in person gets a two minute, single use link to a normal tab.
+    if (body.action === 'launch') {
+      const access = await verifiedDashboardAccess(request, env, openStore);
+      if (!access?.userId) throw fault(401, 'Open Call Jose from HighLevel.');
+      const { userId, companyId, activeLocation } = access;
+      const now = Date.now();
+      const payload = Buffer.from(JSON.stringify({ id: digest(nonce()), issuedAt: now, expires: now + 120000, ghl: { userId, companyId, activeLocation } })).toString('base64url');
+      return json({ url: '/voice.html#launch=' + payload + '.' + signFrameLaunch(env, payload).toString('base64url') });
     }
     store ||= stateStore(env);
     if (body.action === 'start') return await begin(request, body, env, store, openStore, directory);
@@ -403,18 +441,24 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       // Explicit feedback from the caller about one turn. Wording is kept only if the caller typed a note.
       const ok = diagnostics.feedback(session.userId || 'dashboard', String(body.id || '').slice(0, 40), body.kind, body.note);
       if (!ok) throw fault(400, 'Unknown feedback kind.');
+      await recordCall({ env, openStore }, { counts: { wrongAnswers: 1 }, miss: { kind: body.kind, turns: session.trace, note: typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '' } });
       return json({ ok: true });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
     if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) : await turn(request, body, env, store, key, fetchImpl, openStore, null, directory);
+    let last = null;
     await update(store, key, session => {
-      assertSession(session, env, directory);
+      last = assertSession(session, env, directory);
       if (body.action === 'end') return { ...session, ended: true, active: null };
       return session.active === body.id ? { ...session, active: null } : session;
     });
     if (body.action === 'cancel') running.get(key + '/' + body.id)?.abort();
     else for (const [id, controller] of running) {
       if (id.startsWith(key + '/')) controller.abort();
+    }
+    // Hanging up with a question still open is a miss worth reading.
+    if (body.action === 'end' && last?.task?.action === 'draft_email' && last.task.awaiting && Date.now() - (last.task.updatedAt || 0) < TASK_MS) {
+      await recordCall({ env, openStore }, { miss: { kind: 'quit_mid_task', turns: last.trace } });
     }
     return json({ ok: true });
   } catch (error) {

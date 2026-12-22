@@ -22,7 +22,7 @@ test('JARVIS rejects missing key, foreign origin, wrong content type, bad role a
   assert.equal((await createJarvisHandler({ env: { DASHBOARD_KEY: env.DASHBOARD_KEY }, openStore: noStore })(post('/api/jarvis', body))).status, 503);
 });
 
-test('stateless systems call uses gpt-oss-20b once, sends aggregates, opens no storage and reports token usage', async () => {
+test('stateless systems call uses gpt-oss-120b once, sends aggregates, opens no storage and reports token usage', async () => {
   const groq = fakeGroq('Wins are 4.');
   const run = createJarvisHandler({ env, fetchImpl: groq.fetchImpl, readSystems: async preset => ({ ...report, preset }), openStore: noStore });
   const data = await (await call(run, { role: 'systems', prompt: 'How are wins?', preset: 'wtd' })).json();
@@ -31,7 +31,7 @@ test('stateless systems call uses gpt-oss-20b once, sends aggregates, opens no s
   assert.deepEqual(data.usage, { totalTokens: 100, calls: 1 });
   assert.equal(data.threadId, undefined);
   const sent = groq.calls[0];
-  assert.equal(sent.model, 'openai/gpt-oss-20b');
+  assert.equal(sent.model, 'openai/gpt-oss-120b');
   assert.equal(sent.reasoning_effort, 'low');
   assert.equal(sent.include_reasoning, false);
   assert.equal(sent.messages.length, 2, 'no history in a stateless call');

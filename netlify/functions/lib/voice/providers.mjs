@@ -53,7 +53,8 @@ export function ttsConfig(env) {
 }
 
 export function reasoningProviders(env) {
-  const groq = env.GROQ_MODEL || DEFAULT_MODEL;
+  // Jose speaks through Groq openai/gpt-oss-120b. VOICE_GROQ_MODEL pins Jose alone; GROQ_MODEL is shared with the mail and report summaries.
+  const groq = env.VOICE_GROQ_MODEL?.trim() || env.GROQ_MODEL?.trim() || DEFAULT_MODEL;
   return [
     ['groq', env.GROQ_API_KEY, groq, 'https://api.groq.com/openai/v1/chat/completions', groqReasoningOptions(groq)],
     ['gemini', env.GEMINI_API_KEY, env.VOICE_GEMINI_MODEL, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {}],
@@ -62,7 +63,7 @@ export function reasoningProviders(env) {
 }
 
 function adapterSignal(signal, env) {
-  return AbortSignal.any([signal, AbortSignal.timeout(limit(env, 'VOICE_PROVIDER_TIMEOUT_MS', 4500, 12000))]);
+  return AbortSignal.any([signal, AbortSignal.timeout(limit(env, 'VOICE_PROVIDER_TIMEOUT_MS', 8000, 12000))]);
 }
 
 async function requestProvider(ctx, url, options) {
@@ -73,7 +74,10 @@ async function requestProvider(ctx, url, options) {
   const response = await (privateSpeech ? requestUnixSpeech(url, init) : ctx.fetchImpl(url, init));
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    throw fault(response.status === 429 ? 429 : 502, 'Voice provider unavailable.');
+    const wait = Number(response.headers.get('retry-after')) * 1000;
+    // A long rate limit is reported at once. Waiting it out would hold the caller in silence.
+    throw Object.assign(fault(response.status === 429 ? 429 : 502, 'Voice provider unavailable.'),
+      { retryable: (response.status >= 500 || response.status === 429) && !(wait > 1500), retryMs: wait > 0 ? wait : 300 });
   }
   return response;
 }
@@ -100,13 +104,19 @@ async function requestUnixSpeech(url, options) {
 async function tryProviders(ctx, adapters) {
   let rateLimited = false;
   for (const adapter of adapters) {
-    try {
-      return await adapter();
-    } catch (error) {
-      ctx.signal.throwIfAborted();
-      // Never replay or replace an answer that the caller has already started hearing.
-      if (error.partialAnswer) throw fault(502, 'Voice response interrupted. Please try again.');
-      rateLimited ||= error.status === 429;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await adapter();
+      } catch (error) {
+        ctx.signal.throwIfAborted();
+        // Never replay or replace an answer that the caller has already started hearing.
+        if (error.partialAnswer) throw fault(502, 'Voice response interrupted. Please try again.');
+        rateLimited ||= error.status === 429;
+        // With one provider there is nothing to fall back to, so a brief outage gets one more try. A timeout already used its time.
+        if (attempt || adapters.length > 1 || !error.retryable) break;
+        await new Promise(resolve => setTimeout(resolve, error.retryMs));
+        ctx.signal.throwIfAborted();
+      }
     }
   }
   throw fault(rateLimited ? 429 : 502, rateLimited ? 'Voice providers are rate limited. Try again shortly.' : 'Voice providers are unavailable.');
@@ -198,7 +208,7 @@ export async function reason(ctx, messages, { onSentence, maxTokens = 256 } = {}
           ...(onSentence ? { stream: true } : {}),
           // Reasoning models share this budget with hidden thinking. Preserve their existing floor
           // so a short spoken answer is not cut off before its first visible token.
-          [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', options.reasoning_effort ? Math.max(256, maxTokens) : maxTokens, 1024),
+          [provider === 'groq' ? 'max_completion_tokens' : 'max_tokens']: limit(ctx.env, 'VOICE_MAX_OUTPUT_TOKENS', options.reasoning_effort ? Math.max(512, maxTokens) : maxTokens, 1024),
         }),
       });
       if (onSentence && response.headers.get('content-type')?.includes('text/event-stream')) {

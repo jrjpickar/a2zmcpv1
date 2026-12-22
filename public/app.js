@@ -1,3 +1,4 @@
+import { askConfirm } from './dialogs.mjs';
 import { mountBehavior, mountUsers } from './behavior.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
@@ -26,7 +27,7 @@ if (!highlevelMode && fragment.has('key')) {
   history.replaceState(null, '', location.pathname + location.search);
 }
 function authHeaders(extra = {}) {
-  const credentials = highlevelMode ? { 'x-a2z-session': highlevelSession?.token || '' } : { 'x-a2z-key': key };
+  const credentials = highlevelMode ? { 'x-a2z-session': highlevelSession?.cookie ? 'cookie' : highlevelSession?.token || '' } : { 'x-a2z-key': key };
   return { ...credentials, ...extra };
 }
 
@@ -35,6 +36,7 @@ function highlevelContext() {
   return new Promise((resolve, reject) => {
     const finish = (callback, value) => {
       clearTimeout(timer);
+      clearInterval(repeat);
       removeEventListener('message', onMessage);
       callback(value);
     };
@@ -43,9 +45,12 @@ function highlevelContext() {
           event.data?.message !== 'REQUEST_USER_DATA_RESPONSE' || typeof event.data.payload !== 'string') return;
       finish(resolve, event.data.payload);
     };
-    const timer = setTimeout(() => finish(reject, new Error('HighLevel did not return a sign-in session.')), 6500);
+    const timer = setTimeout(() => finish(reject, new Error('HighLevel did not return a sign-in session. Select Refresh to try again.')), 12000);
     addEventListener('message', onMessage);
-    for (const origin of highlevelOrigins) window.parent.postMessage({ message: 'REQUEST_USER_DATA' }, origin);
+    // HighLevel may start listening after this page loads, so ask again until it answers.
+    const ask = () => { for (const origin of highlevelOrigins) window.parent.postMessage({ message: 'REQUEST_USER_DATA' }, origin); };
+    const repeat = setInterval(ask, 1000);
+    ask();
   });
 }
 
@@ -60,7 +65,9 @@ async function signInHighLevel() {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'HighLevel sign-in failed.');
-    highlevelSession = result;
+    // Prefer the HttpOnly session cookie. A browser that refuses cookies in frames keeps the short token in memory instead.
+    const kept = await fetch('/api/highlevel/session', { headers: { 'x-a2z-session': 'cookie' }, signal: AbortSignal.timeout(9000) }).then(r => r.ok, () => false);
+    highlevelSession = kept ? { expires: result.expires, cookie: true } : result;
   })();
   try {
     await signingIn;
@@ -76,6 +83,7 @@ mountVoice($('voice-panel'), {
     return authHeaders();
   },
   getPreset: () => $('range').value,
+  canOpenTab: highlevelMode,
 });
 $('call-brain').onclick = () => voiceDialog.showModal();
 $('voice-close').onclick = () => voiceDialog.close();
@@ -816,7 +824,7 @@ function planCard(message, agent) {
   const run = node('button', 'Approve and run in sandbox', 'primary'); run.type = 'button';
   const reject = node('button', 'Reject'); reject.type = 'button';
   run.addEventListener('click', async () => {
-    if (!confirm('Run this plan in the sandbox? It uses a throwaway copy of A2Z data. Nothing is applied to production.')) return;
+    if (!await askConfirm('Run this plan in the sandbox? It uses a throwaway copy of A2Z data. Nothing is applied to production.')) return;
     run.disabled = reject.disabled = true;
     map.agentState?.(agent.id, 'busy');
     try {
@@ -1081,7 +1089,7 @@ async function refresh() {
       $('preview-access').textContent = preview === 'fixture'
         ? 'Deploy preview sandbox. Enter a2z-local-sandbox-key to unlock sample data.'
         : 'Deploy preview sandbox. Enter your preview access key.';
-      if (response.headers.get('X-A2Z-Login') === 'required') { location.replace('/'); return; }
+      if (!highlevelMode && response.headers.get('X-A2Z-Login') === 'required') { location.replace('/'); return; }
       stopLiveMail();
       report = null;
       mailRequest?.abort();
@@ -1349,6 +1357,7 @@ function route() {
 // Jose loads on first visit so the city view stays as light as before.
 let jarvisPanel = null;
 let joseRuntimePanel = null;
+let joseReviewPanel = null;
 async function loadJarvis() {
   try {
     jarvisPanel ||= (await import('./jarvis.mjs')).createJarvisPanel({ headers: authHeaders, preset: () => $('range').value });
@@ -1356,9 +1365,14 @@ async function loadJarvis() {
     jarvisPanel.load();
     try {
       joseRuntimePanel ||= (await import('./jose-runtime.mjs')).createRuntimePanel(authHeaders);
-      if (!joseRuntimePanel.isConnected) $('jarvis').prepend(joseRuntimePanel);
+      if (!joseRuntimePanel.isConnected) $('jarvis').append(joseRuntimePanel);
       joseRuntimePanel.load();
     } catch { /* Preserve the existing JOSE Desk if the runtime panel fails to load. */ }
+    try {
+      joseReviewPanel ||= (await import('./jose-review.mjs')).createReviewPanel(authHeaders);
+      if (!joseReviewPanel.isConnected) jarvisPanel.after(joseReviewPanel);
+      joseReviewPanel.load();
+    } catch { /* The chat works without the review panel. */ }
   } catch {
     $('jarvis').replaceChildren(Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Jose is available on the deployed site or with npm run sandbox.' }));
   }

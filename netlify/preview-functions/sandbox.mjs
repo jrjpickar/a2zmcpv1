@@ -10,6 +10,7 @@ import { createExecuteHandler } from '../functions/jarvis-execute.mjs';
 import { createInstructionsHandler } from '../functions/jarvis-instructions.mjs';
 import { createJarvisMemoryHandler } from '../functions/jarvis-memory.mjs';
 import jose from '../functions/jose-runtime.mjs';
+import joseReview from '../functions/jose-review.mjs';
 import mail from '../functions/mail.mjs';
 import mailFilters from '../functions/mail-filters.mjs';
 import mailSummary from '../functions/mail-summary.mjs';
@@ -55,6 +56,7 @@ export function createPreviewHandler(key = fixtureKey) {
     ['jarvis-instructions', createInstructionsHandler(options)],
     ['jarvis-memory', createJarvisMemoryHandler(options)],
     ['jose-runtime', request => jose(request, options)],
+    ['jose-review', request => joseReview(request, options)],
     ['behavior', request => behavior(request, options)],
     ['mail', request => mail(request, options)],
     ['mail-filters', request => mailFilters(request, options)],

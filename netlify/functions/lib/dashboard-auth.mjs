@@ -53,8 +53,19 @@ export function createMarketplaceSession(identity, env, now = Date.now()) {
   return { token: payload + '.' + sign(payload, env.GHL_SESSION_SECRET).toString('base64url'), expires };
 }
 
+// The page inside the HighLevel frame keeps its session in this cookie. Partitioned (CHIPS) ties it to the HighLevel site, so no other
+// site's frame can use it. A cookie counts only when the page also sends "x-a2z-session: cookie": another site cannot add that header.
+const sessionCookie = '__Host-a2z-ghl';
+export const marketplaceCookie = (token, age = lifetimeSeconds) => sessionCookie + '=' + token + '; Max-Age=' + age + '; Path=/; Secure; HttpOnly; SameSite=None; Partitioned';
+function sessionToken(request) {
+  const header = request.headers.get('x-a2z-session');
+  if (header !== 'cookie') return header;
+  const found = (request.headers.get('cookie') || '').split(';').map(part => part.trim()).find(part => part.startsWith(sessionCookie + '='));
+  return found ? found.slice(sessionCookie.length + 1) : null;
+}
+
 export function marketplaceSession(request, env = process.env, now = Date.now(), directory) {
-  const token = request.headers.get('x-a2z-session');
+  const token = sessionToken(request);
   if (!token || token.length > 2048 || !env.GHL_SESSION_SECRET || env.GHL_SESSION_SECRET.length < 32) return null;
   const match = /^([\w-]+)\.([\w-]{43})$/.exec(token);
   if (!match) return null;

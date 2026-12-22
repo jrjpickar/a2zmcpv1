@@ -1,3 +1,4 @@
+import { askConfirm } from './dialogs.mjs';
 export function mountBehavior(root, headers) {
   const form = root.querySelector('form');
   const status = root.querySelector('[role=status]');
@@ -19,7 +20,7 @@ export function mountBehavior(root, headers) {
       const { new: fresh, linked, deactivated } = preview.counts;
       if (!fresh) { status.textContent = 'Nothing to import. ' + linked + ' linked, ' + deactivated + ' deactivated in HighLevel.'; return; }
       const names = preview.users.filter(user => user.status === 'new').map(user => user.name || user.ghlUserId).join(', ');
-      if (!confirm('Add ' + fresh + ' new ' + (fresh === 1 ? 'person' : 'people') + ' from HighLevel with no role?\n' + names +
+      if (!await askConfirm('Add ' + fresh + ' new ' + (fresh === 1 ? 'person' : 'people') + ' from HighLevel with no role?\n' + names +
         '\n\n' + linked + ' already linked, ' + deactivated + ' deactivated in HighLevel (reported only). Existing people are not changed.')) { status.textContent = 'Import cancelled.'; return; }
       const done = await importRequest('apply');
       history = await request();

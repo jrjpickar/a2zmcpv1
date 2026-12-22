@@ -61,7 +61,7 @@ test('timeouts switch to the backup, and the diagnostic endpoint shows both fail
     return bad(503);
   });
   assert.equal((await f.call(f.setup())).status, 503);
-  const env = { DASHBOARD_KEY: 'fixture-dashboard-key', JARVIS_GROQ_BACKUP_MODEL: 'openai/gpt-oss-120b' };
+  const env = { DASHBOARD_KEY: 'fixture-dashboard-key', JARVIS_GROQ_MODEL: 'openai/gpt-oss-20b', JARVIS_GROQ_BACKUP_MODEL: 'openai/gpt-oss-120b' };
   const options = { env, openStore: async () => f.store };
   const url = 'https://fixture.example/api/jarvis-diagnostics';
   assert.equal((await diagnostics(new Request(url), options)).status, 401);
