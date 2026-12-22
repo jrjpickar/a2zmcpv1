@@ -20,7 +20,7 @@ export default async (request, { env = process.env, openStore = () => openJarvis
     }
     const by = who.uid || (access.userId ? 'ghl:' + access.userId : 'shared-key');
     const body = await readBody(request, 4000);
-    if (body.action === 'create') return json(await createKey(store, body, { directory, by }), 201);
+    if (body.action === 'create') return json(await createKey(store, body, { directory, by, env }), 201);
     if (body.action === 'revoke') return json(await revokeKey(store, body.id, { by }));
     return json({ error: 'action must be create or revoke.' }, 400);
   } catch (error) {

@@ -28,7 +28,7 @@ test('topic classification uses keywords first and accepts a low-confidence new 
   let calls = 0;
   const options = { env: { GROQ_API_KEY: 'test-key' }, fetchImpl: async (_url, init) => {
     calls++;
-    assert.equal(JSON.parse(init.body).model, 'openai/gpt-oss-20b');
+    assert.equal(JSON.parse(init.body).model, 'openai/gpt-oss-120b');
     return Response.json({ choices: [{ message: { content: '{"topic":"Fleet","confidence":0.3}' } }] });
   } };
   assert.equal(await classifyTopic('Review bid costs', options), 'Estimating');

@@ -1,5 +1,5 @@
 import { askConfirm } from './dialogs.mjs';
-import { mountBehavior, mountUsers } from './behavior.mjs';
+import { mountBehavior, mountGroqKeys, mountUsers } from './behavior.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
@@ -1134,6 +1134,7 @@ async function refresh() {
       $('nav-settings').hidden = $('nav-health').hidden = $('nav-jarvis').hidden = report.access?.admin !== true;
       if (report.access?.admin !== true && ($('settings').hidden === false || $('health').hidden === false || $('jarvis').hidden === false)) route();
     }
+    groqPanelAccess();
     $('auth').hidden = true;
     $('dashboard').hidden = false;
     const { mode, range } = report;
@@ -1344,6 +1345,13 @@ $('test').addEventListener('click', () => alertRequest('POST', { action: 'test' 
 $('check').addEventListener('click', () => alertRequest('POST', { action: 'check' }, d => d.skipped || d.error
   || (d.sent ? 'Sent ' + d.sent + ' new alert' + (d.sent === 1 ? '.' : 's.') : d.triggered ? d.triggered + ' triggered, all inside cooldown.' : 'Nothing triggered.')));
 
+function groqPanelAccess() {
+  const panel = $('groq-keys');
+  if (!panel) return;
+  const owner = highlevelMode && report?.access?.owner === true;
+  if (!owner && !panel.hidden) { panel.open = false; groqKeys.clear(); }
+  panel.hidden = !owner;
+}
 function route() {
   const canAdmin = !highlevelMode || report?.access?.admin === true;
   const view = canAdmin && location.hash === '#settings' ? 'settings' : canAdmin && location.hash === '#health' ? 'health' : canAdmin && location.hash === '#jarvis' ? 'jarvis' : 'city';
@@ -1352,6 +1360,7 @@ function route() {
   $('health').hidden = view !== 'health';
   $('jarvis').hidden = view !== 'jarvis';
   for (const [id, on] of [['nav-city', view === 'city'], ['nav-settings', view === 'settings'], ['nav-health', view === 'health'], ['nav-jarvis', view === 'jarvis']]) on ? $(id).setAttribute('aria-current', 'page') : $(id).removeAttribute('aria-current');
+  groqPanelAccess();
   if (view === 'settings') { renderSettings(); loadAlerts(); }
   if (view === 'health') loadHealth();
   if (view === 'jarvis') loadJarvis();
@@ -1516,6 +1525,7 @@ usersPanel.innerHTML = `<summary>Users and access</summary>
       <label>Slack user ID <input name="slackUserId" placeholder="U… or W…" pattern="[UW][A-Z0-9]{2,20}"></label>
       <label>HighLevel user ID <input name="ghlUserId" maxlength="100" placeholder="HighLevel user ID"></label>
       <fieldset><legend>Permissions</legend>
+        <label><input name="dashboard" type="checkbox"> Can open this app (sees company numbers)</label>
         <label><input name="admin" type="checkbox"> Administrator</label>
         <label><input name="mailbox" type="checkbox"> Mailbox access</label>
         <label><input name="deskAdmin" type="checkbox"> Desk write access</label>
@@ -1527,6 +1537,21 @@ usersPanel.innerHTML = `<summary>Users and access</summary>
   </div>`;
 $('settings').append(usersPanel);
 mountUsers(usersPanel, authHeaders);
+
+// Owner only. The server decides who the owner is and refuses everyone else; this only hides the panel.
+const groqPanel = document.createElement('details');
+groqPanel.id = 'groq-keys';
+groqPanel.className = 'surface rule-group';
+groqPanel.hidden = true;
+groqPanel.innerHTML = `<summary>Backup Groq keys (owner only)</summary>
+  <p class="muted">If the main Groq key is refused, limited or down, Jose uses these in order. Keys are encrypted when saved and are never shown again.</p>
+  <ul data-keys></ul>
+  <form autocomplete="off"><label class="field"><span>Name</span><input name="label" maxlength="40" required placeholder="Backup 1"></label>
+    <label class="field"><span>Groq API key</span><input name="key" type="password" maxlength="220" required autocomplete="new-password" spellcheck="false" placeholder="gsk_..."></label>
+    <button type="submit" class="primary">Check and save</button></form>
+  <p role="status" aria-live="polite"></p>`;
+$('alert-form').after(groqPanel);
+const groqKeys = mountGroqKeys(groqPanel, authHeaders);
 
 const keysPanel = document.createElement('details');
 keysPanel.innerHTML = `<summary>Person keys</summary>

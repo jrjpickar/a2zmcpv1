@@ -1,4 +1,4 @@
-import { loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
+import { canOpenApp, loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { adminSessionIdentity } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
@@ -7,6 +7,12 @@ import { authorized } from './http.mjs';
 const lifetimeSeconds = 900;
 const list = value => (value || '').split(',').map(item => item.trim()).filter(Boolean);
 
+// The owner: one HighLevel user named in A2Z_OWNER_GHL_USER_ID, signed in through the HighLevel page. Not set: nobody is the owner.
+export const isOwner = (access, env) => {
+  const owner = env?.A2Z_OWNER_GHL_USER_ID?.trim();
+  return Boolean(owner && access?.userId === owner && access.admin === true);
+};
+
 export function marketplaceIdentity(user, env, directory) {
   if (!env.GHL_APP_SHARED_SECRET || !env.GHL_SESSION_SECRET || env.GHL_SESSION_SECRET.length < 32 ||
       !env.GHL_MARKETPLACE_COMPANY_ID || !env.GHL_LOCATION_ID || typeof user?.userId !== 'string' ||
@@ -14,7 +20,9 @@ export function marketplaceIdentity(user, env, directory) {
       !user.userId) return null;
   const known = directory?.knownGhl(user.userId);
   if (known && !known.active) return null;
-  if (directory?.managed ? !known : !list(env.GHL_MARKETPLACE_ALLOWED_USERS).includes(user.userId)) return null;
+  // The env allowlist still counts for people an admin has not saved in the editor yet (accessManaged). After that the directory decides.
+  const listed = list(env.GHL_MARKETPLACE_ALLOWED_USERS).includes(user.userId);
+  if (directory?.managed ? !known || !(canOpenApp(known) || (listed && !known.accessManaged)) : !listed) return null;
   const person = known;
   return {
     userId: user.userId,
@@ -39,7 +47,9 @@ export function decryptHighLevelContext(encrypted, secret) {
     blocks.push(previous);
   }
   const decipher = createDecipheriv('aes-256-cbc', Buffer.concat(blocks.slice(0, 2)), blocks[2]);
-  return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(16)), decipher.final()]).toString('utf8'));
+  // CBC has no tamper check. An edited block turns its neighbour into random bytes, so refuse text that is not valid UTF-8.
+  // This makes tampering hard, not impossible: use the context for userId only, and look everything else up on the server.
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat([decipher.update(bytes.subarray(16)), decipher.final()])));
 }
 
 function sign(payload, secret) {

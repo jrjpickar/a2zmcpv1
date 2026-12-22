@@ -1,3 +1,5 @@
+import { groqModelName } from './lib/groq.mjs';
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { loadMailFilters } from './mail-filters.mjs';
 import { accessDirectory, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { signInMailbox } from './lib/caller-mailbox.mjs';
@@ -27,7 +29,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
   try {
     const mailbox = await signInMailbox(access, env, { directory: access.slackUserId ? await accessDirectory(env, openStore) : null, fetchImpl });
     const filters = await loadMailFilters(openStore, env);
-    const page = await summarizePage({ token, mailbox, cursor, apiKey, model: env.GROQ_MODEL, fetchImpl, filters });
+    const page = await summarizePage({ token, mailbox, cursor, apiKey, model: groqModelName(env.GROQ_MODEL), fetchImpl: withBackupKeys(fetchImpl, { env, openStore }), filters });
     return json({ status: 'ok', ...page });
   } catch (error) {
     if (error.retryAfter) return json({ error: 'Waiting for the mailbox or Groq rate limit.' }, 429, { 'Retry-After': String(error.retryAfter) });

@@ -1,3 +1,4 @@
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { identityRefusal, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess, slackMailbox } from './lib/dashboard-auth.mjs';
@@ -408,6 +409,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore, direct
 
 export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore } = {}, isAsk = false) {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
+  fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Jose is disabled.' }, 503);
   try {
     if (request.headers.get('origin') !== (voiceOrigin ?? origin(env))) throw fault(403, 'Unapproved voice origin.');
