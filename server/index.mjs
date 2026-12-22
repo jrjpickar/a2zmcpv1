@@ -40,6 +40,7 @@ const { createAdminSessionHandler } = await import('../netlify/functions/admin-s
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
 const { createIntelHandler } = await import('../netlify/functions/intel.mjs');
 const { createIntelWorker } = await import('../netlify/functions/intel-worker-background.mjs');
+const { postReview } = await import('../netlify/functions/jose-review-scheduled.mjs');
 const { runMetricRollup } = await import('../netlify/functions/metric-rollup-scheduled.mjs');
 const { createDevRunner } = await import('./dev-runner.mjs');
 const { mailSettings, syncMailbox } = await import('../netlify/functions/lib/jarvis-mail.mjs');
@@ -195,7 +196,11 @@ async function handle(req, res) {
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
   const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
-  const protocolRoute = path === '/ready' || voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
+  // The HighLevel Custom Page loads before it can sign in, so the page shell and its code are public once HighLevel sign-in is set up
+  // (as they are on Netlify). They hold no data or keys. Every data route still needs a session.
+  const frameShell = ['GET', 'HEAD'].includes(req.method) && Boolean(env.GHL_APP_SHARED_SECRET) && (env.GHL_SESSION_SECRET || '').length >= 32 &&
+    (path === '/' ? url.searchParams.get('highlevel') === '1' : path !== '/index.html' && staticFiles.has(path.slice(1)));
+  const protocolRoute = frameShell || path === '/ready' || voiceAsset || ['/admin-link.html', '/admin-link.mjs', '/admin-link.css', '/api/admin-session'].includes(path) || path === '/mcp' || path.startsWith('/mcp/') ||
     ['/api/highlevel/session', '/api/highlevel/install', '/api/slack/events', '/api/slack/voice', '/api/voice'].includes(path) ||
     (path === '/api/ask' && Boolean(headers['x-a2z-voice']));
   if (session) {
@@ -365,6 +370,10 @@ if (env.SCHEDULER !== 'off') {
     }, minutes * 60000));
   };
   if (scheduled['alerts-scheduled.mjs']) every(15, () => scheduled['alerts-scheduled.mjs'](), 'Alert check');
+  if (env.RUN_SCHEDULES_ON === 'vm') every(10, async () => {
+    const at = new Date();
+    if (at.getUTCDay() === 1 && at.getUTCHours() === 15) await postReview({ env, openStore });
+  }, 'Jose review');
   every(30, async () => {
     if (!mailSettings(env).enabled) return;
     const snapshot = await syncMailbox({ env, store: await openStore() });

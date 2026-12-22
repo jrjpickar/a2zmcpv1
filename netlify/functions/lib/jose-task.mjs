@@ -149,6 +149,16 @@ export function pickMostRecent(rows, kind = 'jobs') {
 // An explicit new request replaces whatever Jose was waiting on. An answer to Jose's last question does not.
 const NEW_REQUEST = /^\s*(?:(?:hey|hi|ok(?:ay)?|so|now|alright)[,\s]+)*(?:jose[,\s]+)?(?:(?:can|could|would) you\s+|i need you to\s+|i want you to\s+|please\s+)*(?:pull(?: up)?|list|show|look(?: on| at| up| in)?|check|what|which|who|how many|find|search|create|draft|make|start|open|get me|give me|go to|switch to|forget (?:that|it))\b/i;
 export const isNewRequest = text => NEW_REQUEST.test(String(text || ''));
+// "Draft it", "or write it up" continue the email that is open.
+export const continuesDraft = text => /^\s*(?:(?:or|and|just|please|yes|yeah|ok(?:ay)?)[,\s]+)*(?:draft|write|compose|start) (?:it|that|one)(?: up)?(?: for me)?[.!?\s]*$/i.test(String(text || ''));
+
+// "How many proposals were sent this month?" is about the company's numbers, not one job.
+export const isCountQuestion = text => {
+  const t = String(text || '');
+  return /\b(?:how many|number of|total (?:number of )?|count of)\s+(?:\w+\s+){0,2}?(?:proposals?|bids?|leads?|jobs?|wins?|estimates?|deals?)\b/i.test(t)
+    && !/\b(?:change[- ]?orders?|this|that|same) (?:job|bid|project|proposal|one)\b|\bchange[- ]?orders?\b|\b\d{1,6}\s+[NSEW]?\.?\s*[A-Z][a-z]+/.test(t)
+    && !/\b(?:for|on|from|at|with)\s+(?!the (?:month|week|year|day|company)\b|us\b|a2z\b|today\b|this\b|last\b|all\b|january|february|march|april|may\b|june|july|august|september|october|november|december)\p{L}/iu.test(t);
+};
 
 // ---------- failures ----------
 // One word for why a lookup did not produce a record, so the answer can say the right thing and retries can be decided.
@@ -238,8 +248,8 @@ const cleanName = value => String(value || '').replace(/[.!?]+$/, '').replace(/^
 export function emailFields(text) {
   const t = stripFiller(text).replace(/[‘’]/g, "'").replace(EMAIL, ' ');
   const address = EMAIL.exec(String(text))?.[0];
-  const stop = '(?=\\s+(?:about|saying|that says|that|regarding|re|asking|telling|and\\b|with|because)\\b|[,.]|$)';
-  const name = '((?!the\\b|a\\b|an\\b|my\\b|our\\b)[\\p{L}][\\p{L}.\' -]{0,40}?)';
+  const stop = '(?=\\s+(?:at|about|saying|that says|that|regarding|re|asking|telling|and\\b|with|because)\\b|[,.]|$)';
+  const name = '((?!the\\b|a\\b|an\\b|my\\b|our\\b|me\\b|us\\b|you\\b|myself\\b|it\\b)[\\p{L}][\\p{L}.\' -]{0,40}?)';
   // "draft an email to Art Jr. about ..." (the recipient follows the noun, so "I need you to draft" is not read as "to").
   const after = new RegExp('\\b(?:e-?mail|message|note)\\b[^.?!]*?\\b(?:to|for)\\s+' + name + stop, 'iu').exec(t)?.[1]
     // "email Art about ..." (email as the verb)
@@ -252,12 +262,37 @@ export function newEmailTask(now, text) {
   const { address, name, body } = emailFields(text);
   return { action: 'draft_email', recipient: name || '', address: address || '', body: body || '', awaiting: null, updatedAt: now, ownerless: true };
 }
+// "a2zcs.net", "at a2zcs dot net": the company half of an address, without the name before the at sign.
+export function domainOnly(text) {
+  const t = String(text || '').trim().replace(/[.!?\s]+$/, '').replace(/\s+dot\s+/gi, '.').replace(/^(?:it'?s\s+|it is\s+)?(?:at\s+|@\s*)?/i, '');
+  return /^(?:[a-z\d-]+\.)+[a-z]{2,24}$/i.test(t) ? t.toLowerCase() : '';
+}
+// "art dot junior", "A R T": what goes before the at sign.
+const localPart = text => {
+  const t = String(text || '').trim().replace(/[.!?\s]+$/, '').replace(/^(?:it'?s|it is|that'?s|just)\s+/i, '').replace(/\s+at$/i, '')
+    .replace(/\s+(?:dot|period)\s+/gi, '.').replace(/\s+(?:underscore)\s+/gi, '_').replace(/\s+(?:dash|hyphen)\s+/gi, '-').replace(/\s+/g, '').toLowerCase();
+  return /^[a-z\d](?:[\w.+-]{0,62}[a-z\d])?$/.test(t) ? t : '';
+};
+// "Art Junior at A to Z" names a person and their company. Only the person is matched to a contact.
+export const personOf = value => String(value || '').replace(/\s+(?:at|from|over at|with)\s+.+$/i, '').trim();
+const DICTATED = /^(?:and\s+)?(?:saying|say|tell (?:him|her|them)(?: that)?|it should say|the message is|message:|make it say)\s+(.+)$/is;
+
 // What Jose still needs, in the order a person would ask.
 function nextAsk(task, { drafting }) {
   if (!task.recipient && !task.address) return { awaiting: 'recipient', say: 'Who is the email to?' };
+  if (!task.address && task.domain) return { awaiting: 'address', say: 'I got ' + task.domain + '. What goes before the at sign' + (task.recipient ? ' for ' + task.recipient : '') + '?' };
   if (!task.address) return { awaiting: 'address', say: task.recipient ? "I don't have an email address for " + task.recipient + '. What address should I use?' : 'What address should I use?' };
   if (!task.body) return { awaiting: 'body', say: 'What should it say?' };
   return { awaiting: 'confirm', say: null, drafting };
+}
+
+function askAgain(task, heard, n) {
+  const said = !heard ? '' : 'I heard "' + heard.replace(/[.!?\s]+$/, '').slice(0, 80) + '". ';
+  const out = n % 2 ? ' Or say cancel.' : ' You can also type it, or say cancel.';
+  if (task.awaiting === 'recipient') return said + 'I still need the name or email address of the person it goes to.' + out;
+  if (task.awaiting === 'address' && task.domain) return said + 'I still need the part before @' + task.domain + '.' + out;
+  if (task.awaiting === 'address') return said + 'I still need the full address' + (task.recipient ? ' for ' + task.recipient : '') + ', like name at company dot com.' + out;
+  return said + 'I still need the words for the message.' + out;
 }
 
 // One turn of the email task. contacts: [{ name, email }] the caller is allowed to use. Returns { answer, task, save? }.
@@ -272,6 +307,7 @@ export function emailTurn(text, task, { now = Date.now(), contacts = [], userKey
     if (found.exact.length > 1) { next.candidates = found.exact.slice(0, 3).map(c => c.name); next.awaiting = 'pick'; return 'I have ' + found.exact.slice(0, 3).map(c => c.name).join(' and ') + '. Which one?'; }
     if (found.near.length === 1) { next.guess = found.near[0]; next.recipient = spoken; next.awaiting = 'guess'; return 'Did you mean ' + found.near[0].name + '?'; }
     if (found.near.length > 1) { next.candidates = found.near.slice(0, 3).map(c => c.name); next.awaiting = 'pick'; return 'I heard ' + spoken + '. Is that ' + next.candidates.join(' or ') + '?'; }
+    if (nameKey(next.recipient) !== nameKey(spoken)) next.domain = '';
     next.recipient = spoken;
     next.address = '';
     return null;
@@ -279,12 +315,21 @@ export function emailTurn(text, task, { now = Date.now(), contacts = [], userKey
   const finish = said => {
     if (said) return { answer: said, task: next };
     const need = ask();
-    if (need.say) { next.awaiting = need.awaiting; return { answer: need.say, task: next }; }
+    if (need.say) {
+      next.awaiting = need.awaiting;
+      // The same question is never asked twice in the same words. The second time Jose says what he heard and what is missing.
+      const repeats = next.asked?.say === need.say ? next.asked.n + 1 : 0;
+      next.asked = { say: need.say, n: repeats };
+      // New words for the message are progress, so they are acknowledged and do not count as a repeated question.
+      if (repeats && next.body !== task.body) { next.asked.n = 0; return { answer: 'Got the message. ' + askAgain(next, '', 1), task: next }; }
+      return { answer: repeats ? askAgain(next, t, repeats) : need.say, task: next, ...(repeats ? { repeated: need.awaiting } : {}) };
+    }
+    next.asked = null;
     if (!canDraft) return { answer: "I can't save email drafts from here, so I didn't write anything.", task: null };
     const draft = { to: next.address, subject: next.subject || '', body: next.body };
     next.awaiting = 'confirm';
     next.pending = { hash: draftHash(draft), draft, owner: userKey, expires: now + EMAIL_PENDING_MS, id: next.pending?.id || randomUUID() };
-    return { answer: "I'll save a draft to " + (next.recipient || next.address) + ' (' + next.address + '): ' + next.body + ". It stays in Drafts. I won't send it. Say confirm, or cancel.", task: next, save: next.pending };
+    return { answer: "I'll save a draft to " + (next.recipient || next.address) + ' (' + next.address + '): ' + next.body.replace(/[.\s]+$/, '') + ". It stays in Drafts. I won't send it. Say confirm, or cancel.", task: next, save: next.pending };
   };
 
   if (/^(?:cancel|never ?mind|forget it|stop|no thanks?)[.!\s]*$/i.test(t)) return { answer: "Okay, I dropped the email. Nothing was saved.", task: null };
@@ -299,6 +344,36 @@ export function emailTurn(text, task, { now = Date.now(), contacts = [], userKey
     }
     // Anything else edits the held draft: a new recipient, a correction, or new wording.
     next.pending = null;
+  }
+
+  if (continuesDraft(t)) return finish(null);
+  const waitingForAddress = next.awaiting === 'address' && !next.address;
+  // Dictated words are kept even when Jose asked for something else first.
+  const dictated = next.awaiting !== 'confirm' && next.awaiting !== 'body' && !isEmailDraftStart(t) && !EMAIL.test(t) ? DICTATED.exec(t)?.[1]?.trim() : '';
+  if (dictated) { next.body = dictated; return finish(null); }
+  // Half an address: keep the company part and ask only for the rest.
+  // Once the company half is known, "art dot junior" is the other half. A second company needs its "at".
+  const domain = next.awaiting !== 'pick' && next.awaiting !== 'guess' && !(waitingForAddress && next.domain && !/^(?:at\s|@)/i.test(t)) ? domainOnly(t) : '';
+  if (domain) {
+    if (next.address.endsWith('@' + domain)) return finish(null);
+    next.domain = domain; next.address = '';
+    return finish(null);
+  }
+  // "Art Junior at a2zcs.net": a name and a company. Reading it as junior@a2zcs.net would address the wrong person.
+  const named = /^(?:(?:to|for)\s+)?([\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){1,3})\s+at\s+(.+)$/iu.exec(t);
+  const namedDomain = named && !/\b(?:is|email|mail|address|dot|use|it'?s)\b/i.test(named[1]) ? domainOnly(named[2]) : '';
+  if (namedDomain) {
+    next.address = '';
+    const said = resolveRecipient(cleanName(named[1]));
+    if (!next.address) next.domain = namedDomain;
+    return finish(said);
+  }
+  if (waitingForAddress && next.domain && !/^(?:to|for|send it to)\s/i.test(t) && !isEmailDraftStart(t)) {
+    const local = localPart(t);
+    if (local && nameTokens(t).length <= 8 && !/^(?:yes|no|ok|okay|sure|what|why|huh|i don'?t know)$/i.test(t.replace(/[.!?]+$/, ''))) {
+      next.address = local + '@' + next.domain; next.spokenAddress = true;
+      return finish(null);
+    }
   }
 
   const addressSpoken = EMAIL.exec(t.replace(/\s+at\s+/gi, '@').replace(/\s+dot\s+/gi, '.').replace(/\s+/g, ' ').replace(/(\S)\s+@\s+(\S)/g, '$1@$2'))?.[0];
@@ -319,6 +394,7 @@ export function emailTurn(text, task, { now = Date.now(), contacts = [], userKey
   }
   if (addressSpoken) {
     next.address = addressSpoken.toLowerCase();
+    next.spokenAddress = true;
     if (!next.recipient) next.recipient = addressSpoken;
     return finish(null);
   }
@@ -337,11 +413,11 @@ export function emailTurn(text, task, { now = Date.now(), contacts = [], userKey
   }
   if (toPhrase && (next.awaiting === 'recipient' || next.awaiting === 'address' || next.recipient || !next.recipient)) {
     next.address = '';
-    return finish(resolveRecipient(cleanName(toPhrase)));
+    return finish(resolveRecipient(cleanName(personOf(toPhrase))));
   }
   if (bareName && (next.awaiting === 'recipient' || correcting || (next.recipient && matchContacts(bareName, [{ name: next.recipient }]).near.length))) {
     next.address = '';
-    return finish(resolveRecipient(bareName));
+    return finish(resolveRecipient(cleanName(personOf(bareName))));
   }
   if (next.awaiting === 'body' || next.awaiting === 'confirm' || (!next.body && next.recipient && next.address)) {
     const body = /^(?:tell (?:him|her|them)\s+|say\s+|write\s+|it should say\s+|saying\s+|the message is\s+|message[: ]+)?(.+)$/is.exec(t)?.[1]?.trim();

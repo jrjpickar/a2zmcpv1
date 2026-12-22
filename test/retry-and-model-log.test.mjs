@@ -65,3 +65,27 @@ test('source history gives state and 24 h uptime', () => {
   assert.deepEqual(sourceState(h.ghl, 1), { state: 'down', misses: 1, uptime24h: 75, checks24h: 4 });
   assert.equal(sourceState(h.ghl, 3).state, 'pending');
 });
+
+test('a stuck first read gets one parallel copy, a slow one is not cut off, and other sources are never doubled', async () => {
+  const { hedgedPolicy, readJson, retryPolicy } = await import('../netlify/functions/lib/http.mjs');
+  const policy = { ...hedgedPolicy, hedgeAfterMs: 20 };
+  const after = (ms, value, signal) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(Response.json(value)), ms);
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+  let calls = 0, aborted = 0;
+  const stuck = async (_url, { signal }) => {
+    signal.addEventListener('abort', () => aborted++);
+    return after(++calls === 1 ? 5000 : 5, { copy: calls }, signal);
+  };
+  assert.deepEqual(await readJson('https://x.test', {}, { policy, fetchImpl: stuck }), { copy: 2 });
+  assert.equal(calls, 2);
+  assert.ok(aborted >= 1, 'the losing request is cancelled');
+  calls = 0;
+  const slow = async (_url, { signal }) => after(++calls === 1 ? 60 : 400, { copy: calls === 1 ? 'first' : 'second' }, signal);
+  assert.deepEqual(await readJson('https://x.test', {}, { policy, fetchImpl: slow }), { copy: 'first' });
+  calls = 0;
+  await readJson('https://x.test', { method: 'POST' }, { policy, fetchImpl: async (_url, { signal }) => { calls++; return after(50, {}, signal); } });
+  assert.equal(calls, 1, 'a write is never sent twice');
+  assert.equal(retryPolicy.hedgeAfterMs, undefined);
+});

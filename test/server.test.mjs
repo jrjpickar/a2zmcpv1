@@ -216,3 +216,14 @@ test('VM readiness and managed MCP person keys follow the shared user admin rout
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, auth)).status, 401);
   assert.ok(!server.output().includes(issued.key));
 });
+
+test('the HighLevel page shell loads without sign-in only when HighLevel sign-in is set up; data stays protected', async t => {
+  const server = await start({ GHL_APP_SHARED_SECRET: 'fixture-shared-secret', GHL_SESSION_SECRET: 'fixture-session-secret-0123456789abcdef', DASHBOARD_KEY: 'dashboard-test-key-0123456789' });
+  t.after(server.stop);
+  const page = await fetch(server.base + '/?highlevel=1');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'self' https:\/\/app\.gohighlevel\.com https:\/\/app\.leadconnectorhq\.com/);
+  assert.equal((await fetch(server.base + '/app.js')).status, 200);
+  for (const file of ['/', '/index.html', '/api/metrics', '/api/jose-review', '/server/index.mjs']) assert.equal((await fetch(server.base + file)).status, 401, file);
+  assert.equal((await fetch(server.base + '/api/metrics', { headers: { 'x-a2z-session': 'cookie', cookie: '__Host-a2z-ghl=x.y' } })).status, 401);
+});

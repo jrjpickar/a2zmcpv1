@@ -37,11 +37,11 @@ const routes = {
   '/api/jarvis-execute': createExecuteHandler({ openStore }),
   '/api/jarvis-instructions': createInstructionsHandler({ openStore }),
 };
-for (const name of ['voice', 'behavior', 'metrics', 'mail', 'mail-summary', 'mail-filters', 'jarvis-diagnostics', 'ask', 'alerts', 'diagnostics']) {
+for (const name of ['voice', 'behavior', 'metrics', 'mail', 'mail-summary', 'mail-filters', 'jarvis-diagnostics', 'ask', 'alerts', 'diagnostics', 'jose-review']) {
   routes['/api/' + name] = (await import('../netlify/functions/' + name + '.mjs')).default;
 }
 const types = { html: 'text/html; charset=utf-8', js: 'application/javascript', mjs: 'application/javascript', css: 'text/css' };
-const files = new Set(['intel.mjs', 'behavior.mjs', 'keys.mjs', 'kokoro-tts.mjs', 'kokoro-worker.mjs', 'voice-noise.mjs', 'voice-chunks.mjs', 'voice-endpoint.mjs', 'voice-browser.mjs', 'animation-frame.mjs', 'topic-rules.mjs', 'jarvis-topics.mjs', 'jose-runtime.mjs', 'index.html', 'app.js', 'map.js', 'city3d.js', 'styles.css', 'jarvis.mjs', 'jarvis-topics.mjs', 'topic-rules.mjs', 'animation-frame.mjs', 'instructions.mjs', 'voice.js', 'voice-vad.js', 'voice.css', 'voice-launch.js', 'voice.html']);
+const files = new Set(['intel.mjs', 'behavior.mjs', 'keys.mjs', 'kokoro-tts.mjs', 'kokoro-worker.mjs', 'voice-noise.mjs', 'voice-chunks.mjs', 'voice-endpoint.mjs', 'voice-browser.mjs', 'animation-frame.mjs', 'topic-rules.mjs', 'jarvis-topics.mjs', 'jose-runtime.mjs', 'jose-review.mjs', 'dialogs.mjs', 'estimating-booking.mjs', 'index.html', 'app.js', 'map.js', 'city3d.js', 'styles.css', 'jarvis.mjs', 'jarvis-topics.mjs', 'topic-rules.mjs', 'animation-frame.mjs', 'instructions.mjs', 'voice.js', 'voice-vad.js', 'voice.css', 'voice-launch.js', 'voice.html']);
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1:' + port);

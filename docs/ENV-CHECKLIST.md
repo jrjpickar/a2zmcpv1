@@ -86,13 +86,16 @@ Text to speech (optional; Kokoro in the browser is the default):
 Models and limits (optional; the code sets defaults and caps):
 - [ ] `VOICE_GEMINI_MODEL`, `VOICE_OPENROUTER_MODEL`.
 - [ ] `VOICE_DAILY_SESSIONS` (default 50), `VOICE_DAILY_TURNS` (100), `VOICE_SESSION_MINUTES` (10, max 15), `VOICE_SESSION_TURNS` (20).
-- [ ] `VOICE_PROVIDER_TIMEOUT_MS` (4500), `VOICE_MAX_OUTPUT_TOKENS` (256), `VOICE_EXTRACT_TIMEOUT_MS`.
+- [ ] `VOICE_PROVIDER_TIMEOUT_MS` (8000; a live value of 4500 cuts long answers off), `VOICE_MAX_OUTPUT_TOKENS` (256; reasoning models get at least 512), `VOICE_EXTRACT_TIMEOUT_MS`.
 - [ ] `VOICE_LOCAL_MEMORY`: local testing only.
 
 ## 6. AI providers
 
 - [ ] `GROQ_API_KEY` (N, VM): summaries, JARVIS and voice. `GROQ_MODEL`, `GROQ_MAX_TOKENS` are optional.
-- [ ] `JARVIS_GROQ_MODEL`, `JARVIS_GROQ_BACKUP_MODEL` (N): optional.
+- [ ] `VOICE_GROQ_MODEL` (N, VM): the voice model. Wins over `GROQ_MODEL`. Default `openai/gpt-oss-120b`.
+- [ ] `JARVIS_GROQ_MODEL`, `JARVIS_GROQ_BACKUP_MODEL` (N): optional. The chat default is `openai/gpt-oss-120b`; a set value wins.
+- [ ] `SLACK_REVIEW_CHANNEL` (N or VM): optional. Channel ID for the Monday call review. Unset means no post. Uses `SLACK_BOT_TOKEN`.
+- [ ] `REPORT_STALE_MS` (N, VM): optional. On Netlify, unset keeps one source's last good value for 15 minutes when that source times out. `0` turns it off.
 - [ ] `GEMINI_API_KEY`, `GEMINI_MODEL` (N): Gemini agent. The model defaults to `gemini-2.5-flash`.
 - [ ] `OPENROUTER_API_KEY` (N): only if OpenRouter is used.
 - [ ] `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`, `CLOUDFLARE_AI_MODEL` (N): Workers AI.

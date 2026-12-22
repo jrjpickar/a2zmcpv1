@@ -1,5 +1,5 @@
 import { addressIn, choiceIn, detectIntent, followUpIntent, isReferent, WRITE_INTENTS } from './jose-desk.mjs';
-import { capabilityAnswer, classifyFailure, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
+import { capabilityAnswer, classifyFailure, isCountQuestion, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
 
 export { addressIn };
 
@@ -88,6 +88,7 @@ export function deskRequest(prompt, previous, state) {
 
 function deskRequestFor(prompt, previous, state) {
   const t = prompt.trim().replace(/[‘’]/g, "'");
+  if (isCountQuestion(t)) return null;
   // A new request ("pull all active jobs", "look on the dispatch board") does not inherit the job or the query from the last one,
   // and a lookup that already came back empty is not repeated by a later turn that names nothing.
   const fresh = isNewRequest(t) && Boolean(parseLookup(t).list || /\b(?:all|every|awarded|active)\s+(?:the\s+)?(?:\w+\s+)?(?:jobs?|bids?|proposals?|change[- ]orders?)\b/i.test(t));

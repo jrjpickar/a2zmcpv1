@@ -40,6 +40,11 @@ export function signLaunch(env, payload) {
   return createHmac('sha256', env.SLACK_SIGNING_SECRET).update('a2z-voice-launch-v1.' + payload).digest();
 }
 
+// A call link for a person signed in through HighLevel, for frames where the microphone is blocked. Its own secret and label.
+export function signFrameLaunch(env, payload) {
+  return createHmac('sha256', env.GHL_SESSION_SECRET).update('a2z-voice-frame-launch-v1.' + payload).digest();
+}
+
 export function memoryStore() {
   const entries = new Map();
   let sweepAfter = 0;

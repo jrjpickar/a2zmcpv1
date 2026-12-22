@@ -21,7 +21,7 @@ export async function emailTool(name, args, { env, fetchImpl = fetch, write = fa
   const url = emailMcpUrl(env);
   if (!token || !url) throw Object.assign(new Error('The email MCP connection is not configured.'), { mailError: true });
   const response = await fetchImpl(url, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(28000),
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(22000),
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++counter, method: 'tools/call', params: { name, arguments: args ?? {} } }),
   });

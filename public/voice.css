@@ -133,3 +133,16 @@
 
 .voice-browser-note { margin: 1rem auto; max-width: 40rem; padding: .75rem 1rem; border: 1px solid currentColor; border-radius: 8px; }
 .voice-browser-note button { margin-left: .5rem; cursor: pointer; min-height: 44px; }
+
+/* One tap report on a wrong answer. */
+.voice-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .35rem; color: #b8c0b8; font-size: .8125rem; }
+#voice-panel .voice-feedback button { min-height: 32px; padding: .25rem .7rem; border-radius: 99px; background: transparent; color: #b8c0b8; font-size: .78rem; font-weight: 500; }
+#voice-panel .voice-feedback button:hover { color: #fff; border-color: var(--accent); }
+.voice-log p:last-child { margin-bottom: 0; }
+@media (pointer: coarse) { #voice-panel .voice-feedback button { min-height: 44px; } }
+.voice-option input { width: 18px; height: 18px; accent-color: var(--accent); }
+@media (min-width: 641px) {
+  .voice-controls button { flex-basis: 6rem; }
+  .voice-controls .btn-start { flex-basis: 9rem; }
+}
+.voice-controls .btn-tab { order: -1; flex-basis: 100%; border-color: var(--accent); color: var(--accent); }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ExposedError, MissingConfiguration, number, readJson, required } from './http.mjs';
+import { ExposedError, hedgedPolicy, MissingConfiguration, number, readJson, required } from './http.mjs';
 
 export const siteKeys = { Estimating: 'ESTIMATING', Dispatch: 'DISPATCH', Ledger: 'LEDGER' };
 
@@ -24,7 +24,7 @@ export async function exportFeed(env, name, keys, signal, fetchImpl = fetch) {
   const key = required(env, name + '_EXPORT_KEY');
   const data = await readJson(new URL('/.netlify/functions/metrics-export', base), {
     headers: { 'x-metrics-key': key }, signal,
-  }, { fetchImpl });
+  }, { fetchImpl, policy: hedgedPolicy });
   if (data?.version !== 1 || keys.some(k => !Array.isArray(data[k]))) throw new Error('Invalid export');
   return data;
 }

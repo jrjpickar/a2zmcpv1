@@ -57,6 +57,7 @@ const panel = `
     <div class="voice-controls" role="group" aria-label="Call controls">
       <button type="button" class="btn-start" data-start>Start call</button>
       <button type="button" class="btn-mic" data-mic disabled>Enable mic</button>
+      <button type="button" class="btn-tab" data-tab hidden>Open call in a new tab</button>
       <button type="button" data-browser hidden>Use browser recognition</button>
       <button type="button" data-interrupt disabled>Interrupt</button>
       <button type="button" class="btn-end" data-end disabled>End call</button>
@@ -83,7 +84,9 @@ function wavBase64(samples) {
   return btoa(binary);
 }
 
-export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = () => 'mtd' } = {}) {
+export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = () => 'mtd', canOpenTab = false } = {}) {
+  // True when the page around this frame does not let it use the microphone. Chrome reports it; other browsers fail on the first try.
+  const micBarred = () => { try { return (document.permissionsPolicy || document.featurePolicy)?.allowsFeature('microphone') === false; } catch { return false; } };
   root.insertAdjacentHTML('beforeend', panel);
   const get = name => root.querySelector('[data-' + name + ']');
   const form = root.querySelector('form');
@@ -115,7 +118,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     stage.setAttribute?.('data-mic-state', micState);
     get('pill').textContent = LABELS[state];
     get('micstate').textContent = { on: 'Mic on', opening: 'Opening mic…', blocked: 'Mic blocked', off: 'Mic off' }[micState];
-    const help = failure?.help || micIssue || (state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
+    const barred = canOpenTab && micBarred() ? 'HighLevel does not let this page use the microphone. Open the call in a new tab to talk, or type here.' : '';
+    const help = failure?.help || barred || micIssue || (state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
     get('help').textContent = help;
     get('help').hidden = !help;
   }
@@ -131,6 +135,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('start').hidden = ready;
     get('mic').disabled = !ready || !modes.length || Boolean(openingMic);
     get('mic').textContent = mic ? 'Mute mic' : openingMic ? 'Opening mic…' : micIssue ? 'Try mic again' : 'Enable mic';
+    get('tab').hidden = !canOpenTab || !(micIssue || micBarred());
     get('browser').hidden = !(ready && Recognition && modes.includes('browser') && modes.some(mode => mode !== 'browser'));
     get('browser').disabled = Boolean(openingMic) || mic?.type === 'browser';
     get('end').disabled = !token && !connection;
@@ -142,7 +147,36 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('text').disabled = form.querySelector('button').disabled = !ready;
     render();
   }
-  function addLine(who, value, links = []) {
+  // One tap tells the weekly review that an answer was wrong. Only the reason is sent; the server keeps a masked copy of the last turns.
+  const REASONS = [['wrong_name', 'Wrong name'], ['wrong_job', 'Wrong job'], ['wrong_system', 'Wrong place'], ['cut_me_off', 'Cut me off'], ['too_slow', 'Too slow'], ['other', 'Something else']];
+  function addFeedback(line, id) {
+    const box = document.createElement('span');
+    box.className = 'voice-feedback';
+    const note = document.createElement('span');
+    note.setAttribute?.('role', 'status');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = 'Jose got that wrong';
+    open.onclick = () => {
+      open.remove();
+      const buttons = REASONS.map(([kind, label]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.onclick = async () => {
+          for (const item of buttons) item.disabled = true;
+          try { await request('feedback', { id, kind }); for (const item of buttons) item.remove(); note.textContent = 'Thanks. Saved for review.'; }
+          catch { for (const item of buttons) item.disabled = false; note.textContent = 'Not saved. Try again.'; }
+        };
+        return button;
+      });
+      box.prepend(...buttons);
+      buttons[0].focus();
+    };
+    box.append(open, note);
+    line.append(box);
+  }
+  function addLine(who, value, links = [], turnId = '') {
     const line = document.createElement('p');
     const name = document.createElement('strong');
     name.textContent = who + ' ';
@@ -157,6 +191,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         line.append(document.createElement('br'), anchor);
       } catch { /* Skip invalid result URLs. */ }
     }
+    if (turnId) addFeedback(line, turnId);
     get('log').append(line);
     while (get('log').children.length > 40) get('log').firstChild.remove();
     get('log').scrollTop = get('log').scrollHeight;
@@ -482,7 +517,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         status('Thinking…');
       } else if (event.type === 'answer' && event.answer && !shownAnswer) {
         shownAnswer = true;
-        addLine('Jose', event.answer, event.deskLinks);
+        addLine('Jose', event.answer, event.deskLinks, current.id);
       } else if (event.type === 'sentence' && event.text) {
         if (kokoro && !get('fastvoice').checked && get('speak').checked && !sentenceFailed) {
           spoken = answered ? spoken + ' ' + event.text : event.text;
@@ -529,7 +564,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (!result.answer) return idle();
       if (!shown) addLine('You', result.transcript);
       spoken = result.answer;
-      if (!shownAnswer) addLine('Jose', result.answer, result.deskLinks);
+      if (!shownAnswer) addLine('Jose', result.answer, result.deskLinks, current.id);
       preset = result.preset;
       if (result.timings.lookupMs == null) {
         history = [...history, { role: 'user', content: result.transcript }, { role: 'assistant', content: result.answer }].slice(-6);
@@ -726,6 +761,17 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
   }
 
+  // HighLevel decides whether its frame may use the microphone. A normal tab always may ask.
+  get('tab').onclick = async () => {
+    const tab = window.open('', '_blank');
+    if (!tab) return status('The browser blocked the new tab. Allow pop-ups for this page, or type a message.');
+    tab.opener = null;
+    try {
+      const { url } = await request('launch', {}, { headers: await getHeaders() });
+      tab.location.replace(new URL(url, window.location.href).href);
+      if (ready) end();
+    } catch (error) { tab.close(); status(error.message); }
+  };
   get('start').onclick = start;
   get('end').onclick = end;
   get('mic').onclick = () => {
@@ -774,7 +820,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   root.addEventListener('close', end);
   controls();
   // Loading is independent of the call session. A launch link is redeemed only by Start.
-  if (launch !== '') void request('prepare', { ...(launch ? { launch } : {}) }, { headers: getHeaders() })
+  if (launch !== '') void Promise.resolve(launch ? {} : getHeaders()).then(headers => request('prepare', { ...(launch ? { launch } : {}) }, { headers }))
     .then(response => { if (!closed && !ready && !connection) prepareVoice(response.tts); }).catch(() => {});
   return { unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.', { error: true, help: 'This page needs a call link. Run /call-a2z in Slack to get one.' }); } };
 }

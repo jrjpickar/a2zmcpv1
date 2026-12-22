@@ -148,6 +148,10 @@ const staleLimit = env => {
   return env.REPORT_STALE_MS !== undefined && env.REPORT_STALE_MS !== '' && Number.isFinite(set) && set >= 0 ? set : env.A2Z_STORE_DIR ? 600_000 : 0;
 };
 
+// How long a last good source value may stand in for a failed read. The VM uses its stale limit. Netlify does not serve stale reads,
+// but a warm instance still keeps the last good value of one source for 15 minutes when only that source times out. It is marked stale.
+const keepLimit = env => staleLimit(env) || (env.REPORT_STALE_MS === undefined || env.REPORT_STALE_MS === '' ? 900_000 : 0);
+
 // Preserve successful source values on transient failures, including independent deploy checks.
 const transient = state => state?.status === 'error' && !/^Upstream HTTP (?:400|401|403|404|422)$/.test(state.detail || '');
 function keepSource(fresh, old, limit) {
@@ -156,8 +160,8 @@ function keepSource(fresh, old, limit) {
   return { ...fresh, data: old.data, stale: true, lastSuccessAt: goodAt };
 }
 function mergeSources(fresh, old, env) {
-  if (!old || !staleLimit(env)) return fresh;
-  const limit = ttl + staleLimit(env);
+  if (!old || !keepLimit(env)) return fresh;
+  const limit = ttl + keepLimit(env);
   const results = Object.fromEntries(Object.entries(fresh).map(([key, value]) => [key, key === 'builds'
     ? Object.fromEntries(Object.entries(value).map(([name, result]) => [name, keepSource(result, old.builds?.[name], limit)]))
     : keepSource(value, old[key], limit)]));
@@ -166,7 +170,7 @@ function mergeSources(fresh, old, env) {
 }
 
 function expireStale(sources, env) {
-  const limit = ttl + staleLimit(env);
+  const limit = ttl + keepLimit(env);
   const expire = value => value?.stale && Date.now() - Date.parse(value.lastSuccessAt) >= limit
     ? (({ data, stale, ...rest }) => rest)(value) : value;
   if (!Object.values(sources).some(value => value?.stale && expire(value) !== value) && !Object.values(sources.builds || {}).some(value => expire(value) !== value)) return sources;
@@ -262,7 +266,8 @@ function cachedSources(env, today, info = {}) {
   info.state = usable ? 'stale' : 'miss';
   info.missReason = usable ? 'none' : !base || age === null ? 'no_record' : base.today !== today ? 'other_day'
     : stale === 0 ? 'stale_disabled' : age >= limit ? 'too_old' : 'other';
-  const record = startRead(key, env, today, usable ? base : null);
+  const keepable = base?.today === today && age !== null && age < ttl + keepLimit(env);
+  const record = startRead(key, env, today, usable || keepable ? base : null);
   if (!usable) return record.promise;
   record.promise.catch(() => {});
   return base.promise;

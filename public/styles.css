@@ -441,3 +441,83 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 .user-admin form[hidden], .user-admin [hidden] { display: none; }
 .user-admin fieldset { display: grid; gap: .4rem; }
 .user-admin input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
+
+/* ---------------- Menu polish: Alerts, Diagnostics, Jose. The city view is not touched. ---------------- */
+.settings { gap: 18px; }
+.settings h1 { letter-spacing: -.025em; }
+.settings .surface { box-shadow: 0 1px 0 #ffffff08 inset, 0 10px 28px -22px #000c; }
+.settings .actions button, .settings .health-head button { min-height: 40px; }
+.settings :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings details > summary { cursor: pointer; }
+#rules, #health-checks { display: grid; gap: 14px; }
+#alert-status:empty { display: none; }
+#settings .switch { min-height: 40px; }
+#settings .billing { padding: 12px 16px 16px; }
+#settings .billing legend { padding: 0 8px; }
+#settings .billing legend .muted { display: none; }
+#settings .billing-note { grid-column: 1 / -1; margin: 0; }
+#settings .rule:not(.head):hover { background: #ffffff06; }
+#settings .rule:last-child { border-bottom: 0; }
+
+#health .stat { padding: 16px 18px; }
+#health .stat strong { line-height: 1.1; }
+#health .check { padding: 12px 14px; border: 1px solid #262d27; border-left: 3px solid #2ee67a; border-radius: 4px 12px 12px 4px; box-shadow: none; }
+#health .check.warn { border-left-color: #ffb020; }
+#health .check.bad { border-color: #ff4d5e55; border-left-color: #ff4d5e; }
+
+#jarvis > * { min-width: 0; }
+#jarvis .jarvis-topics, #jarvis .jarvis-activity-panel { border-radius: 16px; }
+#jarvis .jarvis-topics { overflow: hidden; }
+#jarvis .jarvis-activity-panel { padding: 12px 14px; }
+#jarvis .jarvis-activity:empty::after { content: "Steps appear here while Jose works."; color: var(--dim); }
+#jarvis .jarvis-status:empty { display: none; }
+#jarvis .panel { padding: 16px 18px; display: grid; gap: 14px; }
+#jarvis .panel > *, #jarvis .panel p { margin: 0; }
+#jarvis .panel h2 { font-size: 1.05rem; }
+#jarvis .panel h3 { margin: 0 0 8px; color: var(--accent); font-size: .74rem; letter-spacing: .1em; text-transform: uppercase; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.panel button.danger { border-color: #ff4d5e88; color: #ffb3ba; }
+.panel button.danger:hover { background: #ff4d5e1f; }
+
+.review-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.review-stats:empty, .review-groups:empty { display: none; }
+.review-stat { display: grid; gap: 3px; align-content: start; padding: 12px 14px; border: 1px solid #262d27; border-radius: 12px; background: #ffffff06; }
+.review-stat span, .review-stat small { color: var(--dim); font-size: .78rem; }
+.review-stat strong { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.review-groups { display: grid; gap: 8px; }
+.review-group { border: 1px solid #262d27; border-radius: 12px; background: #ffffff06; }
+.review-group summary { display: flex; justify-content: space-between; gap: 10px; padding: 11px 14px; font-weight: 600; }
+.review-miss { display: grid; gap: 6px; padding: 12px 14px; border-top: 1px solid #262d27; font-size: .87rem; overflow-wrap: anywhere; }
+.review-miss-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--dim); font-size: .78rem; }
+.review-miss-head button { padding: 5px 10px; font-size: .78rem; }
+.review-miss .you::before { content: "Caller: "; color: var(--dim); }
+.review-miss .jose-said::before { content: "Jose: "; color: var(--accent); }
+
+.runtime ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: .84rem; }
+.runtime li { padding: 9px 12px; border: 1px solid #262d27; border-radius: 10px; background: #ffffff06; overflow-wrap: anywhere; }
+.runtime li p { margin: 4px 0 0; color: #d8dccf; }
+.runtime li button { margin: 8px 8px 0 0; }
+.runtime ul:empty::after { content: "Nothing yet."; color: var(--dim); font-size: .82rem; }
+.runtime-form { display: grid; gap: 10px; }
+.runtime-form textarea { width: 100%; min-height: 84px; font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: #1c221d; resize: vertical; }
+.runtime-form label { display: flex; align-items: center; gap: 8px; font-size: .86rem; }
+.runtime-form input[type="checkbox"] { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.runtime-form button { justify-self: start; }
+.runtime-form select { justify-self: start; }
+.runtime-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.runtime details > ul { margin-top: 10px; }
+.runtime .feed ul { max-height: 260px; overflow: auto; }
+
+@media (max-width: 720px) {
+  .settings { gap: 14px; }
+  .review-stats, .runtime-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings button { min-height: 44px; }
+  #health .health-overview { gap: 8px; }
+  #health .stat { padding: 12px; }
+}
+
+.ask-dialog { width: min(30rem, calc(100% - 2rem)); padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: #141815; color: inherit; }
+.ask-dialog::backdrop { background: #080a08b3; }
+.ask-dialog form { display: grid; gap: 14px; }
+.ask-dialog p { margin: 0; white-space: pre-line; line-height: 1.45; overflow-wrap: anywhere; }
+.ask-dialog input { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: #1c221d; }

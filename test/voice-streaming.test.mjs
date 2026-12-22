@@ -61,7 +61,7 @@ test('stream cancellation stops provider work and never falls back', async () =>
 });
 
 test('existing token overrides are honored and reasoning models retain room for hidden reasoning', async () => {
-  for (const [overrides, expected] of [[{ GROQ_MODEL: 'openai/gpt-oss-20b' }, 256], [{ GROQ_MODEL: 'openai/gpt-oss-20b', VOICE_MAX_OUTPUT_TOKENS: '320' }, 320]]) {
+  for (const [overrides, expected] of [[{ GROQ_MODEL: 'openai/gpt-oss-20b' }, 512], [{ GROQ_MODEL: 'openai/gpt-oss-20b', VOICE_MAX_OUTPUT_TOKENS: '320' }, 320]]) {
     let body;
     await reason({ env: { ...env, ...overrides }, signal: new AbortController().signal,
       fetchImpl: async (_url, options) => { body = JSON.parse(options.body); return Response.json({ choices: [{ message: { content: 'Ready.' } }] }); },
