@@ -94,12 +94,26 @@ const sortThreads = threads => [...threads].sort((a, b) => Number(Boolean(b.pinn
 const slug = name => clip(name, 40).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
 export const botContexts = ['metrics', 'mail', 'none'];
 
-export function createMemory(store, userId) {
+// scope (caller-mailbox.mjs mailScope): who is reading. Answers made from mail carry meta.mailOwner, and only that owner gets the text back.
+// The Email agent's chats and learned memory are kept per person. Service keys keep the shared ones, which hold the shared mailbox.
+// Email answers saved before owners were recorded came from the shared mailbox, so they count as shared.
+const HIDDEN = 'This answer came from a mailbox that is not yours, so it is hidden.';
+export const mailOwnerOf = (message, mailBots = []) => message.meta?.mailOwner
+  || (message.role === 'assistant' && (message.meta?.agent === 'email' || mailBots.includes(message.meta?.agent)) ? 'shared' : null);
+
+export function createMemory(store, userId, { person = null, mailbox = true } = {}) {
+  const viewer = mailbox ? person || 'shared' : null;
+  const own = role => (role === 'email' && person ? 'people/' + person + '/' : '');
   const namespace = userId ? 'users/' + createHash('sha256').update(userId).digest('hex') + '/' : '';
   const keys = { ...sharedKeys,
-    index: role => (role === 'main' ? namespace : '') + sharedKeys.index(role),
-    thread: (role, id) => (role === 'main' ? namespace : '') + sharedKeys.thread(role, id),
+    index: role => (role === 'main' ? namespace : own(role)) + sharedKeys.index(role),
+    thread: (role, id) => (role === 'main' ? namespace : own(role)) + sharedKeys.thread(role, id),
+    memory: role => own(role) + sharedKeys.memory(role),
   };
+  // What a bot that reads mail has learned can hold mail text, so each person has their own, like the Email agent.
+  const readsMail = bot => bot.context === 'mail' || bot.hadMail;
+  const memoryKey = async role => (person && role.startsWith('bot-') && (await memory.getBots()).some(bot => bot.id === role && readsMail(bot))
+    ? 'people/' + person + '/' + sharedKeys.memory(role) : keys.memory(role));
   const memory = {
     async listThreads(role) {
       return sortThreads((await read(store, keys.index(role), () => ({ threads: [] }))).threads);
@@ -107,7 +121,17 @@ export function createMemory(store, userId) {
 
     async getThread(role, id) {
       if (!validId(id)) return null;
-      return read(store, keys.thread(role, id), () => null);
+      const thread = await read(store, keys.thread(role, id), () => null);
+      if (!thread) return null;
+      // A bot that is gone may have read mail, so its old unlabelled answers count as mail too.
+      const unlabelled = [...new Set(thread.messages.filter(message => message.meta?.agent?.startsWith('bot-') && !message.meta.mailOwner).map(message => message.meta.agent))];
+      const known = unlabelled.length ? await memory.getBots() : [];
+      const bots = unlabelled.filter(id => { const bot = known.find(item => item.id === id); return !bot || readsMail(bot); });
+      return { ...thread, messages: thread.messages.map(message => {
+        const owner = mailOwnerOf(message, bots);
+        return !owner ? message : owner === viewer ? { ...message, meta: { ...message.meta, mailOwner: owner } }
+          : { id: message.id, role: message.role, at: message.at, content: HIDDEN, meta: { hidden: true } };
+      }) };
     },
 
 
@@ -124,7 +148,7 @@ export function createMemory(store, userId) {
         if (!entry || entry.topic === data.topic) return false;
         entry.topic = data.topic;
       });
-      return data;
+      return { ...thread, topic: data.topic }; // the stored copy still holds text this reader may not see
     },
 
     async recordFact(role, prompt) {
@@ -132,7 +156,7 @@ export function createMemory(store, userId) {
       if (!match || /\b(?:password|secret|token|credential|api key|ssn)\b/i.test(match[1])) return;
       const key = match[1].toLowerCase().trim();
       const text = clip('A2Z ' + match[1] + ' is ' + match[2], 240);
-      await update(store, keys.memory(role), emptyMemory, data => {
+      await update(store, await memoryKey(role), emptyMemory, data => {
         const facts = data.facts ?? [];
         if (facts.some(fact => fact.key === key && fact.text === text)) return false;
         data.facts = [{ key, text }, ...facts.filter(fact => fact.key !== key)].slice(0, 30);
@@ -140,7 +164,7 @@ export function createMemory(store, userId) {
     },
 
     async getMemory(role) {
-      const data = { ...emptyMemory(), ...(await read(store, keys.memory(role), emptyMemory)) };
+      const data = { ...emptyMemory(), ...(await read(store, await memoryKey(role), emptyMemory)) };
       data.playbookMeta = { ...emptyMemory().playbookMeta, ...data.playbookMeta };
       return data;
     },
@@ -242,7 +266,7 @@ export function createMemory(store, userId) {
     },
 
     async recordRun(role, { approved } = {}) {
-      await update(store, keys.memory(role), emptyMemory, data => {
+      await update(store, await memoryKey(role), emptyMemory, data => {
         data.stats.runs++;
         if (approved === true) data.stats.qcPass++;
         if (approved === false) data.stats.qcFail++;
@@ -252,7 +276,7 @@ export function createMemory(store, userId) {
     async recordQcFinding(role, finding) {
       const text = clip(finding, limits.lesson);
       if (!text) return;
-      await update(store, keys.memory(role), emptyMemory, data => {
+      await update(store, await memoryKey(role), emptyMemory, data => {
         data.qcFindings.unshift({ text, at: now() });
         data.qcFindings.length = Math.min(data.qcFindings.length, limits.qcFindings);
       });
@@ -262,7 +286,7 @@ export function createMemory(store, userId) {
       const value = clip(text, limits.lesson);
       if (!value) throw fail('Enter a lesson.', 400);
       const lesson = { id: randomUUID(), text: value, source, at: now(), consolidated: false };
-      await update(store, keys.memory(role), emptyMemory, data => {
+      await update(store, await memoryKey(role), emptyMemory, data => {
         data.lessons.unshift(lesson);
         trimLessons(data);
       });
@@ -270,7 +294,7 @@ export function createMemory(store, userId) {
     },
 
     async deleteLesson(role, lessonId) {
-      await update(store, keys.memory(role), emptyMemory, data => {
+      await update(store, await memoryKey(role), emptyMemory, data => {
         const before = data.lessons.length;
         data.lessons = data.lessons.filter(item => item.id !== lessonId);
         if (data.lessons.length === before) return false;
@@ -278,7 +302,7 @@ export function createMemory(store, userId) {
     },
 
     async resetMemory(role) {
-      await store.setJSON(keys.memory(role), emptyMemory(), {});
+      await store.setJSON(await memoryKey(role), emptyMemory(), {});
     },
 
     // Shared company memory: facts and rules every agent receives. Separate from per-agent memory.
@@ -321,6 +345,7 @@ export function createMemory(store, userId) {
         if (existingId) {
           const bot = data.bots.find(item => item.id === existingId);
           if (!bot) throw fail('Bot not found.', 404);
+          if (readsMail(bot) && context !== 'mail') bot.hadMail = true;
           Object.assign(bot, { name, description, instructions, context, updatedAt: now() });
           saved = bot;
           return;
@@ -345,7 +370,7 @@ export function createMemory(store, userId) {
       });
       if (!found) throw fail('Bot not found.', 404);
       const threads = await memory.listThreads(id);
-      await Promise.all([...threads.map(entry => store.delete(keys.thread(id, entry.id))), store.delete(keys.index(id)), store.delete(keys.memory(id))]);
+      await Promise.all([...threads.map(entry => store.delete(keys.thread(id, entry.id))), store.delete(keys.index(id)), store.delete(await memoryKey(id))]);
     },
 
     // Rates an assistant message. Positive replies become retrievable examples,
@@ -354,11 +379,13 @@ export function createMemory(store, userId) {
     async feedback(role, threadId, messageId, rating, note = '', canLearn = () => true) {
       if (![1, -1].includes(rating)) throw fail('Invalid rating.', 400);
       const correction = clip(note, limits.lesson);
-      let previous = 0, previousVersion = null, prompt = '', answer = '', learner = role;
+      let previous = 0, previousVersion = null, prompt = '', answer = '', learner = role, fromMail = false;
       const learnerMemory = await (async () => {
         const thread = await memory.getThread(role, threadId);
         const message = thread?.messages.find(item => item.id === messageId && item.role === 'assistant');
         if (message?.meta?.deskOwner) throw fail('Desk lookup replies do not update the shared playbook.', 400);
+        if (message?.meta?.hidden) throw fail('Message not found.', 404);
+        fromMail = Boolean(message?.meta?.mailOwner);
         if (message?.meta?.agent && message.meta.agent !== role && await canLearn(message.meta.agent)) learner = message.meta.agent;
         return memory.getMemory(learner);
       })();
@@ -377,7 +404,7 @@ export function createMemory(store, userId) {
         if (correction) message.note = correction;
       });
       let rolledBack = null;
-      const { data } = await update(store, keys.memory(learner), emptyMemory, data => {
+      const { data } = await update(store, await memoryKey(learner), emptyMemory, data => {
         rolledBack = null;
         data.playbookMeta = { ...emptyMemory().playbookMeta, ...data.playbookMeta };
         data.versions ||= [];
@@ -391,7 +418,9 @@ export function createMemory(store, userId) {
         meta[rating === 1 ? 'up' : 'down']++;
         data.exemplars = data.exemplars.filter(item => item.messageId !== messageId);
         data.disliked = data.disliked.filter(item => item.messageId !== messageId);
-        if (rating === 1) {
+        // Mail text is learned only by the Email agent, whose memory is per person. Every other agent's memory is shared.
+        if (fromMail && learner !== 'email') { /* the rating counts, the text is not kept */ }
+        else if (rating === 1) {
           data.exemplars.unshift({ messageId, prompt: clip(prompt, 500), answer: clip(answer, 1500), at: now() });
           data.exemplars.length = Math.min(data.exemplars.length, limits.exemplars);
         } else {
@@ -434,7 +463,7 @@ export function createMemory(store, userId) {
         throw fail('Reflection returned an invalid playbook.', 502);
       }
       const consolidated = new Set(current.lessons.map(item => item.id));
-      const { data } = await update(store, keys.memory(role), emptyMemory, data => {
+      const { data } = await update(store, await memoryKey(role), emptyMemory, data => {
         data.playbookMeta = { ...emptyMemory().playbookMeta, ...data.playbookMeta };
         data.versions ||= [];
         const meta = data.playbookMeta;
@@ -455,7 +484,7 @@ export function createMemory(store, userId) {
 
     // Manual restore of a kept playbook version.
     async restorePlaybook(role, version) {
-      const { data } = await update(store, keys.memory(role), emptyMemory, data => {
+      const { data } = await update(store, await memoryKey(role), emptyMemory, data => {
         data.versions ||= [];
         data.rollbacks ||= [];
         const position = data.versions.findIndex(item => item.version === version);

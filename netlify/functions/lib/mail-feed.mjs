@@ -1,9 +1,28 @@
 import { assertMailbox } from './caller-mailbox.mjs';
+import { readJson } from './http.mjs';
 
 export const commandCenterUrl = 'https://a2zemails.netlify.app/api/mcp/command-center';
 
 const base = new URL('/api/mcp/mail/', commandCenterUrl);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+// The Inbox will not open this person's mailbox. Said in plain words. The shared mailbox is never tried instead.
+const refusal = status => Object.assign(new Error(status === 409
+  ? 'Your mailbox password is not saved in the Inbox Team access. Ask an admin to save it. Nothing was read.'
+  : 'Your mailbox is not active in the Inbox Team access. Ask an admin to activate it. Nothing was read.'), { mailError: true });
+
+// Unread and queue counts for one mailbox (null = the shared mailbox).
+export async function mailCounts({ token, url = commandCenterUrl, mailbox = null, fetchImpl = fetch, timeoutMs = 9000 }) {
+  try {
+    return await readJson(url, {
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) },
+      signal: AbortSignal.timeout(timeoutMs),
+    }, { fetchImpl, check: response => assertMailbox(mailbox, response.headers.get('x-a2z-mailbox')) });
+  } catch (error) {
+    const status = mailbox && /^Upstream HTTP (403|409)$/.exec(error.message)?.[1];
+    throw status ? refusal(Number(status)) : error;
+  }
+}
 
 // mailbox (optional): the signed-in person's own address. The Inbox opens that mailbox only, and echoes it in X-A2Z-Mailbox.
 export async function mailFeed(action, { token, query, draft, mailbox = null, fetchImpl = fetch }) {
@@ -28,9 +47,7 @@ export async function mailFeed(action, { token, query, draft, mailbox = null, fe
       let code = null;
       try { code = (await response.json())?.code; } catch { /* not JSON */ }
       if (code === 'mailbox_switch') {
-        throw Object.assign(new Error(response.status === 409
-          ? 'Your mailbox password is not saved in the Inbox Team access. Ask an admin to save it. Nothing was read.'
-          : 'Your mailbox is not active in the Inbox Team access. Ask an admin to activate it. Nothing was read.'), { mailError: true });
+        throw refusal(response.status);
       }
     }
     const safeMessages = {
@@ -44,7 +61,7 @@ export async function mailFeed(action, { token, query, draft, mailbox = null, fe
   return response.json();
 }
 
-export async function inboxPage({ token, cursor, fetchImpl, includeHeaders = false }) {
+export async function inboxPage({ token, cursor, fetchImpl, mailbox = null, includeHeaders = false }) {
   let query = {};
   if (cursor != null) {
     const match = /^(\d{1,20}):([1-9]\d{0,9})$/.exec(cursor);
@@ -52,7 +69,7 @@ export async function inboxPage({ token, cursor, fetchImpl, includeHeaders = fal
     query = { uidValidity: match[1], before: match[2] };
   }
   const page = await mailFeed('messages', {
-    token, fetchImpl, query: { ...query, folder: 'INBOX', view: 'full', limit: 5 },
+    token, fetchImpl, mailbox, query: { ...query, folder: 'INBOX', view: 'full', limit: 5 },
   });
   if (!Array.isArray(page.messages) || page.messages.length > 5) throw new Error('Invalid mailbox page');
   const nextCursor = page.hasMore ? page.uidValidity + ':' + page.next : null;
@@ -60,7 +77,7 @@ export async function inboxPage({ token, cursor, fetchImpl, includeHeaders = fal
     throw new Error('Invalid mailbox cursor');
   }
   const messages = await Promise.all(page.messages.map(async ({ id }) => {
-    const { subject, body, date, from, headers } = await mailFeed('message', { token, fetchImpl, query: { id, ...(includeHeaders ? { headers: 1 } : {}) } });
+    const { subject, body, date, from, headers } = await mailFeed('message', { token, fetchImpl, mailbox, query: { id, ...(includeHeaders ? { headers: 1 } : {}) } });
     if (typeof id !== 'string' || typeof subject !== 'string' || typeof body !== 'string') {
       throw new Error('Invalid mailbox message');
     }

@@ -1,7 +1,8 @@
 import { identityRefusal, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
-import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess, slackMailbox } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
+import { signInMailbox } from './lib/caller-mailbox.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
@@ -57,10 +58,9 @@ function assertSession(session, env, directory) {
 // Jose actions by voice: change orders, estimates and texts. The pending preview lives in the session.
 export function voiceAccess(session, env, directory) {
   // Legacy shared-key session. assertSession already refuses it once users exist unless A2Z_LEGACY_SHARED_KEY=1 or it is a Slack admin's.
-  if (session.donut) return { admin: true, mailbox: true, donut: true };
+  if (session.donut) return { admin: true, mailbox: slackMailbox(session.adminSlackId, directory, env), donut: true, ...(session.adminSlackId && { slackUserId: session.adminSlackId }) };
   if (session.dashboard) {
-    const user = session.adminSlackId && directory?.userBySlack(session.adminSlackId);
-    const mailbox = user ? user.roles.includes('mailbox') || (!user.accessManaged && String(env.GHL_MARKETPLACE_MAIL_USERS || '').split(',').map(id => id.trim()).includes(user.ghlUserId)) : true;
+    const mailbox = slackMailbox(session.adminSlackId, directory, env);
     return { admin: true, mailbox, ...(session.adminSlackId && { slackUserId: session.adminSlackId }) };
   }
   const access = marketplaceIdentity(session, env, directory);
@@ -138,6 +138,7 @@ async function begin(request, body, env, store, openStore, directory) {
     Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
   } else if (identity.donut) {
     session.donut = digest(env.DONUT_KEY);
+    if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
   } else {
     session.dashboard = digest(env.DASHBOARD_KEY);
     if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
@@ -260,7 +261,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const learn = { env, openStore };
     // Counts and a masked trace of the last few turns. Flagged turns are kept for the weekly review, the rest end with the call.
     const learned = (answer, extra = {}) => ({ unanswered: null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
-    const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now };
+    const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
+      mailbox: () => signInMailbox(access, env, { directory, fetchImpl }) };
     const route = await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;

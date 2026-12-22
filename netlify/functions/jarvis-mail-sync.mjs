@@ -1,7 +1,7 @@
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { mailSettings, syncMailbox } from './lib/jarvis-mail.mjs';
 
-// Every 30 minutes: refresh the Email agent's mailbox snapshot. No Groq calls.
+// Every 30 minutes: refresh the shared mailbox snapshot that service keys use. A person's own mail is never synced or saved. No Groq calls.
 // Skips when either mailbox token is missing or JARVIS_EMAIL_SYNC=off.
 export default async () => {
   try {

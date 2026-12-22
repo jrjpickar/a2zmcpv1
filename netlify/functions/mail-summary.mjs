@@ -1,6 +1,7 @@
 import { loadMailFilters } from './mail-filters.mjs';
-import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
-import { json } from './lib/http.mjs';
+import { accessDirectory, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { signInMailbox } from './lib/caller-mailbox.mjs';
+import { ExposedError, json } from './lib/http.mjs';
 import { mailSample, summarizePage } from './lib/mail.mjs';
 
 export default async (request, { env = process.env, fetchImpl = fetch, openStore } = {}) => {
@@ -24,11 +25,13 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     return json({ error: 'Invalid mailbox cursor' }, 400);
   }
   try {
+    const mailbox = await signInMailbox(access, env, { directory: access.slackUserId ? await accessDirectory(env, openStore) : null, fetchImpl });
     const filters = await loadMailFilters(openStore, env);
-    const page = await summarizePage({ token, cursor, apiKey, model: env.GROQ_MODEL, fetchImpl, filters });
+    const page = await summarizePage({ token, mailbox, cursor, apiKey, model: env.GROQ_MODEL, fetchImpl, filters });
     return json({ status: 'ok', ...page });
   } catch (error) {
     if (error.retryAfter) return json({ error: 'Waiting for the mailbox or Groq rate limit.' }, 429, { 'Retry-After': String(error.retryAfter) });
+    if (error instanceof ExposedError || error.mailError) return json({ error: error.message }, 502);
     return json({ error: 'Could not summarize this mailbox page. Try again to resume.' }, 502);
   }
 };

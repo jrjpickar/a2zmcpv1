@@ -397,7 +397,8 @@ function mailPanel(panel) {
     setup: 'Set MCP_COMMAND_CENTER_TOKEN in Netlify Functions to connect the mailbox.',
     unavailable: 'The mailbox feed is temporarily unavailable.',
   };
-  if (mail.status !== 'ok') panel.append(node('p', states[mail.status], 'muted'));
+  if (mail.status !== 'ok') panel.append(node('p', mail.error || states[mail.status], 'muted'));
+  else if (report?.emailNote) panel.append(node('p', report.emailNote, 'muted'));
   // Email KPIs from the A2Z Email app for the selected range (null means not available, shown as a dash).
   const e = report?.email;
   if (e) {
@@ -569,7 +570,9 @@ function applyMail(next) {
   const arrivals = Math.max(0, sequence == null ? growth : previousArrival === null ? 0 : sequence - previousArrival);
   if (unread != null) previousUnread = unread;
   if (sequence != null) previousArrival = sequence;
-  if (next.status === 'setup') { previousUnread = null; previousArrival = null; }
+  if (next.status === 'setup' || next.status === 'blocked') { previousUnread = null; previousArrival = null; }
+  // No mailbox for this person: drop anything already on the page.
+  if (next.status === 'blocked') { commandCenter = {}; digest = { sections: [], count: 0, cursor: null }; }
   const updated = next.status === 'unavailable' ? { ...mail, status: next.status } : next;
   const changed = mail.stats?.unreadIncoming !== updated.stats?.unreadIncoming;
   mail = updated;

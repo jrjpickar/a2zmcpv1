@@ -92,6 +92,7 @@ test('retries keep tool execution outside the model transport', async () => {
   }));
   let writes = 0;
   const actions = mailActions({
+    mailbox: async () => null,
     env: { MCP_MAIL_DRAFT_TOKEN: 'fixture-draft-token' },
     fetchImpl: async (_, init) => {
       writes++;

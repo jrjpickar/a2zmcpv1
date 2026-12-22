@@ -7,6 +7,7 @@
 //   { skipDesk, source, task }  the question belongs to the dispatch report, not the Desk
 // Every upstream call goes through the lookup cache (per user, scope, source and query) and the failed-query guard.
 // Nothing here writes to the Desk. The only write is an email DRAFT saved after an exact confirm; email is never sent.
+import { ExposedError } from './http.mjs';
 import { draftInput, inboxPage, mailFeed } from './mail-feed.mjs';
 import { findJobs as edgeFindJobs, readTexts as edgeReadTexts } from './edge.mjs';
 import { scopeOf, staleNote, wantsFresh } from './lookup-cache.mjs';
@@ -35,7 +36,7 @@ function configuredContacts(env) {
   } catch { return []; }
 }
 // Contacts Jose may address a draft to: the configured list, recent senders in the mailbox this sign-in can read, and staff names (no address).
-async function contactsFor(deps) {
+async function contactsFor(deps, mailbox) {
   const { env, fetchImpl, cache, user, scope, directory, access } = deps;
   // Addresses this caller told Jose to remember come first, so a correction wins over the configured list.
   let saved = [];
@@ -45,8 +46,8 @@ async function contactsFor(deps) {
   let senders = [];
   if (access.mailbox && env.MCP_MAIL_TOKEN) {
     try {
-      const { value } = await cache.read({ user, scope, source: 'mail-senders', query: '' }, 'contact', async () => {
-        const { messages } = await inboxPage({ token: env.MCP_MAIL_TOKEN.trim(), fetchImpl });
+      const { value } = await cache.read({ user, scope, source: 'mail-senders', query: mailbox || 'shared' }, 'contact', async () => {
+        const { messages } = await inboxPage({ token: env.MCP_MAIL_TOKEN.trim(), fetchImpl, mailbox });
         return messages.map(message => fromHeader(message.from)).filter(Boolean);
       });
       senders = value;
@@ -61,16 +62,20 @@ async function emailRoute(text, deps, task, now) {
   const { env, access, user, fetchImpl, cache } = deps;
   const { can } = capabilities(env, access);
   if (!access.mailbox) return { answer: "This sign-in doesn't have mailbox access, so I can't draft email.", task: null };
-  const contacts = await contactsFor(deps);
+  // The caller's own mailbox, from the verified session. No mailbox: no contacts and no draft, and Jose says why.
+  let mailbox;
+  try { mailbox = await deps.mailbox(); }
+  catch (error) { return { answer: "I can't draft email for you. " + (error instanceof ExposedError ? error.message : 'Your mailbox could not be looked up.'), task: null, source: 'email' }; }
+  const contacts = await contactsFor(deps, mailbox);
   const live = liveTask(task, now);
   const base = live?.action === 'draft_email' ? live : newEmailTask(now, text);
-  const turn = emailTurn(text, base, { now, contacts, userKey: user, canDraft: can.emailDraft });
+  const turn = emailTurn(text, base, { now, contacts, userKey: user + '|' + (mailbox || 'shared'), canDraft: can.emailDraft });
   if (!turn.confirmed) return { answer: turn.answer, task: turn.task, source: 'email', ...(turn.repeated ? { repeated: true } : {}) };
   const pending = turn.confirmed;
   if (turn.task.saved?.includes(pending.id)) return { answer: 'That draft is already saved. Nothing new was written.', task: null };
   try {
     const draft = draftInput({ ...pending.draft, id: pending.id });
-    const result = await mailFeed('draft', { token: env.MCP_MAIL_DRAFT_TOKEN.trim(), fetchImpl, draft });
+    const result = await mailFeed('draft', { token: env.MCP_MAIL_DRAFT_TOKEN.trim(), fetchImpl, mailbox, draft });
     if (result.status === 'draft_saved' && result.id === draft.id) {
       cache.invalidate(user);
       const done = 'Done. The draft is in your Drafts. I did not send it.';
@@ -84,7 +89,7 @@ async function emailRoute(text, deps, task, now) {
     // Same draft id on a retry, so a second try cannot create a second draft.
     return { answer: "The mailbox didn't confirm the draft was saved. Say confirm to try again.", task: turn.task };
   } catch (error) {
-    return { answer: (error.mailError ? error.message : 'The mailbox did not answer, so I do not know if the draft saved.') + ' Say confirm to try again.', task: turn.task };
+    return { answer: (error.mailError || error instanceof ExposedError ? error.message : 'The mailbox did not answer, so I do not know if the draft saved.') + ' Say confirm to try again.', task: turn.task };
   }
 }
 

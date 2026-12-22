@@ -60,7 +60,8 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
   if (isEmailDraftStart(text)) return { reply: 'I do not draft or send email from this tool. Use the mailbox tools for drafts. I never send email or texts.', writeRefused: true };
 
-  const deps = { env, fetchImpl, signal, cache, user: actor, scope: scopeOf(access), access, session: {}, operator: actor, text, now: Date.now() };
+  const deps = { env, fetchImpl, signal, cache, user: actor, scope: scopeOf(access), access, session: {}, operator: actor, text, now: Date.now(),
+    mailbox: async () => { if (!access.mailbox) throw new ExposedError('Mailbox access is not enabled here.'); return null; } };
   const route = await routeTurn(text, deps);
   if (route?.answer !== undefined) return { reply: route.answer };
 

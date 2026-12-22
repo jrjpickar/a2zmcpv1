@@ -20,10 +20,13 @@ export async function emailTool(name, args, { env, fetchImpl = fetch, write = fa
   const token = (write ? env.EMAIL_MCP_WRITE_API_KEY : env.EMAIL_MCP_API_KEY)?.trim();
   const url = emailMcpUrl(env);
   if (!token || !url) throw Object.assign(new Error('The email MCP connection is not configured.'), { mailError: true });
+  // The email app lets a mailbox argument win over the header, so a person's call never carries one.
+  const own = { ...args };
+  if (mailbox) delete own.mailbox;
   const response = await fetchImpl(url, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(22000),
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++counter, method: 'tools/call', params: { name, arguments: args ?? {} } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++counter, method: 'tools/call', params: { name, arguments: own } }),
   });
   if (response.status === 429) throw Object.assign(new Error('Email rate limit'), { retryAfter: Number(response.headers.get('retry-after')) || 30 });
   if (!response.ok) throw Object.assign(new Error(response.status === 401 ? 'The email MCP key was rejected.' : 'The email app is unavailable.'), { mailError: true });
@@ -37,20 +40,26 @@ export async function emailTool(name, args, { env, fetchImpl = fetch, write = fa
 
 // Email KPIs for the dashboard. Returns null when the email app is unavailable (never zeros).
 const cache = new Map();
-export async function emailMetrics(range, { env, fetchImpl = fetch, now = Date.now } = {}) {
+export const clearEmailMetrics = () => cache.clear();
+// mailbox: the signed-in person's own address, or null for a service key. Cached per mailbox. A reply for another mailbox throws.
+export async function emailMetrics(range, { env, mailbox = null, fetchImpl = fetch, now = Date.now } = {}) {
   const token = env.EMAIL_MCP_API_KEY?.trim();
   const base = emailMcpUrl(env);
   if (!token || !base) return null;
   const url = new URL(emailMetricsPath, base);
   if (range?.from) url.searchParams.set('dateFrom', range.from);
   if (range?.to) url.searchParams.set('dateTo', range.to);
-  const hit = cache.get(url.href);
+  const cacheKey = JSON.stringify([mailbox, url.href]);
+  const hit = cache.get(cacheKey);
   if (hit && now() - hit.at < 5 * 60 * 1000) return hit.value;
+  let value;
   try {
-    const response = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) });
+    const response = await fetchImpl(url, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', ...(mailbox ? { 'X-A2Z-Mailbox': mailbox } : {}) }, redirect: 'error', signal: AbortSignal.timeout(8000) });
     if (!response.ok) return null;
-    const value = await response.json();
-    cache.set(url.href, { at: now(), value });
-    return value;
+    value = await response.json();
   } catch { return null; }
+  assertMailbox(mailbox, value?.mailbox);
+  cache.set(cacheKey, { at: now(), value });
+  if (cache.size > 200) cache.delete(cache.keys().next().value);
+  return value;
 }
