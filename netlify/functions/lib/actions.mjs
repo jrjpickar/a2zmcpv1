@@ -9,6 +9,7 @@ import { draftInput, mailFeed } from './mail-feed.mjs';
 import { callerMailbox } from './caller-mailbox.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
 import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS } from './dispatch-booking.mjs';
+import { dispatchScheduleConfirm, dispatchSchedulePreview, dispatchWonJob, opsWonJobs, scheduleReady, STEPS, wonJobsReady } from './dispatch-schedule.mjs';
 import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
 import { joseActions } from './jose-mcp.mjs';
@@ -199,6 +200,8 @@ actions.push(
     schema({ date: day }), env => Boolean(env.DISPATCH_URL?.trim() && env.DISPATCH_EXPORT_KEY?.trim()), (args, { env, fetchImpl }) => opsDispatchJobs(args, env, { fetchImpl })),
   opsRead('ops_estimating_pipeline', 'Open estimating bids by stage (Takeoff, Draft, Review, Sent) with owner display name and value. Optional owner filter by name or user id; owner "me" means the signed-in person.',
     schema({ owner: { type: 'string', maxLength: 100 } }), env => coreEnabled(env), (args, { env, fetchImpl, user }) => opsEstimatingPipeline(args, env, { fetchImpl, user })),
+  opsRead('ops_won_jobs', 'Won contract jobs from the Estimating Desk and where each stands on the Dispatch board: details saved, times locked, Project Schedule saved, and the next step.',
+    schema({}), wonJobsReady, (args, { env, fetchImpl }) => opsWonJobs(args, env, { fetchImpl })),
   opsRead('ops_change_orders', 'Change orders: id, jobId and jobName of the won job, status (the CO stage), amount, requestedAt (when the CO was created), owner. Optional jobId filter.',
     schema({ jobId: { type: 'string', maxLength: 200 } }), env => coreEnabled(env), (args, { env, fetchImpl }) => opsChangeOrders(args, env, { fetchImpl })),
   opsRead('ops_users', 'Assignable users: id, display name, ghlUserId.',
@@ -251,6 +254,7 @@ const bookFields = {
   reportEndDate: day, reportEndTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' }, paymentTerms: { type: 'string', enum: PAYMENT_TERMS },
   crewSize: { type: 'integer', minimum: 1, maximum: 30 }, monetaryValue: { type: 'number', minimum: 0, description: 'Job value in dollars' },
   scopeOfWork: { type: 'string', maxLength: 2000 }, assignedUserId: { type: 'string', maxLength: 100, description: 'GHL user id from ops_users. Defaults to the signed-in person.' },
+  toolsRequired: { type: 'array', items: string }, nightWork: { type: 'boolean' },
 };
 const bookRequired = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndTime', 'paymentTerms', 'crewSize', 'monetaryValue'];
 const jobIdArg = { type: 'string', pattern: '^[A-Za-z0-9]{10,40}$', maxLength: 40, description: 'GHL opportunity id of the job' };
@@ -279,6 +283,39 @@ actions.push(
     schema({ jobId: jobIdArg }, ['jobId']), (args, { env, fetchImpl, user, now }) => contractDocuments(args, env, { user, fetchImpl, now })),
   contractRead('contract_document_link', 'A short-lived download link for one uploaded contract file. Do not store or forward it.',
     schema({ jobId: jobIdArg, uploadId: { type: 'string', maxLength: 40 } }, ['jobId', 'uploadId']), (args, { env, fetchImpl, user, now }) => contractDocumentLink(args, env, { user, fetchImpl, now })),
+);
+
+// Schedule a won contract job: details, then times, then Project Schedule. Rules and shapes: dispatch-schedule.mjs.
+const time = { type: 'string', pattern: '^\\d{2}:\\d{2}$', description: 'HH:MM Pacific' };
+const stepFields = {
+  jobId: jobIdArg, step: { type: 'string', enum: STEPS }, version: { type: 'integer', minimum: 0, description: 'jobVersion (details, times) or scheduleVersion (schedule) from dispatch_won_job' },
+  jobAddress: { type: 'string', maxLength: 200 }, clientPhone: { type: 'string', maxLength: 20 }, monetaryValue: { type: 'number', minimum: 0 }, paymentTerms: { type: 'string', enum: PAYMENT_TERMS },
+  crewSize: { type: 'integer', minimum: 1, maximum: 30 }, scopeOfWork: { type: 'string', maxLength: 2000 }, toolsRequired: { type: 'array', items: string }, nightWork: { type: 'boolean' },
+  reportDate: day, reportTime: time, reportEndDate: day, reportEndTime: time,
+  jobName: { type: 'string', maxLength: 150 }, clientName: { type: 'string', maxLength: 120 }, start: day, mode: { type: 'string', enum: ['seq', 'par', 'custom'], description: 'seq = one crew in order, par = separate crews at once, custom = each phase on its startDay' },
+  phases: { type: 'array', items: { type: 'object', properties: { name: string, scope: string, crew: { type: 'integer' }, days: { type: 'integer' }, loads: { type: 'integer' }, startDay: { type: 'integer' }, on: { type: 'boolean' } }, required: ['name', 'crew', 'days'] } },
+  safety: { type: 'array', items: string }, send: { type: 'boolean', description: 'schedule step only: also send the PDF to Slack' },
+};
+actions.push(
+  {
+    name: 'dispatch_won_job', description: 'One won contract job with the details, times and Project Schedule saved on the Dispatch board, and the versions a save must match. Read only.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ jobId: jobIdArg }, ['jobId']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: scheduleReady,
+    run: (args, { env, fetchImpl, now }) => dispatchWonJob(args, env, { fetchImpl, now }),
+  },
+  {
+    name: 'dispatch_schedule_preview', description: 'Check one step of scheduling a won contract job (details, times or schedule) and get warnings and a confirmToken. Writes nothing. Hourly jobs use dispatch_book_preview.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: schema(stepFields, ['jobId', 'step', 'version']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: scheduleReady,
+    run: (args, { env, user, now }) => dispatchSchedulePreview(args, env, { user, now }),
+  },
+  {
+    name: 'dispatch_schedule_confirm', description: 'Save one step of scheduling a won contract job on the Dispatch board. Needs MCP_SEND=on, the same details as the preview and its confirmToken. Add confirmDate only for a warning you have shown the person. send: true also sends the schedule PDF to Slack.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ ...stepFields, confirmToken: { type: 'string', maxLength: 64 }, confirmDate: { type: 'boolean' } }, ['jobId', 'step', 'version', 'confirmToken']),
+    scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && scheduleReady(env),
+    run: (args, { env, fetchImpl, user, now, note }) => dispatchScheduleConfirm(args, env, { user, fetchImpl, now, note }),
+  },
 );
 
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.

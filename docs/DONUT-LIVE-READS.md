@@ -31,7 +31,7 @@ All tools carry `readOnlyHint: true`. Writes (`slack_post`, `slack_reply`, `sms_
 `{ date, jobs: [{ id, name, time, crew, stage, site: { area|null, lat, lng } | null }], unmapped, noSite, skipped }`
 - `site` is `null` when the Dispatch export has no usable lat/lng (0,0 counts as missing). `noSite` counts those jobs.
 - `unmapped` is only jobs whose stage text is unknown (they are left out of `jobs`).
-- No geocoder exists in this repo. Coordinates come only from the Dispatch export (`lat`/`lng`, or `site.lat`/`site.lng`).
+- No geocoder exists in this repo. Coordinates come only from the Dispatch export (`lat`/`lng`, or `site.lat`/`site.lng`). The board looks addresses up and adds them a few at a time. `area` falls back to the city in the address. `stage` is 2 (on site) for today's jobs when the export says someone is clocked in.
 - Map tiles are Donut's side. A hosted tile service needs a network call and usually an API key; that is Jesse's decision.
 
 ## GHL 401 on ops_users / ops_conversation_lines

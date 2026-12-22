@@ -13,29 +13,29 @@ import { ExposedError, MissingConfiguration } from './http.mjs';
 
 export const PAYMENT_TERMS = ['net-1', 'net-7', 'net-30', 'net-45', 'net-60'];
 const FIELDS = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndDate', 'reportEndTime',
-  'paymentTerms', 'crewSize', 'monetaryValue', 'scopeOfWork', 'assignedUserId'];
+  'paymentTerms', 'crewSize', 'monetaryValue', 'scopeOfWork', 'assignedUserId', 'toolsRequired', 'nightWork'];
 const CONFIRMS = ['confirmValue', 'confirmDate', 'confirmDuplicate'];
 const sha = value => createHash('sha256').update(value).digest('hex');
 const pacificYmd = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
 
 export const bookingReady = env => Boolean(env.DISPATCH_URL?.trim() && env.DISPATCH_WRITE_TOKEN?.trim());
 
-const text = (value, name, max) => {
+export const text = (value, name, max) => {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) throw new RangeError(name + ' must be 1 to ' + max + ' characters');
   return value.trim();
 };
-function phone(value) {
+export function phone(value) {
   const digits = String(value ?? '').replace(/\D/g, '');
   const ten = digits.length === 11 && digits[0] === '1' ? digits.slice(1) : digits;
   if (ten.length !== 10) throw new RangeError('clientPhone must be a 10 digit US number');
   return '+1' + ten;
 }
-const ymd = (value, name) => {
+export const ymd = (value, name) => {
   const real = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value + 'T00:00:00Z')) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
   if (!real) throw new RangeError(name + ' must be a real date, YYYY-MM-DD');
   return value;
 };
-const hm = (value, name) => {
+export const hm = (value, name) => {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new RangeError(name + ' must be HH:MM (24 hour, Pacific)');
   return value;
 };
@@ -54,6 +54,9 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
   const reportEndTime = hm(args.reportEndTime, 'reportEndTime');
   if (reportEndDate + 'T' + reportEndTime <= reportDate + 'T' + reportTime) throw new RangeError('The end must be after the start');
   if (args.assignedUserId !== undefined && (typeof args.assignedUserId !== 'string' || !/^[\w-]{1,100}$/.test(args.assignedUserId.trim()))) throw new RangeError('assignedUserId must be a GHL user id (letters, digits, - or _)');
+  if (args.nightWork !== undefined && typeof args.nightWork !== 'boolean') throw new RangeError('nightWork must be true or false');
+  const tools = args.toolsRequired ?? [];
+  if (!Array.isArray(tools) || tools.length > 60) throw new RangeError('toolsRequired must be a list of up to 60');
   const assignedUserId = args.assignedUserId?.trim() || user?.ghlUserId || '';
   if (!assignedUserId) throw new RangeError('assignedUserId is required (a GHL user id from ops_users) when the signed-in person has no linked GHL user');
   return {
@@ -61,7 +64,15 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
     jobAddress: text(args.jobAddress, 'jobAddress', 200), reportDate, reportTime, reportEndDate, reportEndTime,
     paymentTerms: args.paymentTerms, crewSize: crew, monetaryValue: value ?? null,
     scopeOfWork: args.scopeOfWork === undefined ? '' : text(args.scopeOfWork, 'scopeOfWork', 2000), assignedUserId,
+    toolsRequired: tools.map(tool => text(tool, 'toolsRequired', 80)), nightWork: args.nightWork === true,
   };
+}
+
+// Past dates and dates more than 120 days out (usually a year typo).
+export function dateWarning(date, now, label) {
+  if (date < pacificYmd(now)) return label + ' ' + date + ' is in the past.';
+  if (date > pacificYmd(now + 120 * 864e5)) return label + ' ' + date + ' is more than 4 months out. Check the year.';
+  return null;
 }
 
 // Warnings the board will stop on (HTTP 428) unless confirmed. Duplicate address needs the board's own data, so it shows up at confirm time.
@@ -69,9 +80,8 @@ export function warningsFor(booking, now) {
   const out = [];
   const value = booking.monetaryValue;
   if (value === 0 || value >= 10000) out.push({ confirm: 'confirmValue', message: 'Job value is ' + value + '. Confirm it is right.' });
-  const today = pacificYmd(now);
-  if (booking.reportDate < today) out.push({ confirm: 'confirmDate', message: 'Report date ' + booking.reportDate + ' is in the past.' });
-  else if (booking.reportDate > pacificYmd(now + 120 * 864e5)) out.push({ confirm: 'confirmDate', message: 'Report date ' + booking.reportDate + ' is more than 4 months out. Check the year.' });
+  const date = dateWarning(booking.reportDate, now, 'Report date');
+  if (date) out.push({ confirm: 'confirmDate', message: date });
   return out;
 }
 
@@ -112,7 +122,7 @@ export async function dispatchBookConfirm(args, env, { user, fetchImpl = fetch, 
   const payload = {
     action: 'create', requestId: 'mcp-' + token, jobType: 'hourly', ...booking,
     clientName: booking.firstName + ' ' + booking.lastName, assignedUserName: user.display || '', bookedBy: user.display || user.id,
-    toolsRequired: [], nightWork: false, ...confirms,
+    ...confirms,
   };
   let response, data;
   try {
