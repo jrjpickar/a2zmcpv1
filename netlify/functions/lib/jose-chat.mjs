@@ -7,6 +7,7 @@
 // What makes it read only: this module never calls a Desk write (no createOpportunity, deskAction or joseDesk; a test checks the source). The only Desk request it can
 // reach is deskRead's `read_job`. A request to change something gets a plain-words read-back and the two-step instruction, never an action.
 // The email draft path in routeTurn is blocked before routeTurn runs, and it needs session state that this tool never has.
+import { withBackupKeys } from './groq-vault.mjs';
 import { randomUUID } from 'node:crypto';
 import { detectIntent, WRITE_INTENTS } from './jose-desk.mjs';
 import { deskRequest } from './jose-desk-read.mjs';
@@ -54,6 +55,7 @@ export function writeRefusal(text, intent, { writesOn }) {
 }
 
 async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox }) {
+  fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   // mailbox=false for a person: Jose's mail paths read the default mailbox, which is not theirs.
   const access = { admin: true, mailbox: mailbox !== false && Boolean(env.MCP_MAIL_TOKEN) };
   const writesOn = env.MCP_DESK_WRITE === 'on' && Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);

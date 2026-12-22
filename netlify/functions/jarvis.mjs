@@ -1,3 +1,4 @@
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope, signInMailbox } from './lib/caller-mailbox.mjs';
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
@@ -7,7 +8,7 @@ import { createGroqFailover } from './lib/jarvis-failover.mjs';
 import { modelLogger } from './lib/model-log.mjs';
 // POST /api/jarvis { role, prompt, threadId?, newThread?, previousTask?, preset?, plan? }
 // Admin dashboard access, same origin and JSON required. Without threadId/newThread the call is stateless and touches no chat storage.
-import { cloudflareModel, CLOUDFLARE_MODEL, compileAgents, failure, geminiModel, GEMINI_MODEL, groqModel, JARVIS_MODEL, agentNames, builtinRoles, rolePattern } from './lib/jarvis-agents.mjs';
+import { cloudflareModel, CLOUDFLARE_MODEL, compileAgents, failure, geminiModel, GEMINI_MODEL, groqModel, agentNames, builtinRoles, rolePattern } from './lib/jarvis-agents.mjs';
 import { createMemory, guidanceFor, historyFor, limits, openJarvisStore, sharedFor, validId } from './lib/jarvis-memory.mjs';
 import { INSTRUCTIONS_KEY, instructionsText } from './jarvis-instructions.mjs';
 import { guard, readBody } from './lib/jarvis-http.mjs';
@@ -16,7 +17,7 @@ import { mailActions } from './lib/jarvis-mail-actions.mjs';
 import { mailboxContext } from './lib/jarvis-mail.mjs';
 import { summarize, validatePlan } from './lib/jarvis-sandbox.mjs';
 import { json } from './lib/http.mjs';
-import { compact } from './lib/groq.mjs';
+import { compact, groqModelName } from './lib/groq.mjs';
 import { report } from './lib/report.mjs';
 import { PRESETS } from './lib/alerts.mjs';
 import { createHash } from 'node:crypto';
@@ -40,11 +41,11 @@ function assistantRecord(result) {
 }
 
 export function createJarvisHandler({ env = process.env, fetchImpl = fetch, readSystems = systemContext, readMail = null, openStore = () => openJarvisStore(env), classifier } = {}) {
-  let running = false;
-  const primary = env.JARVIS_GROQ_MODEL?.trim() || JARVIS_MODEL;
+  const running = new Set(); // one task per person at a time, and a ceiling for the whole process
+  const primary = groqModelName(env.JARVIS_GROQ_MODEL);
   const backup = env.JARVIS_GROQ_BACKUP_MODEL?.trim();
   const log = modelLogger({ openStore });
-  const modelFetch = log.wrap(fetchImpl);
+  const modelFetch = log.wrap(withBackupKeys(fetchImpl, { env, openStore }));
   const transport = backup && backup !== primary ? createGroqFailover({ primary, backup, openStore, fetchImpl: modelFetch }) : modelFetch;
   return async function handler(request, context) {
     const { access, response } = await guard(request, { env, openStore });
@@ -196,8 +197,10 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     const geminiKey = env.GEMINI_API_KEY?.trim();
     const cfAccount = env.CLOUDFLARE_ACCOUNT_ID?.trim(), cfToken = env.CLOUDFLARE_AI_TOKEN?.trim();
     if (!key && !(role === 'gemini' && geminiKey) && !(role === 'cloudflare' && cfAccount && cfToken)) return json({ error: 'Set GROQ_API_KEY to use JARVIS agents.' }, 503);
-    if (running) return json({ error: 'JARVIS is processing another task. Retry shortly.' }, 429);
-    running = true;
+    const runner = chatIdentity || who.logKey;
+    if (running.has(runner)) return json({ error: 'JARVIS is processing another task. Retry shortly.' }, 429);
+    if (running.size >= 10) return json({ error: 'JARVIS is busy. Retry shortly.' }, 429);
+    running.add(runner);
     let modelMs = 0;
     try {
       const usage = { total: 0, calls: 0 };
@@ -286,7 +289,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     } catch (error) {
       return json({ error: error.agentStatus ? error.message : 'JARVIS could not complete the task. Check your provider settings and retry.' }, error.agentStatus || 502);
     } finally {
-      running = false;
+      running.delete(runner);
       if (modelMs) console.info('JARVIS model timing', { modelMs: Math.round(modelMs) });
       // Model log rows finish in the background. Netlify keeps the function alive for them with waitUntil.
       const flushed = log.flush(5000);

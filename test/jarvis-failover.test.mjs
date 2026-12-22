@@ -11,7 +11,7 @@ function fixture(respond) {
   let time = Date.parse('2026-11-19T20:00:00Z');
   const store = memoryAdapter(), waits = [], requests = [];
   const setup = () => createGroqFailover({
-    primary: 'openai/gpt-oss-20b', backup: 'openai/gpt-oss-120b', openStore: async () => store,
+    primary: 'openai/gpt-oss-safeguard-20b', backup: 'openai/gpt-oss-120b', openStore: async () => store,
     now: () => time, jitter: () => 0, wait: async ms => { waits.push(ms); time += ms; },
     fetchImpl: async (_, init) => {
       const body = JSON.parse(init.body);
@@ -20,15 +20,15 @@ function fixture(respond) {
       return respond(body);
     },
   });
-  const body = { model: 'openai/gpt-oss-20b', messages: [{ role: 'user', content: 'private fixture prompt' }], tools: [{ type: 'function' }] };
+  const body = { model: 'openai/gpt-oss-safeguard-20b', messages: [{ role: 'user', content: 'private fixture prompt' }], tools: [{ type: 'function' }] };
   const call = (route) => route('https://fixture.example', { body: JSON.stringify(body) });
   return { store, waits, requests, setup, call, advance: ms => { time += ms; }, body };
 }
-const view = async f => diagnosticView((await f.store.getWithMetadata(diagnosticKey)).data, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b');
+const view = async f => diagnosticView((await f.store.getWithMetadata(diagnosticKey)).data, 'openai/gpt-oss-safeguard-20b', 'openai/gpt-oss-120b');
 
 for (const status of [502, 503, 504]) {
   test('retry and fail over after HTTP ' + status, async () => {
-    const f = fixture(({ model }) => model === 'openai/gpt-oss-20b' ? bad(status) : success());
+    const f = fixture(({ model }) => model === 'openai/gpt-oss-safeguard-20b' ? bad(status) : success());
     assert.equal((await f.call(f.setup())).status, 200);
     assert.deepEqual(f.waits, [1000, 2000, 4000]);
     for (const request of f.requests) assert.deepEqual({ ...request, model: f.body.model }, f.body);
@@ -42,7 +42,7 @@ for (const status of [502, 503, 504]) {
 
 test('429 honors Retry-After and recovery survives creating a new transport', async () => {
   let recover = false;
-  const f = fixture(({ model }) => !recover && model === 'openai/gpt-oss-20b' ? bad(429, { 'Retry-After': '3' }) : success());
+  const f = fixture(({ model }) => !recover && model === 'openai/gpt-oss-safeguard-20b' ? bad(429, { 'Retry-After': '3' }) : success());
   assert.equal((await f.call(f.setup())).status, 200);
   assert.deepEqual(f.waits, [3000, 3000, 4000]);
   await f.call(f.setup());
@@ -57,11 +57,11 @@ test('429 honors Retry-After and recovery survives creating a new transport', as
 
 test('timeouts switch to the backup, and the diagnostic endpoint shows both failures with admin authentication', async () => {
   const f = fixture(({ model }) => {
-    if (model === 'openai/gpt-oss-20b') throw new DOMException('private detail', 'TimeoutError');
+    if (model === 'openai/gpt-oss-safeguard-20b') throw new DOMException('private detail', 'TimeoutError');
     return bad(503);
   });
   assert.equal((await f.call(f.setup())).status, 503);
-  const env = { DASHBOARD_KEY: 'fixture-dashboard-key', JARVIS_GROQ_MODEL: 'openai/gpt-oss-20b', JARVIS_GROQ_BACKUP_MODEL: 'openai/gpt-oss-120b' };
+  const env = { DASHBOARD_KEY: 'fixture-dashboard-key', JARVIS_GROQ_MODEL: 'openai/gpt-oss-safeguard-20b', JARVIS_GROQ_BACKUP_MODEL: 'openai/gpt-oss-120b' };
   const options = { env, openStore: async () => f.store };
   const url = 'https://fixture.example/api/jarvis-diagnostics';
   assert.equal((await diagnostics(new Request(url), options)).status, 401);
@@ -85,7 +85,7 @@ test('authentication and request errors stay on the primary with zero retries', 
 test('retries keep tool execution outside the model transport', async () => {
   const { groqModel } = await import('../netlify/functions/lib/jarvis-agents.mjs');
   const { mailActions } = await import('../netlify/functions/lib/jarvis-mail-actions.mjs');
-  const f = fixture(({ model }) => model === 'openai/gpt-oss-20b' ? bad(502) : Response.json({
+  const f = fixture(({ model }) => model === 'openai/gpt-oss-safeguard-20b' ? bad(502) : Response.json({
     choices: [{ message: { tool_calls: [{ type: 'function', function: {
       name: 'draft', arguments: JSON.stringify({ to: 'fixture@example.test', body: 'Example draft' }),
     } }] } }],

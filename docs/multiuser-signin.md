@@ -66,6 +66,7 @@ Admin opens **Person keys** in the dashboard settings (next to Jarvis behavior),
 
 - Stored: SHA-256 of the key only, in the Jarvis store (`config:keys`). Needs no redeploy. Max 5 active keys per person, 500 in all.
 - Identity: the key points at the person's directory record (`users`). Their GHL user id and Slack user id come from there, so Jose Desk tools act as them and nothing is held in the app. `whoami` shows `id, display, role, roles, ghlUserId, slackUserId, slackLinked, accounts, scopes`.
+- Limits: a key never gives more than the person has now. The admin role works only while the person is an administrator, and mail tools only while they have mailbox access. Both are checked on every request.
 - Roles: one or more of viewer, dispatcher, estimator, admin. Scopes are the union. Pick viewer or dispatcher or estimator for read-only use. No role except admin has `mail:read`, `mail:draft` or `desk:write`.
 - Revoke: **Revoke** next to the key. Takes effect on the next request. Deactivating the person in the users list also stops all their keys (up to 60 seconds, the directory cache).
 - Who may make keys: same rule as editing users. A named admin once the directory has people. The shared dashboard key only works while the directory is empty or `A2Z_LEGACY_SHARED_KEY=1`.

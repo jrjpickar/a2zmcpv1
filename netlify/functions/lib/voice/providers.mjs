@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, groqReasoningOptions } from '../groq.mjs';
+import { groqModelName, groqReasoningOptions } from '../groq.mjs';
 import { fault, limit } from './state.mjs';
 
 export async function readBody(request, maximum) {
@@ -54,7 +54,7 @@ export function ttsConfig(env) {
 
 export function reasoningProviders(env) {
   // Jose speaks through Groq openai/gpt-oss-120b. VOICE_GROQ_MODEL pins Jose alone; GROQ_MODEL is shared with the mail and report summaries.
-  const groq = env.VOICE_GROQ_MODEL?.trim() || env.GROQ_MODEL?.trim() || DEFAULT_MODEL;
+  const groq = groqModelName(env.VOICE_GROQ_MODEL?.trim() || env.GROQ_MODEL);
   return [
     ['groq', env.GROQ_API_KEY, groq, 'https://api.groq.com/openai/v1/chat/completions', groqReasoningOptions(groq)],
     ['gemini', env.GEMINI_API_KEY, env.VOICE_GEMINI_MODEL, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {}],

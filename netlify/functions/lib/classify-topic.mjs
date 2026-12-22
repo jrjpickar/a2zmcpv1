@@ -1,14 +1,16 @@
+import { withBackupKeys } from './groq-vault.mjs';
+import { DEFAULT_MODEL } from './groq.mjs';
 import { topicFor, starterTopics } from '../../../public/topic-rules.mjs';
 
 export async function classifyTopic(text, { env = process.env, fetchImpl = fetch } = {}) {
   const deterministic = topicFor(text);
   if (deterministic !== 'General' || !env.GROQ_API_KEY || env.DATA_MODE === 'sample') return deterministic;
   try {
-    const response = await fetchImpl('https://api.groq.com/openai/v1/chat/completions', {
+    const response = await withBackupKeys(fetchImpl, { env })('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3500),
       headers: { Authorization: 'Bearer ' + env.GROQ_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'openai/gpt-oss-20b', temperature: 0, max_completion_tokens: 256, reasoning_effort: 'low',
+        model: DEFAULT_MODEL, temperature: 0, max_completion_tokens: 256, reasoning_effort: 'low',
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: 'Classify the chat title. Return {"topic":"label","confidence":0.0}. Prefer one of ' +

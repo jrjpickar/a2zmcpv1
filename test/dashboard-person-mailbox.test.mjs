@@ -134,7 +134,8 @@ test('no mailbox, a failed lookup or a wrong reply shows nothing, says why, and 
     if (!reads) assert.equal(w.calls.length, 0);
   };
   await check(world(), 'g-cy', /no email/, false);
-  await check(world({ ghl: () => new Response('', { status: 401 }) }), 'g-ana', /could not be looked up/, false);
+  await check(world({ ghl: () => new Response('', { status: 401 }) }), 'g-ana', /users\.readonly/, false);
+  await check(world({ ghl: () => new Response('', { status: 503 }) }), 'g-ana', /could not be looked up/, false);
   await check(world({ extra: { GHL_PIT_TOKEN: '' } }), 'g-ana', /cannot be looked up/, false);
   await check(world({ echo: () => null }), 'g-ana', /did not confirm your mailbox/, true); // an older Inbox
   await check(world({ echo: () => 'benny@example.test' }), 'g-ana', /did not confirm your mailbox/, true);

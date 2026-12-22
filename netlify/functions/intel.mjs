@@ -3,6 +3,7 @@
 // GET  ?view=status | tools | memory&q= | knowledge&q= | documents&scope= | tasks | task&id= | audit | usage | dev | devtask&id= | artifact&id=
 // POST { op, ... } with op in: research, memory.add, memory.update, memory.delete, memory.purge, knowledge.ingest, knowledge.delete,
 //      knowledge.sync, tool.run, tool.approve, dev.create, dev.cancel
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { json } from './lib/http.mjs';
 import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { boundedText } from './lib/worker-auth.mjs';
@@ -27,7 +28,7 @@ export function createIntelHandler({ env = process.env, fetchImpl = fetch, openS
     let store;
     try { store = await openStore(); } catch { return json({ error: 'JARVIS storage is unavailable.' }, 503); }
     const logger = modelLogger({ openStore: async () => store });
-    const intel = createIntel({ env, fetchImpl: logger.wrap(fetchImpl), store, readLive: live });
+    const intel = createIntel({ env, fetchImpl: logger.wrap(withBackupKeys(fetchImpl, { env, openStore })), store, readLive: live });
     const done = async (body, status = 200) => { await logger.flush(800); return json(body, status); };
     const fail = (error, fallback = 'The request failed.') => json({ error: error?.status ? error.message : fallback }, error?.status >= 400 && error?.status < 600 ? error.status : 502);
 

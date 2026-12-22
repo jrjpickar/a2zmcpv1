@@ -1,3 +1,4 @@
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { voice } from './voice.mjs';
 import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
@@ -21,7 +22,7 @@ export default async (request, context = {}) => {
     const result = await report({ preset: body.preset || 'mtd' }, env);
     const alerts = await loadSettings(alertSettingsStore).then(s => evaluate(s, { env })).then(r => r.alerts).catch(() => []);
     const log = modelLogger({ openStore: context.openStore || (() => openJarvisStore(env)) });
-    const ai = await ask({ question: body.question, result, alerts, env, fetchImpl: log.wrap(fetchImpl) });
+    const ai = await ask({ question: body.question, result, alerts, env, fetchImpl: log.wrap(withBackupKeys(fetchImpl, { env, openStore: context.openStore })) });
     const flushed = log.flush(5000);
     if (typeof context.waitUntil === 'function') context.waitUntil(flushed);
     if (!ai.configured) return json({ configured: false, answer: null, signals: result.signals, note: 'GROQ_API_KEY is not set. Showing rule-based signals.' });

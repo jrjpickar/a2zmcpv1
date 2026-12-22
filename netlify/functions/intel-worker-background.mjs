@@ -1,5 +1,6 @@
 // Netlify background function (up to 15 minutes): deep research tasks and GitHub repo indexing queued by /api/intel.
 // Only accepts work signed with DASHBOARD_KEY by /api/intel. With INTEL_WORKER_ON=vm the VM worker handles the queue instead.
+import { withBackupKeys } from './lib/groq-vault.mjs';
 import { acceptsWorker, boundedText, claimDelivery } from './lib/worker-auth.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
@@ -12,7 +13,7 @@ export function createIntelWorker({ env = process.env, fetchImpl = fetch, openSt
   return async function work(payload) {
     const store = await openStore();
     const logger = modelLogger({ openStore: async () => store });
-    const intel = createIntel({ env: { ...env, MODEL_TIMEOUT_MS: env.MODEL_TIMEOUT_MS || '20000' }, fetchImpl: logger.wrap(fetchImpl), store,
+    const intel = createIntel({ env: { ...env, MODEL_TIMEOUT_MS: env.MODEL_TIMEOUT_MS || '20000' }, fetchImpl: logger.wrap(withBackupKeys(fetchImpl, { env, openStore })), store,
       readLive: async filters => compact(await buildReport(filters || { preset: '30d' }, env)) });
     try {
       if (payload.taskId) return await intel.processQueued(payload.taskId);

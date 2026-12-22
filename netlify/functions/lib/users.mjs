@@ -16,6 +16,10 @@ const FIELDS = new Set(['uid', 'name', 'ghlUserId', 'slackUserId', 'deskAdmin', 
 const TTL = 5000;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
+// May this person open the app and see company numbers? An admin has to grant it: the 'dashboard' role ("Can open the app"), or a
+// permission that needs the app (admin, mailbox, Desk write). Being listed is not enough: a HighLevel import adds people with none of these.
+export const canOpenApp = person => Boolean(person?.active && (person.deskAdmin || ['dashboard', 'admin', 'mailbox'].some(role => person.roles.includes(role))));
+
 export function newUid(bytes = randomBytes(10)) {
   return 'u_' + [...bytes.subarray(0, 10)].map(byte => BASE32[byte & 31]).join('');
 }

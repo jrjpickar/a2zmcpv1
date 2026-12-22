@@ -52,12 +52,15 @@ Marketplace custom page (staff sign-in):
 - [ ] `GHL_MARKETPLACE_MAIL_USERS` (N): users who can also see mail.
 - [ ] `GHL_MARKETPLACE_ADMIN_USERS` (N): users who can also see alerts, diagnostics and the Jose team in the city.
 
+- [ ] `A2Z_OWNER_GHL_USER_ID` (N, VM): the owner's HighLevel user ID (shown in Alerts > Users and access). Only this person, signed in through HighLevel and still an administrator, sees **Backup Groq keys**. Not set: nobody does.
+- [ ] Once users are saved in Users and access, that list decides who can open the app. A person needs **Can open this app**, Administrator, Mailbox access or Desk write. A person who was only imported from HighLevel is refused. `GHL_MARKETPLACE_ALLOWED_USERS` counts only until an admin saves that person.
+
 ## 4. Mail district
 
 Set these on both Email Inbox and Operations, then redeploy the Inbox first.
 - [ ] `MCP_COMMAND_CENTER_TOKEN` (N, VM): counts only.
 - [ ] `MCP_MAIL_TOKEN` (N, VM): read mail.
-- [ ] Per-person mail: a person key (admin-made `a2z_...` key, or an `MCP_TOKENS` entry with a `ghlUserId`) reads and drafts only in that person's own mailbox: the email of their HighLevel user (needs `GHL_PIT_TOKEN`). The mailbox must be active in Inbox Team access with its password saved. `MCP_KEY` and `DONUT_KEY` keep the default mailbox. People signed in through HighLevel or a linked Slack user follow the same rule on the dashboard, in the agents and on calls (needs `MCP_COMMAND_CENTER_TOKEN` and an Inbox whose `/api/mcp/command-center` honors `X-A2Z-Mailbox`). Deploy the Email Inbox change first: an Inbox that does not echo `X-A2Z-Mailbox` is refused for person keys, so nothing from the default mailbox is shown.
+- [ ] Per-person mail: a person key (admin-made `a2z_...` key, or an `MCP_TOKENS` entry with a `ghlUserId`) reads and drafts only in that person's own mailbox: the email of their HighLevel user (needs `GHL_PIT_TOKEN` with the `users.readonly` scope). The mailbox must be active in Inbox Team access with its password saved. `MCP_KEY` and `DONUT_KEY` keep the default mailbox. People signed in through HighLevel or a linked Slack user follow the same rule on the dashboard, in the agents and on calls (needs `MCP_COMMAND_CENTER_TOKEN` and an Inbox whose `/api/mcp/command-center` honors `X-A2Z-Mailbox`). Deploy the Email Inbox change first: an Inbox that does not echo `X-A2Z-Mailbox` is refused for person keys, so nothing from the default mailbox is shown.
 - [ ] `MCP_MAIL_DRAFT_TOKEN` (N, VM): create drafts.
 - [ ] `EMAIL_MCP_URL`, `EMAIL_MCP_API_KEY`, `EMAIL_MCP_WRITE_API_KEY` (N): JARVIS email tools.
 - [ ] `JARVIS_EMAIL_URL`, `JARVIS_EMAIL_SYNC` (`off` turns it off), `JARVIS_EMAIL_PAGES` (N): optional.
@@ -94,6 +97,8 @@ Models and limits (optional; the code sets defaults and caps):
 ## 6. AI providers
 
 - [ ] `GROQ_API_KEY` (N, VM): summaries, JARVIS and voice. `GROQ_MODEL`, `GROQ_MAX_TOKENS` are optional.
+- [ ] Groq model: `openai/gpt-oss-120b` everywhere. A blank value or the old `openai/gpt-oss-20b` in `GROQ_MODEL`, `VOICE_GROQ_MODEL`, `JARVIS_GROQ_MODEL` or `INTEL_GROQ_LARGE_MODEL` also means 120b. Any other value wins.
+- [ ] `A2Z_VAULT_KEY` (N, VM): secret, 64 hex characters (`openssl rand -hex 32`). Seals the backup Groq keys the owner adds on the Alerts page. Same value on Netlify and the VM when they share Supabase. If it is lost or changed, saved backup keys cannot be read: remove them and add them again. Backup keys take over when Groq refuses, limits or fails the main `GROQ_API_KEY`, which must stay set. Keys from the same Groq organization share its limits, so use another organization for more capacity.
 - [ ] `VOICE_GROQ_MODEL` (N, VM): the voice model. Wins over `GROQ_MODEL`. Default `openai/gpt-oss-120b`.
 - [ ] `JARVIS_GROQ_MODEL`, `JARVIS_GROQ_BACKUP_MODEL` (N): optional. The chat default is `openai/gpt-oss-120b`; a set value wins.
 - [ ] `SLACK_REVIEW_CHANNEL` (N or VM): optional. Channel ID for the Monday call review. Unset means no post. Uses `SLACK_BOT_TOKEN`.

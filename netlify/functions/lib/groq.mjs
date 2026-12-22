@@ -1,6 +1,8 @@
 // One Groq chat completion over aggregate metrics. No crew names, phones or contact data are sent.
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+// The one place that decides the Groq model. Blank, or the retired 20b default, means 120b. Any other value set on purpose wins.
+export const groqModelName = value => { const name = value?.trim(); return !name || name === 'openai/gpt-oss-20b' ? DEFAULT_MODEL : name; };
 export function groqReasoningOptions(model) {
   return /^openai\/gpt-oss-(?:20b|120b)$/.test(model) ? { reasoning_effort: 'low', include_reasoning: false } : {};
 }
@@ -37,7 +39,7 @@ export async function ask({ question, result, alerts = [], env = process.env, fe
   const key = env.GROQ_API_KEY;
   if (!key) return { configured: false, answer: null };
   const q = String(question || '').trim().slice(0, 600) || OVERVIEW;
-  const model = env.GROQ_MODEL || DEFAULT_MODEL;
+  const model = groqModelName(env.GROQ_MODEL);
   const context = JSON.stringify(compact(result, alerts));
   const cacheKey = q.toLowerCase() + '|' + context;
   const hit = answers.get(cacheKey);

@@ -3,7 +3,7 @@ import { guard, readBody } from './lib/jarvis-http.mjs';
 import { resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
-import { parseUsers, initialUsers } from './lib/users.mjs';
+import { canOpenApp, parseUsers, initialUsers } from './lib/users.mjs';
 import { behaviorHistory, configKeys, saveBehavior } from './lib/behavior.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env) } = {}) => {
@@ -35,9 +35,11 @@ export default async (request, { env = process.env, openStore = () => openJarvis
     history.users.editorUsers = users;
     if (!history.users.version) history.users.initial = users;
     const legacyAdmin = new Set(String(env.GHL_MARKETPLACE_ADMIN_USERS || '').split(',').map(value => value.trim()));
+    const legacyOpen = new Set(String(env.GHL_MARKETPLACE_ALLOWED_USERS || '').split(',').map(value => value.trim()));
     const legacyMail = new Set(String(env.GHL_MARKETPLACE_MAIL_USERS || '').split(',').map(value => value.trim()));
     history.users.permissions = Object.fromEntries(Object.entries(users).map(([uid, user]) => [uid, {
       admin: user.roles?.includes('admin') || (!user.accessManaged && legacyAdmin.has(user.ghlUserId)),
+      dashboard: canOpenApp(user) || (!user.accessManaged && legacyOpen.has(user.ghlUserId)),
       mailbox: user.roles?.includes('mailbox') || (!user.accessManaged && legacyMail.has(user.ghlUserId)),
     }]));
     return json(history);
