@@ -254,6 +254,7 @@ const bookFields = {
   reportEndDate: day, reportEndTime: { type: 'string', pattern: '^\\d{2}:\\d{2}$' }, paymentTerms: { type: 'string', enum: PAYMENT_TERMS },
   crewSize: { type: 'integer', minimum: 1, maximum: 30 }, monetaryValue: { type: 'number', minimum: 0, description: 'Job value in dollars' },
   scopeOfWork: { type: 'string', maxLength: 2000 }, assignedUserId: { type: 'string', maxLength: 100, description: 'GHL user id from ops_users. Defaults to the signed-in person.' },
+  toolsRequired: { type: 'array', items: string }, nightWork: { type: 'boolean' },
 };
 const bookRequired = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndTime', 'paymentTerms', 'crewSize', 'monetaryValue'];
 const jobIdArg = { type: 'string', pattern: '^[A-Za-z0-9]{10,40}$', maxLength: 40, description: 'GHL opportunity id of the job' };

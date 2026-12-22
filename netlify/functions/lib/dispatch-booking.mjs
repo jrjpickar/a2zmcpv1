@@ -13,7 +13,7 @@ import { ExposedError, MissingConfiguration } from './http.mjs';
 
 export const PAYMENT_TERMS = ['net-1', 'net-7', 'net-30', 'net-45', 'net-60'];
 const FIELDS = ['firstName', 'lastName', 'clientPhone', 'jobAddress', 'reportDate', 'reportTime', 'reportEndDate', 'reportEndTime',
-  'paymentTerms', 'crewSize', 'monetaryValue', 'scopeOfWork', 'assignedUserId'];
+  'paymentTerms', 'crewSize', 'monetaryValue', 'scopeOfWork', 'assignedUserId', 'toolsRequired', 'nightWork'];
 const CONFIRMS = ['confirmValue', 'confirmDate', 'confirmDuplicate'];
 const sha = value => createHash('sha256').update(value).digest('hex');
 const pacificYmd = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -54,6 +54,9 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
   const reportEndTime = hm(args.reportEndTime, 'reportEndTime');
   if (reportEndDate + 'T' + reportEndTime <= reportDate + 'T' + reportTime) throw new RangeError('The end must be after the start');
   if (args.assignedUserId !== undefined && (typeof args.assignedUserId !== 'string' || !/^[\w-]{1,100}$/.test(args.assignedUserId.trim()))) throw new RangeError('assignedUserId must be a GHL user id (letters, digits, - or _)');
+  if (args.nightWork !== undefined && typeof args.nightWork !== 'boolean') throw new RangeError('nightWork must be true or false');
+  const tools = args.toolsRequired ?? [];
+  if (!Array.isArray(tools) || tools.length > 60) throw new RangeError('toolsRequired must be a list of up to 60');
   const assignedUserId = args.assignedUserId?.trim() || user?.ghlUserId || '';
   if (!assignedUserId) throw new RangeError('assignedUserId is required (a GHL user id from ops_users) when the signed-in person has no linked GHL user');
   return {
@@ -61,6 +64,7 @@ export function cleanBooking(args, user, { allowConfirms = false } = {}) {
     jobAddress: text(args.jobAddress, 'jobAddress', 200), reportDate, reportTime, reportEndDate, reportEndTime,
     paymentTerms: args.paymentTerms, crewSize: crew, monetaryValue: value ?? null,
     scopeOfWork: args.scopeOfWork === undefined ? '' : text(args.scopeOfWork, 'scopeOfWork', 2000), assignedUserId,
+    toolsRequired: tools.map(tool => text(tool, 'toolsRequired', 80)), nightWork: args.nightWork === true,
   };
 }
 
@@ -118,7 +122,7 @@ export async function dispatchBookConfirm(args, env, { user, fetchImpl = fetch, 
   const payload = {
     action: 'create', requestId: 'mcp-' + token, jobType: 'hourly', ...booking,
     clientName: booking.firstName + ' ' + booking.lastName, assignedUserName: user.display || '', bookedBy: user.display || user.id,
-    toolsRequired: [], nightWork: false, ...confirms,
+    ...confirms,
   };
   let response, data;
   try {

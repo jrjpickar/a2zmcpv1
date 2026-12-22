@@ -50,10 +50,21 @@ test('confirm: off without MCP_SEND, refuses a wrong token and unconfirmed warni
   assert.equal(seen[0].init.headers.authorization, 'Bearer write-token-sample');
   const sent = JSON.parse(seen[0].init.body);
   assert.equal(sent.action, 'create'); assert.equal(sent.jobType, 'hourly'); assert.equal(sent.clientPhone, '+15552345678');
+  assert.deepEqual([sent.toolsRequired, sent.nightWork], [[], false]);
   assert.equal(sent.requestId, 'mcp-' + token); assert.ok(!('pipelineId' in sent));
   assert.deepEqual({ ok: out.ok, written: out.written, jobId: out.jobId, ownerAssignment: out.ownerAssignment }, { ok: true, written: true, jobId: JOB, ownerAssignment: 'ok' });
   const text = JSON.stringify([out, notes]);
   for (const leak of ['2345678', '234-5678', 'Sample', 'Test St', 'write-token']) assert.ok(!text.includes(leak), 'leaked ' + leak);
+});
+
+test('tools and night work reach the board and are bound by the token', async () => {
+  const night = { ...args, reportTime: '19:00', reportEndDate: '2026-12-21', reportEndTime: '03:00', nightWork: true, toolsRequired: ['Jackhammer'] };
+  const token = dispatchBookPreview(night, env, { user, now: NOW }).confirmToken;
+  await assert.rejects(dispatchBookConfirm({ ...night, toolsRequired: [], confirmToken: token }, env, { user, now: NOW }), /confirmToken/);
+  let sent;
+  await dispatchBookConfirm({ ...night, confirmToken: token }, env, { user, now: NOW, fetchImpl: async (url, init) => { sent = JSON.parse(init.body); return Response.json({ opportunityId: JOB }); } });
+  assert.deepEqual([sent.toolsRequired, sent.nightWork], [['Jackhammer'], true]);
+  assert.throws(() => dispatchBookPreview({ ...args, toolsRequired: 'saw' }, env, { user, now: NOW }), /toolsRequired/);
 });
 
 test('confirm: board 428 and failures are passed on in plain words; a network failure says retry is safe', async () => {

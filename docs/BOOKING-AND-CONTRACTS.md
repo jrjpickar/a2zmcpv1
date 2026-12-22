@@ -39,3 +39,11 @@ Result: `{ ok, written: true, kind: "labor", jobId|null, duplicate, ownerAssignm
 - Storage is the Estimating Desk's: `contract-docs` function, Backblaze B2 presigned PUT, metadata in Blobs store `a2z-contract-docs`. PDF and .docx only, 1 byte to 50 MB.
 - Upload only stores and links the file. Nothing is sent to the client or attached in GHL or on the Desk job.
 - The page's CSP allows `connect-src https://*.backblazeb2.com`. The B2 bucket needs a CORS rule that allows `PUT` from the MCP site origin.
+
+## Schedule a won contract job
+Same order as the board: project details, then times, then Project Schedule. The job already exists in GHL, so nothing here creates an opportunity.
+- `ops_won_jobs` (scope `ops:read`): won contract jobs (newest 50), with `done: { details, times, schedule }` and the `next` step.
+- `dispatch_won_job { jobId }` (scope `ops:dispatch:write`, read only): the saved details, times and schedule, plus `jobVersion` and `scheduleVersion`.
+- `dispatch_schedule_preview` then `dispatch_schedule_confirm` (scope `ops:dispatch:write`): one `step` at a time. `version` is `jobVersion` for `details` and `times`, `scheduleVersion` for `schedule`. An old version is refused (409). `send: true` on the `schedule` step also sends the PDF to Slack.
+- Needs `MCP_SEND=on`, `DISPATCH_WRITE_TOKEN`, `DISPATCH_EXPORT_KEY` and the core database. The `estimator` role does not hold `ops:dispatch:write`.
+- Hourly booking also takes optional `toolsRequired` (list) and `nightWork` (true or false).
