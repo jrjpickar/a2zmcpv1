@@ -8,7 +8,16 @@ browser in HighLevel -> Netlify /api/ask (session check) -> Cloudflare Access ->
 
 The browser never gets this address or its keys. If this service is slow, full or down, Netlify uses Groq (only with `VOICE_GROQ_STT_APPROVED=1`), then the page uses the browser's recognition, then typing.
 
-**Status: not installed and not measured.** Do not set `VOICE_WHISPER_URL` until the speed test below passes on the VM.
+**Status: failed the speed test on the current VM. Not installed.** Use Groq (`VOICE_GROQ_STT_APPROVED=1`) and leave `VOICE_WHISPER_URL` empty. Test again only on a bigger VM.
+
+Measured 2026-12-21 on the `e2-medium`, 5 second clips, 1.5 CPU and 1 GB cap:
+
+| Model | p50 | p95 (limit 1500 ms) | Key words heard (need 90%) | Result |
+| --- | --- | --- | --- | --- |
+| `base.en` | 3203 ms | 5460 ms | 14 of 15 | too slow |
+| `tiny.en` | 1240 ms | 1401 ms | 12 of 15, missed Peachtree, Harbor Plaza, Roswell | not accurate enough |
+
+The MCP app's health check stayed at a 2 ms median in both runs, 5 ms at worst during them.
 
 ## What it does
 
@@ -22,7 +31,7 @@ The browser never gets this address or its keys. If this service is slow, full o
 
 ## 1. Speed test on the VM (needs approval)
 
-The VM is an `e2-medium`: 2 shared CPUs and 4 GB. It failed the text-to-speech speed test, so this may fail too.
+The VM is an `e2-medium`: 2 shared CPUs and 4 GB. It failed this test and the text-to-speech one. These steps are for a bigger VM.
 
 On a Mac, make the clips. They use computer voices and invented names:
 
