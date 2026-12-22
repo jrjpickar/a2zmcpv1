@@ -11,12 +11,13 @@
 //     stage      status text: complete/completed/closed/done/finished -> 3, on site/arrived/started/in progress -> 2, en route/traveling -> 1,
 //                empty status or scheduled/booked/confirmed/dispatched/pending -> 0. Negations ("not started", "incomplete") are not matched.
 //                Any other status text is NOT forced to a stage: the job is left out of `jobs` and listed in `unmapped` { id, status }.
-//                (the export has no dedicated en-route or on-site field; stages 1 and 2 appear only when status text says so.
+//                A job with people on the Field App clock right now (clockedIn) is 2 on today's board.
+//                (the export has no en-route field; stage 1 appears only when status text says so.
 //                 The Dispatch board source is not in this workspace, so these names are checked against metrics.mjs and fixtures only.)
 //     date       Pacific day (America/Los_Angeles), default today. A job shows on every day from reportDate to reportEndDate.
 //                Jobs with no date are counted in skipped.undated, cancelled jobs in skipped.cancelled. Neither is listed.
 //     site       { area, lat, lng } only when the job carries numeric lat/lng (lat|latitude, lng|lon|longitude, or site.*); else null.
-//                Nothing geocodes an address here, so most jobs are null today.
+//                Nothing geocodes an address here: the Dispatch board looks up each job's address and exports the pin.
 //   ops_estimating_pipeline   source: core database (core_api.jobs, open jobs), owners from the GHL users API
 //     id         job_id
 //     name       name
@@ -136,14 +137,17 @@ const stageOf = status => {
   return null;
 };
 const timeOf = job => { const t = String(job.reportTime || '').trim(); return /^\d{1,2}:\d{2}/.test(t) ? t : null; };
+// City from "123 Main St, Irvine, CA 92618". null when the address has no city part.
+const cityOf = address => { const part = String(address || '').split(',')[1]?.trim(); return part && /^[A-Za-z][A-Za-z .'-]{2,40}$/.test(part) ? part : null; };
 export function siteOf(job) {
   const src = job.site && typeof job.site === 'object' ? job.site : job;
   const lat = finite(src.lat ?? src.latitude), lng = finite(src.lng ?? src.lon ?? src.longitude);
   if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
-  return { area: text(src.area) || text(job.area) || text(src.city) || null, lat, lng };
+  return { area: text(src.area) || text(job.area) || text(src.city) || cityOf(job.jobAddress), lat, lng };
 }
 
-export function mapDispatchJobs(data, date) {
+// today: the Pacific day now. clockedIn (people on the Field App clock at the job right now) only means On site for today's board.
+export function mapDispatchJobs(data, date, today = null) {
   const jobs = [], cancelled = [], unmapped = [];
   let undated = 0;
   for (const job of boardJobs(data)) {
@@ -153,7 +157,8 @@ export function mapDispatchJobs(data, date) {
     if (date < start || date > (end < start ? start : end)) continue;
     if (job.active === false || /cancel/i.test(String(job.status || ''))) { cancelled.push(String(job.jobId)); continue; }
     const status = job.status || job.stage;
-    const stage = stageOf(status);
+    let stage = stageOf(status);
+    if (stage !== null && stage < 2 && date === today && finite(job.clockedIn) > 0) stage = 2;
     if (stage === null) { unmapped.push({ id: String(job.jobId), status: text(status) }); continue; }
     const crew = crewOf(job).map(member => text(member?.name || member?.fullName) || null).filter(Boolean);
     jobs.push({ id: String(job.jobId), name: text(jobLabel(job)), time: timeOf(job), crew: crew.length ? crew.join(', ') : null,
@@ -168,7 +173,7 @@ export async function opsDispatchJobs(args, env, { fetchImpl = fetch, now = Date
   if (typeof date !== 'string' || day(date) !== date) throw new RangeError('date must be YYYY-MM-DD');
   try {
     const data = await exportFeed(env, 'DISPATCH', ['jobs'], AbortSignal.timeout(12000), fetchImpl);
-    return wrap('dispatch-export', mapDispatchJobs(data, date), data.serverTime ?? data.generatedAt ?? null, now);
+    return wrap('dispatch-export', mapDispatchJobs(data, date, day(new Date(now).toISOString())), data.serverTime ?? data.generatedAt ?? null, now);
   } catch (error) { throw fail('Dispatch export', error); }
 }
 
