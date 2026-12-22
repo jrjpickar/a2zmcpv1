@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { groqModelName, groqReasoningOptions } from '../groq.mjs';
 import { fault, limit } from './state.mjs';
 
@@ -32,7 +33,7 @@ export function speechModes(env) {
 }
 
 export { isNoiseTranscript } from '../../../../public/voice-noise.mjs';
-import { speechChunks } from '../../../../public/kokoro-tts.mjs';
+import { shortPieces } from '../../../../public/kokoro-tts.mjs';
 
 // In-browser Kokoro voice (public/kokoro-tts.mjs). VOICE_KOKORO_VOICE, for example am_michael. Optional VOICE_KOKORO_DTYPE, VOICE_KOKORO_DEVICE.
 export function kokoroConfig(env) {
@@ -48,8 +49,19 @@ export function kokoroConfig(env) {
 // Server-side speech: VOICE_TTS_URL is the local text-to-speech service, VOICE_TTS_STREAM=1 turns on sentence-by-sentence
 // audio events. Without the stream flag the voice page behaves exactly as before.
 export const ttsStreaming = env => env.VOICE_TTS_STREAM === '1' && Boolean(env.VOICE_TTS_URL);
+// The office Mac's Kokoro over Tailscale (public/voice-tailnet.mjs). The page calls it directly, so this server sends only
+// its address and a pass that ends with the call. Kokoro in the browser is the fallback.
+const tailnetVoice = env => /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(env.VOICE_TAILNET_URL || '') && (env.VOICE_TAILNET_SECRET || '').length >= 32;
 export function ttsConfig(env) {
-  return ttsStreaming(env) ? { engine: 'server', stream: true } : kokoroConfig(env);
+  if (ttsStreaming(env)) return { engine: 'server', stream: true };
+  const kokoro = kokoroConfig(env);
+  return tailnetVoice(env) ? { ...(kokoro || { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'wasm' }), tailnet: env.VOICE_TAILNET_URL } : kokoro;
+}
+// One minute past the call, so the last answer can finish. It names no one.
+export function voicePass(env, expires) {
+  if (ttsStreaming(env) || !tailnetVoice(env)) return {};
+  const payload = (expires + 60000) + '.' + randomBytes(12).toString('base64url');
+  return { ttsPass: payload + '.' + createHmac('sha256', env.VOICE_TAILNET_SECRET).update('a2z-tailnet-voice-v1.' + payload).digest('base64url') };
 }
 
 export function reasoningProviders(env) {
@@ -260,13 +272,7 @@ export async function synthesize(ctx, text) {
 // sent, so audio starts quickly and does not gap. A failed piece ends the reply there; nothing is skipped mid-sentence.
 // Returns { sent, complete }.
 export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
-  const pieces = speechChunks(text).flatMap(chunk => {
-    const words = chunk.split(' ');
-    const parts = [];
-    // Keep native CPU pieces small enough for the two-request look-ahead and provider timeout.
-    for (let i = 0; i < words.length; i += 8) parts.push(words.slice(i, i + 8).join(' '));
-    return parts;
-  }).slice(0, 40);
+  const pieces = shortPieces(text);
   const jobs = [];
   const start = i => {
     if (i < pieces.length) jobs[i] ??= synthesize(ctx, pieces[i]).catch(() => null);

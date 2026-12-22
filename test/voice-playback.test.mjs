@@ -6,7 +6,7 @@ import { createTurnJoiner } from '../public/voice-endpoint.mjs';
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 // Exercise the actual page controller with a small DOM/audio boundary, without downloading a model.
-async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }, { stt = [], recognition = true, micError = null } = {}) {
+async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }, { officeUp = true, stt = [], recognition = true, micError = null } = {}) {
   const source = (await readFile(new URL('../public/voice.js', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '').replace('export function mountVoice', 'function mountVoice');
   const elements = new Map();
@@ -32,8 +32,8 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
   const AudioWorkletNode = class { constructor() { this.port = { postMessage() {} }; worklets.push(this); } connect() { return this; } };
   const document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: element, createTextNode: value => value };
   const fakeJob = () => {
-    const { promise: done, resolve } = Promise.withResolvers();
-    return { done, pieces: [], stopped: false, ended: false, add(text) { this.pieces.push(text); },
+    const { promise: done, resolve, reject } = Promise.withResolvers();
+    return { done, fail: reject, pieces: [], stopped: false, ended: false, add(text) { this.pieces.push(text); },
       stop() { this.stopped = true; resolve(); }, end() { this.ended = true; resolve(); } };
   };
   const createKokoro = () => {
@@ -45,14 +45,16 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     engines.push(engine);
     return engine;
   };
+  const createTailnetVoice = () => Object.assign(createKokoro(), { where: ' (office Mac)', setPass(value) { this.pass = value; },
+    async preload() { if (!officeUp) throw new Error('unreachable'); } });
   const fetch = async (_url, options) => {
     const body = JSON.parse(options.body);
     requests.push(body);
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
-    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt, tts });
+    return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt, tts, ttsPass: 'test-pass' });
   };
-  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
+  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'createTailnetVoice', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
+    (window, document, fetch, createKokoro, createTailnetVoice, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
@@ -258,4 +260,47 @@ test('an ordinary failed turn or a blocked microphone does not change the speech
   t.after(() => none.call.unavailable());
   await none.start();
   assert.match(none.get('help').textContent, /voice input is not set up here/);
+});
+
+const office = { engine: 'kokoro', voice: 'am_michael', device: 'wasm', tailnet: 'https://mac.tail1.ts.net' };
+
+test('the office voice is used first and gets the pass from the call', async t => {
+  const p = await page(office);
+  t.after(() => p.call.unavailable());
+  await p.start();
+  assert.equal(p.engines.length, 1);
+  assert.equal(p.engines[0].pass, 'test-pass');
+  assert.match(p.get('status').textContent, /Voice ready/);
+  p.get('fastvoice').checked = true;
+  p.get('fastvoice').onchange();
+  p.get('fastvoice').checked = false;
+  p.get('fastvoice').onchange();
+  assert.equal(p.engines[1].pass, 'test-pass', 'a voice made during the call gets the pass too');
+});
+
+test('without Tailscale the page uses Kokoro in the browser, and tries the office again on the next call', async t => {
+  const p = await page(office, { officeUp: false });
+  t.after(() => p.call.unavailable());
+  assert.equal(p.engines.length, 2);
+  assert.equal(p.engines[0].disposed, true);
+  assert.equal(p.engines[1].where, undefined);
+  await p.start();
+  assert.equal(p.engines[2].where, ' (office Mac)');
+});
+
+test('an office failure before any sound speaks once with browser Kokoro, not the system voice', async t => {
+  const p = await page(office);
+  t.after(() => p.call.unavailable());
+  await p.start();
+  await p.send();
+  p.emit({ type: 'sentence', text: 'Cash is healthy.' });
+  await flush();
+  p.engines[0].jobs[0].fail(new Error('down'));
+  await flush();
+  p.emit({ type: 'result', answer: 'Cash is healthy.', transcript: 'What is our runway?', preset: 'mtd', timings: { sttMs: 0, mcpMs: 2, reasoningMs: 10 } });
+  p.finish();
+  await flush();
+  assert.equal(p.engines.length, 2);
+  assert.deepEqual(p.engines[1].jobs.map(job => job.pieces), [['Cash is healthy.']]);
+  assert.equal(p.utterances.length, 0);
 });

@@ -1,11 +1,14 @@
 """Private native Kokoro service: one warmed CPU model, bounded queue, no transcript logs."""
 import asyncio
+import base64
+import hashlib
 import hmac
 import os
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -13,6 +16,29 @@ from engine import SpeechEngine
 
 DEFAULT_VOICE = os.environ.get("TTS_VOICE", "am_michael")
 QUEUE_WAIT_SECONDS = 3.0
+
+
+PASS_MAX_MS = 20 * 60 * 1000
+
+
+def valid_pass(value, secret):
+    """A pass from the A2Z server: <expiry ms>.<nonce>.<signature>. It lets one call ask for speech and nothing else."""
+    parts = value.split(".")
+    if len(secret) < 32 or len(value) > 200 or len(parts) != 3 or not value.isascii() or not parts[0].isdigit():
+        return False
+    payload = parts[0] + "." + parts[1]
+    digest = hmac.new(secret.encode(), ("a2z-tailnet-voice-v1." + payload).encode(), hashlib.sha256).digest()
+    expected = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    left = int(parts[0]) - time.time() * 1000
+    return hmac.compare_digest(parts[2], expected) and 0 < left <= PASS_MAX_MS
+
+
+def authorized(authorization):
+    key, secret = os.environ.get("TTS_KEY", ""), os.environ.get("TTS_PASS_SECRET", "")
+    if not key and not secret:
+        return True
+    token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
+    return bool(key and hmac.compare_digest(token.encode(), key.encode())) or valid_pass(token, secret)
 
 
 class Speak(BaseModel):
@@ -35,6 +61,10 @@ def create_app(engine_factory=None):
             app.state.ready = False
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # Only the call page may read replies from a browser. The pass, not this, is what grants access.
+    if origin := os.environ.get("TTS_ALLOW_ORIGIN", ""):
+        app.add_middleware(CORSMiddleware, allow_origins=[origin], allow_methods=["GET", "POST"],
+                           allow_headers=["Authorization", "Content-Type"], max_age=600)
 
     @app.get("/health")
     async def health():
@@ -43,8 +73,7 @@ def create_app(engine_factory=None):
 
     @app.post("/")
     async def speak(body: Speak, request: Request, authorization: str = Header(default="")):
-        key = os.environ.get("TTS_KEY", "")
-        if key and not hmac.compare_digest(authorization, "Bearer " + key):
+        if not authorized(authorization):
             raise HTTPException(401, "Unauthorized")
         if not getattr(app.state, "ready", False):
             raise HTTPException(503, "Speech is warming up")

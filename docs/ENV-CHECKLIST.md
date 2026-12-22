@@ -85,6 +85,7 @@ Order: our speech service, then Groq, then the browser, then typing. Set each on
 
 Text to speech (optional; Kokoro in the browser is the default):
 - [ ] `VOICE_KOKORO_VOICE`, `VOICE_KOKORO_DTYPE`, `VOICE_KOKORO_DEVICE`.
+- [ ] `VOICE_TAILNET_URL`, `VOICE_TAILNET_SECRET` (N): the office Mac's Kokoro over Tailscale, for calls inside HighLevel. See [TAILNET-VOICE.md](TAILNET-VOICE.md).
 - [ ] `VOICE_TTS_URL`, `VOICE_TTS_KEY`: self-hosted TTS.
 - [ ] `VOICE_EXTERNAL_TTS_APPROVED`, `VOICE_EXTERNAL_TTS_URL`, `VOICE_EXTERNAL_TTS_KEY`: external TTS, only with approval.
 

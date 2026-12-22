@@ -30,6 +30,16 @@ export function speechChunks(text) {
   return chunks.filter(chunk => /[a-z0-9]/i.test(chunk));
 }
 
+// Eight words at most, so a CPU voice service answers each piece quickly.
+export function shortPieces(text) {
+  return speechChunks(text).flatMap(chunk => {
+    const words = chunk.split(' ');
+    const parts = [];
+    for (let i = 0; i < words.length; i += 8) parts.push(words.slice(i, i + 8).join(' '));
+    return parts;
+  }).slice(0, 40);
+}
+
 // Kokoro pads each piece with a little silence at both ends. Played back to back that becomes a noticeable pause
 // between sentences, so trim the quiet edges and keep a short margin so no word is clipped.
 export function trimSilence(samples, rate, { threshold = 0.01, lead = 0.02, tail = 0.06 } = {}) {
