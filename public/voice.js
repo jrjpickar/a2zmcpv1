@@ -1,4 +1,5 @@
 import { createKokoro } from './kokoro-tts.mjs';
+import { createTailnetVoice } from './voice-tailnet.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
 import { createTurnJoiner } from './voice-endpoint.mjs';
@@ -94,7 +95,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   try { get('fastvoice').checked = window.localStorage.getItem('a2z-voice-fast') === '1'; } catch { /* storage can be unavailable */ }
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
-  let voiceConfig = '', voiceState = '', configuredTts = null, closed = false;
+  let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '';
   // Presentation state. Every value here is set from a real call event, never from a timer.
   let failure = null, micIssue = '', hearing = false;
   // Speech choices that failed on this call. Order: server (our VM, then Groq), browser, typing. Pressing a mic button tries them again.
@@ -215,12 +216,13 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       kokoro?.dispose(); kokoro = null; voiceConfig = ''; voiceState = '';
       return;
     }
-    const signature = JSON.stringify(config);
+    const signature = JSON.stringify([config, tailnetDown]);
     if (kokoro && voiceConfig === signature) return;
     kokoro?.dispose();
     voiceConfig = signature;
     voiceState = 'Voice loading…';
-    const engine = kokoro = createKokoro(config);
+    const engine = kokoro = config.tailnet && !tailnetDown ? createTailnetVoice(config) : createKokoro(config);
+    engine.setPass?.(ttsPass);
     engine.preload().then(() => {
       if (kokoro !== engine || closed) return;
       voiceState = 'Voice ready';
@@ -228,9 +230,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       else if (!ready && !connection) status('Ready to connect · Voice ready');
     }).catch(() => {
       if (kokoro !== engine) return;
-      engine.dispose(); kokoro = null; voiceState = 'Using browser voice';
+      dropVoice(engine);
       if (ready && !pending && !playback) idle();
     });
+  }
+  // The office voice falls back to the same voice in the browser. Only when that fails too is the system voice used.
+  function dropVoice(engine) {
+    engine.dispose(); kokoro = null; voiceState = 'Using browser voice';
+    if (engine.where) { tailnetDown = true; prepareVoice(configuredTts); }
   }
   async function request(action, data = {}, { headers, signal, keepalive = false, onEvent } = {}) {
     const response = await fetch(action === 'turn' ? '/api/ask' : '/api/voice', {
@@ -354,7 +361,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
         void audioContext.resume().catch(() => {});
       }
+      tailnetDown = false;
       prepareVoice(response.tts);
+      ttsPass = response.ttsPass;
+      kokoro?.setPass?.(ttsPass);
       void kokoro?.unlock().catch(() => {});
       ready = true;
       idle();
@@ -380,7 +390,9 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       else idle();
       controls();
     }
+    let heard = false;
     const startTime = () => {
+      heard = true;
       get('timings').textContent += ' · First answer audio ' + Math.round(performance.now() - at) + ' ms';
       status('Speaking');
     };
@@ -407,19 +419,18 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       const job = engine.speak(result.answer, {
         onStart: () => { if (playback === owner) startTime(); },
         onChunk: ({ generationMs, audioMs }) => {
-          if (playback === owner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro \d+ ms \/ \d+ ms audio/g, '') + ' · Kokoro ' + generationMs + ' ms / ' + audioMs + ' ms audio';
+          if (playback === owner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro(?: \(office Mac\))? \d+ ms \/ \d+ ms audio/g, '') + ' · Kokoro' + (engine.where || '') + ' ' + generationMs + ' ms / ' + audioMs + ' ms audio';
         },
       });
       const owner = { stop: () => job.stop() };
       playback = owner;
       status('Preparing voice…');
       job.done.then(() => finished(owner), () => {
-        if (kokoro === engine) {
-          engine.dispose();
-          kokoro = null;
-        }
+        if (kokoro === engine) dropVoice(engine);
         if (playback !== owner) return;
+        if (engine.where && heard) return finished(owner, 'Reply ready · playback unavailable');
         playback = null;
+        if (engine.where) return speak(result, at);
         browserSpeech();
       });
       controls();
@@ -475,8 +486,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           get('timings').textContent = (completedResult ? get('timings').textContent + ' · ' : '') + 'First answer audio ' + firstSoundMs + ' ms';
         },
         onChunk({ generationMs, audioMs }) {
-          pieceTiming = 'Kokoro ' + generationMs + ' ms / ' + audioMs + ' ms audio';
-          if (completedResult && playback === sentenceOwner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro \d+ ms \/ \d+ ms audio/g, '') + ' · ' + pieceTiming;
+          pieceTiming = 'Kokoro' + (engine.where || '') + ' ' + generationMs + ' ms / ' + audioMs + ' ms audio';
+          if (completedResult && playback === sentenceOwner) get('timings').textContent = get('timings').textContent.replace(/ · Kokoro(?: \(office Mac\))? \d+ ms \/ \d+ ms audio/g, '') + ' · ' + pieceTiming;
         },
       });
       sentenceOwner = { stop: () => job.stop() };
@@ -489,7 +500,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         controls();
       }, () => {
         sentenceFailed = true;
-        if (kokoro === engine) { engine.dispose(); kokoro = null; voiceState = 'Using browser voice'; }
+        if (kokoro === engine) dropVoice(engine);
         if (playback === sentenceOwner) {
           playback = null;
           if (completedResult && !sentenceStarted && get('speak').checked) speak(completedResult, at);

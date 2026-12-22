@@ -5,7 +5,7 @@ import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess
 import { json } from './lib/http.mjs';
 import { signInMailbox } from './lib/caller-mailbox.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
-import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming } from './lib/voice/providers.mjs';
+import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
@@ -152,7 +152,7 @@ async function begin(request, body, env, store, openStore, directory) {
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
   void warmVoiceInstructions(env, openStore);
   await recordCall({ env, openStore }, { counts: { calls: 1 } });
-  return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env) });
+  return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
 }
 
 function turnInput(body) {
@@ -442,7 +442,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
       const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
-      return json({ expires, stt: speechModes(env), tts: ttsConfig(env) });
+      return json({ expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
     }
     if (body.action === 'feedback') {
       const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);

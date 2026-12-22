@@ -1,16 +1,16 @@
-// Gapless playback of streamed speech pieces (base64 wav or mp3). Pieces may arrive any time; they play in order.
+// Gapless playback of streamed speech pieces (wav or mp3, as base64 or an ArrayBuffer). Pieces may arrive any time; they play in order.
 export function createChunkPlayer({ context, onStart = () => {} }) {
   let next = 0, ended = false, stopped = false, started = false, chain = Promise.resolve(), pending = 0, finish;
   const sources = new Set();
   const done = new Promise(resolve => { finish = resolve; });
   const settle = () => { if ((ended || stopped) && !pending && !sources.size) finish(); };
-  function add(base64, { skip = false } = {}) {
+  function add(audio, { skip = false } = {}) {
     if (stopped || skip) return;
     pending++;
     chain = chain.then(async () => {
       if (stopped) return;
-      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-      const buffer = await context.decodeAudioData(bytes.buffer);
+      const bytes = typeof audio === 'string' ? Uint8Array.from(atob(audio), char => char.charCodeAt(0)).buffer : audio;
+      const buffer = await context.decodeAudioData(bytes);
       if (stopped) return;
       const source = context.createBufferSource();
       source.buffer = buffer;

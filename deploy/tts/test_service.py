@@ -1,7 +1,11 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import io
 import os
 import threading
+import time
 import unittest
 import wave
 from unittest.mock import patch
@@ -10,7 +14,7 @@ from contextlib import redirect_stdout
 import numpy as np
 from fastapi import HTTPException
 
-from app import Speak, create_app
+from app import Speak, create_app, valid_pass
 from engine import SpeechEngine
 import benchmark
 
@@ -108,7 +112,37 @@ def endpoint(app, path, method):
     return next(route.endpoint for route in app.routes if route.path == path and method in route.methods)
 
 
+SECRET = "s" * 40
+
+
+def make_pass(ms, secret=SECRET):
+    payload = str(int(time.time() * 1000) + ms) + ".nonce"
+    digest = hmac.new(secret.encode(), ("a2z-tailnet-voice-v1." + payload).encode(), hashlib.sha256).digest()
+    return payload + "." + base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+class PassTests(unittest.TestCase):
+    def test_only_a_current_signed_pass_is_valid(self):
+        good = make_pass(60000)
+        self.assertTrue(valid_pass(good, SECRET))
+        self.assertFalse(valid_pass(good, ""))
+        for bad in ["", "..", "x", make_pass(-1), make_pass(3600000), make_pass(60000, "o" * 40), good[:-1], "9" + good, good + "\u00e9"]:
+            self.assertFalse(valid_pass(bad, SECRET), bad)
+
+
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pass_and_key_both_work_and_neither_is_refused(self):
+        app = create_app(lambda: SpeechEngine(model=FakeModel()))
+        async with app.router.lifespan_context(app):
+            speak = endpoint(app, "/", "POST")
+            with patch.dict(os.environ, {"TTS_KEY": "test-key", "TTS_PASS_SECRET": SECRET}):
+                for token in ["test-key", make_pass(60000)]:
+                    self.assertEqual((await speak(Speak(text="Ready."), Request(), authorization="Bearer " + token)).status_code, 200)
+                for header in ["", "test-key", "Bearer ", "Bearer " + make_pass(-1), "Bearer " + SECRET]:
+                    with self.assertRaises(HTTPException) as denied:
+                        await speak(Speak(text="Ready."), Request(), authorization=header)
+                    self.assertEqual(denied.exception.status_code, 401)
+
     async def test_ready_auth_and_input_validation(self):
         engine = SpeechEngine(model=FakeModel())
         app = create_app(lambda: engine)

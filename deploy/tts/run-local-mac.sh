@@ -13,5 +13,11 @@ export HF_HOME="$runtime_dir/hf-cache"
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export PYTHONDONTWRITEBYTECODE=1
+# Written by setup-tailnet.sh. Lets the call page use this service directly over Tailscale.
+if [[ -s "$runtime_dir/pass-secret" ]]; then
+  TTS_PASS_SECRET=$(cat "$runtime_dir/pass-secret")
+  export TTS_PASS_SECRET
+  export TTS_ALLOW_ORIGIN=${TTS_ALLOW_ORIGIN:-https://a2zmcpv1.netlify.app}
+fi
 exec "$runtime_dir/venv/bin/uvicorn" --app-dir "$runtime_dir/service" app:app \
   --host 127.0.0.1 --port "$port" --workers 1 --no-access-log
