@@ -52,8 +52,8 @@ Marketplace custom page (staff sign-in):
 - [ ] `GHL_MARKETPLACE_MAIL_USERS` (N): users who can also see mail.
 - [ ] `GHL_MARKETPLACE_ADMIN_USERS` (N): users who can also see alerts, diagnostics and the Jose team in the city.
 
-- [ ] `A2Z_OWNER_GHL_USER_ID` (N, VM): the owner's HighLevel user ID (shown in Alerts > Users and access). Only this person, signed in through HighLevel and still an administrator, sees **Backup Groq keys**. Not set: nobody does.
-- [ ] Once users are saved in Users and access, that list decides who can open the app. A person needs **Can open this app**, Administrator, Mailbox access or Desk write. A person who was only imported from HighLevel is refused. `GHL_MARKETPLACE_ALLOWED_USERS` counts only until an admin saves that person.
+- [ ] `A2Z_OWNER_GHL_USER_ID` (N, VM): the owner's HighLevel user ID (in Admin > People, open yourself and pick "Enter an ID by hand" to see it). Only this person, signed in through HighLevel and still an administrator, sees **Backup Groq keys**. Not set: nobody does.
+- [ ] Once users are saved in Admin > People, that list decides who can open the app. A person needs **Can open this app**, Administrator, Mailbox access or Desk write. A person who was only imported from HighLevel is refused. `GHL_MARKETPLACE_ALLOWED_USERS` counts only until an admin saves that person.
 
 ## 4. Mail district
 

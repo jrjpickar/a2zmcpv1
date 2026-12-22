@@ -2,7 +2,7 @@
 
 ## User administration
 
-Open the A2Z Operations admin dashboard, then **Settings → Users and access**.
+Open the A2Z Operations admin dashboard, then **Admin → People**.
 
 1. Choose **Add user**. Enter a name and the Slack member ID and/or HighLevel user ID. Both IDs must be unique. The UID is generated and retained for the person's history.
 2. Select the required permissions. Administrator grants admin dashboard access. Mailbox access permits mailbox data. Desk write access permits mapped Desk operations through their existing confirmation flow.

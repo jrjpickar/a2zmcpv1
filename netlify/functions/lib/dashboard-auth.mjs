@@ -158,3 +158,15 @@ export async function verifiedDashboardAccess(request, env = process.env, openSt
   if (!request.headers.has('x-a2z-session') && !request.headers.has('x-a2z-slack-user') && !adminCookie?.slackUserId && !ownerCookie?.slackUserId) return dashboardAccess(request, env);
   try { return dashboardAccess(request, env, await accessDirectory(env, openStore)); } catch { return null; }
 }
+
+// Who may open the admin menu (users, keys, alerts, Jose configuration). With A2Z_OWNER_GHL_USER_ID set: only that person, through HighLevel,
+// their own Slack admin link, or the owner key (DONUT_KEY). Other admins and the shared dashboard key are refused by the server, not just hidden.
+// Not set: every admin, as before, so a missing setting cannot lock everyone out. The menu itself then says that it is not private yet.
+export async function opensAdminMenu(request, access, env = process.env, openStore) {
+  if (!access?.admin) return false;
+  const owner = env.A2Z_OWNER_GHL_USER_ID?.trim();
+  if (!owner || access.donut || isOwner(access, env)) return true;
+  // A request header that names a Slack user is only a claim by whoever holds the dashboard key. Only a signed admin cookie counts here.
+  if (!access.slackUserId || request.headers.has('x-a2z-slack-user')) return false;
+  try { return (await accessDirectory(env, openStore)).userBySlack(access.slackUserId)?.ghlUserId === owner; } catch { return false; }
+}

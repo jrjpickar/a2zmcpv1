@@ -4,6 +4,8 @@ import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess, slackMailbox } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { signInMailbox } from './lib/caller-mailbox.mjs';
+import { loadPersonText } from './lib/person-prefs.mjs';
+import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
@@ -350,7 +352,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const clientSpeech = Boolean(emit) && body.clientSpeech === true && body.speak !== true;
     const textStream = clientSpeech || (emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro');
     if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
-    const result = await askVoice({ ...ctx, beforeReasoning: currentTurn,
+    const personal = loadPersonText(async () => (openStore ? openStore() : openJarvisStore(env)), who.uid ? directory.userByUid(who.uid) : null);
+    const result = await askVoice({ ...ctx, personal, beforeReasoning: currentTurn,
       ...(textStream || sentenceAudio ? { onSentence: async text => {
         await currentTurn();
         if (sentenceAudio) sentenceAudio.push(text);

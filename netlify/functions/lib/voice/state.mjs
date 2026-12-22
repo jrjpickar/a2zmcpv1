@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 import { marketplaceIdentity } from '../dashboard-auth.mjs';
+import { slackOn } from '../users.mjs';
 
 export const digest = value => createHash('sha256').update(value).digest('hex');
 export const nonce = () => randomBytes(32).toString('base64url');
@@ -30,7 +31,7 @@ export function linkedIdentity(env, slackId, directory = null) {
   const teams = new Set(Object.keys(links).map(key => key.split(':')[0]));
   if (!env.VOICE_SLACK_TEAM_ID && teams.size && !teams.has(slackId.split(':')[0])) return null;
   const known = directory?.knownSlack(match[1]);
-  const userId = known ? (known.active ? known.ghlUserId : null)
+  const userId = known ? (slackOn(known) ? known.ghlUserId : null)
     : directory && (!directory.empty || directory.managed) ? null
     : Object.hasOwn(links, slackId) ? links[slackId] : null;
   return marketplaceIdentity({ userId, companyId: env.GHL_MARKETPLACE_COMPANY_ID, activeLocation: env.GHL_LOCATION_ID }, env, directory);

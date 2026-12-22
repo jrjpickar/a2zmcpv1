@@ -1,5 +1,6 @@
 import { issueAdminLink } from './admin-session.mjs';
-import { loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
+import { loadDirectory, slackAdmins, slackAllowed, UNLINKED_SLACK } from './users.mjs';
+import { readPrefs, savePrefs } from './person-prefs.mjs';
 // JARVIS in Slack: one bot user ("JARVIS") you can DM or @mention. Everything runs through the same JARVIS
 // handlers as the dashboard, so lessons, company memory, bots, delegation, Gemini and plans are shared.
 // Env: SLACK_BOT_TOKEN (xoxb-), SLACK_SIGNING_SECRET, SLACK_ALLOWED_USERS (comma list of Slack member IDs; optional once the
@@ -46,13 +47,14 @@ export function toSlack(text) {
   return String(text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^#{1,6}\s+(.+)$/gm, '*$1*').replace(/^\s*[-*]\s+/gm, '• ').slice(0, 3900);
 }
 
-const AGENT_PREFIX = { research: 'research', jarvis: 'main', main: 'main', email: 'email', mail: 'email', systems: 'systems', kpi: 'systems', kpis: 'systems',
+const AGENT_PREFIX = { research: 'research', jarvis: 'main', jose: 'main', main: 'main', email: 'email', mail: 'email', systems: 'systems', kpi: 'systems', kpis: 'systems',
   dev: 'build', development: 'build', build: 'build', qc: 'qc', gemini: 'gemini', cloudflare: 'cloudflare', workers: 'cloudflare', 'workers ai': 'cloudflare', llama: 'cloudflare' };
 export const HELP = [
   '*JARVIS in Slack*',
   '• Just ask. JARVIS hands it to the right agent.',
   '• Talk to one agent: `email:`, `systems:`, `dev:`, `qc:`, `gemini:`, `workers:` or a bot name, then your message.',
-  '• Teach: `remember: ...` (this agent) or `remember for all agents: ...` (company memory).',
+  '• `remember: ...` saves a note just for you. Admins: `remember for all agents: ...` (company memory).',
+  '• Make me yours, in a DM: `about me: ...`, `my style: ...`, `my settings`.',
   '• React :+1: or :-1: on a reply to rate it. JARVIS learns from it.',
   '• `run plan` runs the last Development plan in the sandbox. Nothing touches production.',
   '• DM `admin link` for a temporary A2Z dashboard session if enabled for your Slack account.',
@@ -65,6 +67,12 @@ export function parseMessage(text, bots = []) {
   const lower = clean.toLowerCase();
   if (/^(?:admin link|(?:send me |give me )?(?:an? |the )?(?:full perms|full permissions|admin|connections) link)[.!?]*$/.test(lower)) return { command: 'admin-link' };
   if (/^(help|\?)$/.test(lower)) return { command: 'help' };
+  if (/^(?:show )?my settings[.!?]*$/.test(lower)) return { command: 'my-settings' };
+  if (/^clear my settings[.!]*$/.test(lower)) return { command: 'clear-settings' };
+  const forget = /^forget (?:note )?#?(\d{1,2})[.!]*$/.exec(lower);
+  if (forget) return { command: 'forget-note', number: Number(forget[1]) };
+  const mine = /^(about me|my style)\s*:\s*([\s\S]*)$/i.exec(clean);
+  if (mine) return { command: 'set-preference', field: mine[1].toLowerCase() === 'about me' ? 'about' : 'style', text: mine[2].trim() };
   if (/^(new chat|reset|start over)$/.test(lower)) return { command: 'new' };
   if (/^run (the )?plan$/.test(lower)) return { command: 'run' };
   const match = /^([a-z][a-z0-9 -]{1,40}?)\s*:\s*([\s\S]+)$/i.exec(clean);
@@ -98,6 +106,37 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
   const keyFor = (...parts) => 'slack/' + createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32);
   const readJSON = async (store, key, fallback) => (await store.getWithMetadata(key))?.data ?? fallback;
 
+  // "my settings", "about me: ...", "my style: ...", "forget 2": each person edits only their own record.
+  async function personalSettings(store, slackUser, request) {
+    const person = (await loadDirectory({ env, openStore, strict: true })).userBySlack(slackUser);
+    if (!person) return UNLINKED_SLACK;
+    try {
+      if (request.command === 'set-preference') {
+        await savePrefs(store, person.uid, { [request.field]: request.text });
+        const label = request.field === 'about' ? 'what you told me about you' : 'how you like answers';
+        return (request.text ? 'Saved ' : 'Cleared ') + label + '. DM `my settings` to see everything.';
+      }
+      const prefs = await readPrefs(store, person.uid);
+      if (request.command === 'clear-settings') {
+        await savePrefs(store, person.uid, { about: '', style: '', removeNotes: prefs.notes.map(note => note.id) });
+        return 'Cleared. I kept nothing personal except your name.';
+      }
+      if (request.command === 'forget-note') {
+        const note = prefs.notes[request.number - 1];
+        if (!note) return 'There is no note ' + request.number + '. DM `my settings` to see the numbers.';
+        await savePrefs(store, person.uid, { removeNotes: [note.id] });
+        return 'Forgotten: ' + note.text;
+      }
+      return ['*Your Jose settings, ' + person.name + '*' + (prefs.enabled === false ? ' (turned off by an admin)' : ''),
+        '*About you:* ' + (prefs.about || 'nothing yet. Try `about me: I run the demo crews in Orange County`'),
+        '*How you like answers:* ' + (prefs.style || 'nothing yet. Try `my style: short, in Spanish`'),
+        prefs.notes.length ? '*Notes*\n' + prefs.notes.map((note, index) => (index + 1) + '. ' + note.text).join('\n') + '\nRemove one with `forget 1`.' : '*Notes:* none yet. Try `remember: my yard is in Costa Mesa`',
+        '_Only your answers use these. The A2Z admin can see and change them. `clear my settings` removes them all._'].join('\n').slice(0, 3800);
+    } catch (error) {
+      return error instanceof RangeError ? error.message.replace('"about"', '`about me`').replace('"style"', '`my style`') : 'I could not reach your settings. Try again in a minute.';
+    }
+  }
+
   async function handleMessage(event) {
     const store = await openStore();
     const dm = event.channel_type === 'im';
@@ -112,6 +151,11 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
       if (!slackAdmins(await loadDirectory({ env, openStore, strict: true }), env).includes(event.user)) return say('Admin links are unavailable for this Slack account.');
       const { link, error } = await issueAdminLink(store, env, event.user);
       return say(error || '<' + link + '|Open JARVIS Admin> · One use, expires in five minutes.');
+    }
+    const personal = parseMessage(event.text);
+    if (['my-settings', 'clear-settings', 'forget-note', 'set-preference'].includes(personal.command)) {
+      if (!dm) return say('Your settings are private. Send me that in a DM.');
+      return say(await personalSettings(store, event.user, personal));
     }
     let bots = [];
     try { bots = (await callHandler(memory, internal(env, '/api/jarvis-memory?role=main', null, 'GET', event.user))).bots || []; } catch { /* bots are optional */ }

@@ -433,14 +433,6 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 .agent-rename input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06); color: inherit; font: inherit; }
 .agent-rename button { padding: 7px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.1); color: inherit; font: inherit; cursor: pointer; }
 
-.user-admin { display: grid; gap: .8rem; }
-.user-admin-list { display: grid; gap: .4rem; max-height: 16rem; overflow: auto; }
-.user-admin-row { text-align: left; white-space: normal; }
-.user-admin-row[aria-pressed="true"] { outline: 2px solid currentColor; }
-.user-admin form { display: grid; gap: .75rem; }
-.user-admin form[hidden], .user-admin [hidden] { display: none; }
-.user-admin fieldset { display: grid; gap: .4rem; }
-.user-admin input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
 
 /* ---------------- Menu polish: Alerts, Diagnostics, Jose. The city view is not touched. ---------------- */
 .settings { gap: 18px; }

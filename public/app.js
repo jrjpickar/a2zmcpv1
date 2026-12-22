@@ -1,5 +1,7 @@
 import { askConfirm } from './dialogs.mjs';
-import { mountBehavior, mountGroqKeys, mountUsers } from './behavior.mjs';
+import { mountBehavior, mountGroqKeys } from './behavior.mjs';
+import { mountAdminMenu } from './admin-menu.mjs';
+import { mountPeople } from './people.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
@@ -1131,9 +1133,13 @@ async function refresh() {
       if (selected === 'mail') selected = null;
     }
     if (highlevelMode) {
-      $('nav-settings').hidden = $('nav-health').hidden = $('nav-jarvis').hidden = report.access?.admin !== true;
-      if (report.access?.admin !== true && ($('settings').hidden === false || $('health').hidden === false || $('jarvis').hidden === false)) route();
+      $('nav-health').hidden = $('nav-jarvis').hidden = report.access?.admin !== true;
+      if (report.access?.admin !== true && ($('health').hidden === false || $('jarvis').hidden === false)) route();
     }
+    // The admin menu belongs to the owner. The server refuses everyone else, so this only keeps the tab out of their way.
+    $('nav-settings').hidden = report.access?.menu !== true;
+    adminMenu.setPrivate(report.access?.menuPrivate === true);
+    if (report.access?.menu !== true && !$('settings').hidden) { adminMenu.close(); route(); }
     groqPanelAccess();
     $('auth').hidden = true;
     $('dashboard').hidden = false;
@@ -1241,6 +1247,7 @@ function alertBadge() {
   const n = triggered().length;
   $('alert-count').hidden = !n;
   $('alert-count').textContent = n;
+  adminMenu.setCount('alerts', n);
 }
 async function loadAlerts() {
   try {
@@ -1354,14 +1361,14 @@ function groqPanelAccess() {
 }
 function route() {
   const canAdmin = !highlevelMode || report?.access?.admin === true;
-  const view = canAdmin && location.hash === '#settings' ? 'settings' : canAdmin && location.hash === '#health' ? 'health' : canAdmin && location.hash === '#jarvis' ? 'jarvis' : 'city';
+  const view = report?.access?.menu === true && location.hash === '#settings' ? 'settings' : canAdmin && location.hash === '#health' ? 'health' : canAdmin && location.hash === '#jarvis' ? 'jarvis' : 'city';
   $('brain').hidden = view !== 'city';
   $('settings').hidden = view !== 'settings';
   $('health').hidden = view !== 'health';
   $('jarvis').hidden = view !== 'jarvis';
   for (const [id, on] of [['nav-city', view === 'city'], ['nav-settings', view === 'settings'], ['nav-health', view === 'health'], ['nav-jarvis', view === 'jarvis']]) on ? $(id).setAttribute('aria-current', 'page') : $(id).removeAttribute('aria-current');
   groqPanelAccess();
-  if (view === 'settings') { renderSettings(); loadAlerts(); }
+  if (view === 'settings') { adminMenu.show(); renderSettings(); loadAlerts(); }
   if (view === 'health') loadHealth();
   if (view === 'jarvis') loadJarvis();
 }
@@ -1485,7 +1492,7 @@ window.addEventListener('hashchange', route);
 refresh().then(route);
 
 const intelPanel = document.createElement('details');
-intelPanel.innerHTML = `<summary>Intel</summary>
+intelPanel.innerHTML = `<summary>Research and tools</summary>
   <button type="button" data-intel-refresh>Check sources</button>
   <form><label>Research question <input name="objective" maxlength="1200" required></label>
     <button type="submit">Research</button></form>
@@ -1497,11 +1504,10 @@ intelPanel.innerHTML = `<summary>Intel</summary>
     <button type="button" data-intel-approve disabled>Approve once</button>
   </form>
   <p role="status"></p><pre></pre>`;
-$('settings').append(intelPanel);
 mountIntel(intelPanel, authHeaders);
 
 const behaviorPanel = document.createElement('details');
-behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
+behaviorPanel.innerHTML = `<summary>Jose configuration</summary>
   <form><label>Configuration <select name="key"><option>prompts</option><option>routing</option><option>agents</option><option>flags</option></select></label>
     <label>JSON <textarea name="value" rows="8" required></textarea></label>
     <button type="submit">Save</button>
@@ -1510,41 +1516,15 @@ behaviorPanel.innerHTML = `<summary>Jarvis behavior</summary>
     <label>History <select name="version"></select></label>
     <button name="rollback" type="submit" formnovalidate disabled>Restore version</button></form>
   <p role="status"></p>`;
-$('settings').append(behaviorPanel);
 mountBehavior(behaviorPanel, authHeaders);
 
-const usersPanel = document.createElement('details');
-usersPanel.innerHTML = `<summary>Users and access</summary>
-  <div class="user-admin">
-    <label>Find a user <input name="search" type="search" placeholder="Name, Slack ID or HighLevel ID"></label>
-    <div class="user-admin-list" data-users></div>
-    <div><button type="button" data-add-user>Add user</button> <button type="button" data-refresh-users>Refresh directory</button></div>
-    <p>To let people post in Slack as themselves, save their Slack user ID, then send them this page: <a data-slack-page href="/connect-slack" target="_blank" rel="noopener"></a></p>
-    <small data-directory-version></small>
-    <form hidden><h3 data-user-title></h3>
-      <label>Name <input name="name" required maxlength="80"></label>
-      <label>Slack user ID <input name="slackUserId" placeholder="U… or W…" pattern="[UW][A-Z0-9]{2,20}"></label>
-      <label>HighLevel user ID <input name="ghlUserId" maxlength="100" placeholder="HighLevel user ID"></label>
-      <fieldset><legend>Permissions</legend>
-        <label><input name="dashboard" type="checkbox"> Can open this app (sees company numbers)</label>
-        <label><input name="admin" type="checkbox"> Administrator</label>
-        <label><input name="mailbox" type="checkbox"> Mailbox access</label>
-        <label><input name="deskAdmin" type="checkbox"> Desk write access</label>
-      </fieldset>
-      <button type="submit">Save user</button> <button type="button" data-toggle-user></button>
-      <p data-slack-state></p>
-      <button type="button" data-slack-off hidden>Disconnect Slack</button>
-      <p>MCP keys for this person: use <strong>Person keys</strong> below. Offboarding ends every key made before it.</p>
-    </form>
-    <p role="status" aria-live="polite"></p>
-  </div>`;
-$('settings').append(usersPanel);
-mountUsers(usersPanel, authHeaders);
+const peoplePanel = document.createElement('section');
+peoplePanel.className = 'people';
+const people = mountPeople(peoplePanel, authHeaders, { onCount: count => adminMenu.setCount('people', count) });
 
 // Owner only. The server decides who the owner is and refuses everyone else; this only hides the panel.
 const groqPanel = document.createElement('details');
 groqPanel.id = 'groq-keys';
-groqPanel.className = 'surface rule-group';
 groqPanel.hidden = true;
 groqPanel.innerHTML = `<summary>Backup Groq keys (owner only)</summary>
   <p class="muted">If the main Groq key is refused, limited or down, Jose uses these in order. Keys are encrypted when saved and are never shown again.</p>
@@ -1553,7 +1533,6 @@ groqPanel.innerHTML = `<summary>Backup Groq keys (owner only)</summary>
     <label class="field"><span>Groq API key</span><input name="key" type="password" maxlength="220" required autocomplete="new-password" spellcheck="false" placeholder="gsk_..."></label>
     <button type="submit" class="primary">Check and save</button></form>
   <p role="status" aria-live="polite"></p>`;
-$('alert-form').after(groqPanel);
 const groqKeys = mountGroqKeys(groqPanel, authHeaders);
 
 const keysPanel = document.createElement('details');
@@ -1564,5 +1543,12 @@ keysPanel.innerHTML = `<summary>Person keys</summary>
     <label>Label (optional) <input name="label" maxlength="60"></label>
     <button type="submit">Make key</button></form>
   <output></output><ul></ul><p role="status"></p>`;
-$('settings').append(keysPanel);
 mountKeys(keysPanel, authHeaders);
+
+const adminMenu = mountAdminMenu($('settings'), [
+  { id: 'people', title: 'People', hint: 'Accounts and access', nodes: [peoplePanel], onOpen: () => people.open() },
+  { id: 'alerts', title: 'Alerts', hint: 'Rules and mail filters', nodes: [$('alerts-head'), $('alert-form'), $('rules'), $('mail-filter-settings')] },
+  { id: 'keys', title: 'Keys', hint: 'Person keys and backups', nodes: [keysPanel, groqPanel] },
+  { id: 'jose', title: 'Jose', hint: 'Prompts and routing', nodes: [behaviorPanel] },
+  { id: 'research', title: 'Research', hint: 'Sources and tools', nodes: [intelPanel] },
+]);
