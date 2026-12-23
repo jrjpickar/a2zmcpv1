@@ -51,6 +51,7 @@ test('API needs the dashboard key to change settings or send', async t => {
   const previous = { ...process.env };
   t.after(() => { process.env = previous; });
   Object.assign(process.env, { DATA_MODE: 'sample', DASHBOARD_KEY: 'dashboard-test-key' });
+  delete process.env.A2Z_OWNER_GHL_USER_ID; // The Netlify build runs these tests with the live site's settings.
   const store = memory(), posts = [];
   const fetchImpl = async (url, init) => { posts.push(JSON.parse(init.body)); return new Response('ok'); };
   const call = (method, body, key) => alertsApi(new Request('https://a.test/api/alerts', { method, body: body && JSON.stringify(body),
@@ -65,6 +66,10 @@ test('API needs the dashboard key to change settings or send', async t => {
   assert.deepEqual(await (await call('POST', { action: 'test' }, process.env.DASHBOARD_KEY)).json(), { sent: 1 });
   assert.equal(posts[0].test, true);
   assert.equal(posts[0].alerts[0].id, 'runway');
+  process.env.A2Z_OWNER_GHL_USER_ID = 'fixture-owner';
+  assert.equal((await call('PUT', { rules: {} }, process.env.DASHBOARD_KEY)).status, 403, 'with an owner set, the shared key cannot change alerts');
+  assert.equal((await call('POST', { action: 'test' }, process.env.DASHBOARD_KEY)).status, 403);
+  assert.equal(posts.length, 1);
 });
 
 test('wait holds an alert until it breaches that many checks in a row, then a fixed note follows recovery', async () => {
