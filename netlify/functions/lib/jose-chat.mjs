@@ -6,13 +6,16 @@
 //
 // What makes it read only: this module never calls a Desk write (no createOpportunity, deskAction or joseDesk; a test checks the source). The only Desk request it can
 // reach is deskRead's `read_job`. A request to change something gets a plain-words read-back and the two-step instruction, never an action.
-// The email draft path in routeTurn is blocked before routeTurn runs, and it needs session state that this tool never has.
+// Email: it can write a draft and change it (email-draft-chat.mjs), which only returns text. Saving is the client's next step with a draft
+// tool, after the user says so. The voice email path in routeTurn, which can save, is blocked before routeTurn runs.
 import { withBackupKeys } from './groq-vault.mjs';
 import { randomUUID } from 'node:crypto';
 import { detectIntent, WRITE_INTENTS } from './jose-desk.mjs';
 import { deskRequest } from './jose-desk-read.mjs';
 import { isEmailDraftStart, capabilityAnswer } from './jose-task.mjs';
-import { readDeskGuarded, routeTurn } from './jose-router.mjs';
+import { contactsFor, readDeskGuarded, routeTurn } from './jose-router.mjs';
+import { draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
+import { openJarvisStore } from './jarvis-store.mjs';
 import { createLookupCache, scopeOf } from './lookup-cache.mjs';
 import { ExposedError } from './http.mjs';
 
@@ -54,11 +57,29 @@ export function writeRefusal(text, intent, { writesOn }) {
   writeRefused: true, suggestedTool: writesOn ? 'jose_desk_preview' : null, suggestedAction: writesOn ? action : null };
 }
 
-async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox }) {
+// Write or change an email draft. null when the message is not about one.
+async function emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail, conversationId, access }) {
+  if (!mail) return null;
+  if (!mail.allowed) return startsDraft(text) ? { reply: 'Mail is off for this sign-in, so I cannot draft email. Ask an admin to turn on "Their mailbox" for you in People. Your key stays the same.', writeRefused: true } : null;
+  if (!conversationId.open && !startsDraft(text)) return null; // a first message cannot be about a draft that is already open
+  const out = await draftTurn(text, { env, fetchImpl, openStore: openStore || (() => openJarvisStore(env)), key: draftKey('jose_chat', mail.owner, conversationId.id), mailbox: mail.mailbox, senderName: mail.senderName,
+    contacts: address => contactsFor({ env, fetchImpl, openStore, signal, cache, user: actor, scope: scopeOf(access), access: { ...access, mailbox: true } }, address) });
+  if (!out) return null;
+  const { reply, draft, replyToId, ready } = out;
+  if (!ready) return { reply, ...(draft && { emailDraft: draft }) };
+  if (!mail.tool) return { reply: reply + '\n\nSaving drafts is not set up on this server, so copy it into your email.', emailDraft: draft };
+  const { cc, ...rest } = draft;
+  return { reply, emailDraft: draft, suggestedTool: mail.tool,
+    suggestedArgs: { ...rest, ...(cc && { cc }), ...(mail.tool === 'email_create_draft' ? (replyToId ? { replyToId } : {}) : { id: randomUUID() }) } };
+}
+
+async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox, mail, conversationId }) {
   fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   // mailbox=false for a person: Jose's mail paths read the default mailbox, which is not theirs.
   const access = { admin: true, mailbox: mailbox !== false && Boolean(env.MCP_MAIL_TOKEN) };
   const writesOn = env.MCP_DESK_WRITE === 'on' && Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);
+  const drafted = await emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail, conversationId, access });
+  if (drafted) return drafted;
   if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
   if (isEmailDraftStart(text)) return { reply: 'I do not draft or send email from this tool. Use the mailbox tools for drafts. I never send email or texts.', writeRefused: true };
 
@@ -89,7 +110,7 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   return { reply: result.answer };
 }
 
-export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox } = {}) {
+export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox, mail } = {}) {
   const started = performance.now();
   let status = 'ok';
   try {
@@ -99,18 +120,19 @@ export async function joseChat(args, { env, fetchImpl, openStore, actor, caller 
     if (args.message.length > MAX_MESSAGE) throw new RangeError('message is too long (2000 characters at most).');
     for (const name of ['conversationId', 'jobId']) if (args[name] !== undefined && (typeof args[name] !== 'string' || !ID.test(args[name]))) throw new RangeError(name + ' must be 1 to 64 letters, digits, dashes or underscores.');
     limited(caller);
+    const conversationId = args.conversationId || randomUUID();
     const signal = AbortSignal.timeout(timeoutMs);
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.')), timeoutMs); });
     let out;
-    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask, mailbox }), late]); }
+    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask, mailbox, mail, conversationId: { id: conversationId, open: Boolean(args.conversationId) } }), late]); }
     catch (error) {
       if (error instanceof ExposedError || error instanceof RangeError) throw error;
       if (signal.aborted) throw new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.');
       throw error;
     } finally { clearTimeout(timer); }
     const reply = String(out.reply).slice(0, MAX_REPLY);
-    return { ...out, reply, truncated: String(out.reply).length > MAX_REPLY, conversationId: args.conversationId || randomUUID(), pending: false };
+    return { ...out, reply, truncated: String(out.reply).length > MAX_REPLY, conversationId, pending: false };
   } catch (error) {
     status = error instanceof RangeError ? 'invalid' : error instanceof ExposedError ? 'refused' : 'error';
     throw error;

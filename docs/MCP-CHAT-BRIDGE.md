@@ -14,7 +14,11 @@ Backup for Call A2Z and browser speech. Claude and ChatGPT (voice or text) call 
 | Read texts | `jose_read_texts` | edge + `MCP_MAIL_TOKEN`, `mail:read`; an admin-made person key also needs `ops:conv:read` |
 | New lead, draft CO, describe CO, start estimate, fill cost sheet, generate proposal or CO, move stage | `jose_desk_preview` then `jose_desk_confirm` | `MCP_DESK_WRITE=on`, scope `desk:write` |
 | Email read and draft, dispatch, KPIs, runway, core data | existing tools (`email_*`, `a2z_mail_*`, `a2z_operating_report`, `core_*`) | unchanged |
+| Write or change an email | `email_compose` `{ instruction, replyToId?, draft?, to?, subject? }` returns `{ to, cc, subject, body, model }` | `GROQ_API_KEY`, `MCP_MAIL_TOKEN`, `mail:read` |
+| Sum up one email | `email_summarize` `{ id }` returns `{ summary, actions, deadline }` (`partial: true` when the email was too long to read in full) | same |
 | Dashboard | `a2z_operating_report` renders the dashboard widget | see below |
+
+Email drafts: `email_compose` and `email_summarize` save nothing. They read only the caller's own mailbox, and the text goes to Groq like the mail summary. An email being answered cannot add a recipient. In `jose_chat` the user asks for an email, sees the draft, changes it in plain words, then says "save it". Send the same `conversationId` each time; the open draft is held for 30 minutes. `jose_chat` stays read only: the replies carry `emailDraft`, and on "save it" also `suggestedTool` and `suggestedArgs` for the client to call. The dashboard chat and Slack DMs use the same flow and save the draft themselves. Nothing is ever sent.
 
 Writes keep Jose's contract: dry run with the Desk, read back, user says confirm, then replay with the Desk hash and idempotency key. A 409 returns a new preview. A 5xx says to check the Desk. `userConfirmed: true` is required. Nothing sends to a GC, texts or emails. The instructions the server returns at `initialize` tell the chat model these rules.
 

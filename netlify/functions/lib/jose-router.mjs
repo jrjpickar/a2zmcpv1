@@ -36,7 +36,7 @@ function configuredContacts(env) {
   } catch { return []; }
 }
 // Contacts Jose may address a draft to: the configured list, recent senders in the mailbox this sign-in can read, and staff names (no address).
-async function contactsFor(deps, mailbox) {
+export async function contactsFor(deps, mailbox) {
   const { env, fetchImpl, cache, user, scope, directory, access } = deps;
   // Addresses this caller told Jose to remember come first, so a correction wins over the configured list.
   let saved = [];
