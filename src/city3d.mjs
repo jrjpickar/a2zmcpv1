@@ -39,7 +39,20 @@ const SPOTS = Object.fromEntries(DISTRICTS.map((key, index) => {
 const HOME = new THREE.Vector3(0, 1.5, 0);
 
 let S = null;
-const now = () => (performance.now() - S.t0) / 1000;
+// City time stands still while the city sleeps, so nothing jumps when it wakes.
+const now = () => ((S.sleptAt ?? performance.now()) - S.t0) / 1000;
+
+// The city draws only while there is something to see: someone is using it, new data came in, or something is moving.
+// After that it holds its last picture, which costs the computer nothing. It wakes on the next touch or change.
+const AWAKE_MS = 8000, FRAME_MS = 1000 / 30;
+function wake(ms = AWAKE_MS) {
+  if (!S) return;
+  const at = performance.now();
+  if (S.sleptAt != null) { S.t0 += at - S.sleptAt; S.sleptAt = null; S.lastFrame = S.sampleStart = null; S.frameCount = 0; }
+  S.awakeUntil = Math.max(S.awakeUntil || 0, at + ms);
+  if (!S.frame && S.visible) S.frame = frames.request(loop);
+}
+const moving = () => S.focus || S.dragging || S.cars.length || S.packets.length || S.mailArrivals.length || [...S.agentStates.values()].some(state => state === 'busy');
 
 export function supported() {
   try { const c = document.createElement('canvas'); return !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl'))); }
@@ -48,7 +61,7 @@ export function supported() {
 
 export function mount(container, opts = {}) {
   unmount();
-  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power' });
   renderer.setPixelRatio(Math.min(1.25, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = false;
@@ -66,7 +79,8 @@ export function mount(container, opts = {}) {
   const controls = new OrbitControls(camera, renderer.domElement);
   Object.assign(controls, { enableDamping: true, dampingFactor: 0.08, enablePan: false, minPolarAngle: 0.5, maxPolarAngle: 1.15, minZoom: 0.7, maxZoom: 3.4, autoRotate: true, autoRotateSpeed: 0.35 });
   controls.target.copy(HOME);
-  controls.addEventListener('start', () => { controls.autoRotate = false; });
+  controls.addEventListener('start', () => { controls.autoRotate = false; if (S) S.dragging = true; wake(); });
+  controls.addEventListener('end', () => { if (S) S.dragging = false; wake(); });
 
   scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x2a1e48, 1.7));
   const sun = new THREE.DirectionalLight(0xfff0d6, 2.6);
@@ -98,10 +112,12 @@ export function mount(container, opts = {}) {
   el.addEventListener('pointermove', event => {
     // A high-rate pointer can report several positions between rendered frames.
     S.hoverEvent = event.buttons ? null : event;
+    wake();
   });
   el.addEventListener('pointerleave', () => {
     S.hoverEvent = null;
     setHover(null);
+    wake(1000);
   });
   el.addEventListener('pointerdown', e => { S.down = [e.clientX, e.clientY]; });
   el.addEventListener('pointerup', e => {
@@ -109,7 +125,7 @@ export function mount(container, opts = {}) {
     const hit = pick(e);
     if (hit) S.opts.onSelect?.(hit.key, hit.worker);
   });
-  loop();
+  wake();
   return { update, select, reset, unmount, drive, deliverMail, agentState, agentSay, agentFlow };
 }
 
@@ -135,6 +151,7 @@ function resize() {
     S.sampleStart = null;
   }
   S.visible = visible;
+  if (visible) wake(1000);
   const view = Math.max(36, (aspect < 1 ? 46 : 58) / aspect);
   Object.assign(S.camera, { left: -view * aspect / 2, right: view * aspect / 2, top: view / 2, bottom: -view / 2 });
   S.camera.updateProjectionMatrix();
@@ -228,6 +245,7 @@ function update(report, tiles, palette = [], alerts = [], agents = []) {
   S.scene.add(city);
   S.renderer.shadowMap.needsUpdate = true;
   highlight();
+  wake();
   // Cars follow the funnel: New leads to Proposals sent per new proposal, Proposals sent to Jobs won per new win.
   const f = report.kpis.funnel, range = report.range.from + '|' + report.range.to;
   if (f && S.last?.range === range) {
@@ -251,6 +269,7 @@ function route(from, to) {
 // Proposal cars are blue with a sheet on the roof. Win cars are gold with a trophy flag.
 function drive(from = 'leads', to = 'proposals', n = 1) {
   if (!S || !SPOTS[from] || !SPOTS[to]) return;
+  wake();
   const path = route(from, to), win = to === 'wins';
   for (let i = 0; i < n; i++) {
     const car = makeCar(win ? 0xffc531 : 0x5aa9ff); car.scale.setScalar(1.6);
@@ -484,11 +503,13 @@ function agentSay(id, text, ms = 9000) {
   b.el.textContent = line.length > 160 ? line.slice(0, 157) + '…' : line;
   b.el.style.setProperty('--c', '#' + (S.agentColors[key] ?? 0xffffff).toString(16).padStart(6, '0'));
   b.el.hidden = !line;
+  wake(2000);
   b.timer = setTimeout(() => { b.el.remove(); S?.bubbles.delete(key); }, ms);
 }
 // A glowing packet that flies from one agent to another along an arc (delegation, replies).
 function agentFlow(fromId, toId, delay = 0, dur = 0.9) {
   if (!S) return;
+  wake();
   const color = S.agentColors['agent:' + fromId] ?? 0xffffff;
   const core = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 12), new THREE.MeshBasicMaterial({ color }));
   const trail = [0.16, 0.11, 0.07].map(r => new THREE.Mesh(new THREE.SphereGeometry(r, 8, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5 })));
@@ -526,6 +547,7 @@ function agentState(id, state = 'idle') {
   if (!S) return;
   const key = 'agent:' + id;
   S.agentStates.set(key, state);
+  wake(3000);
   if (S.agentLabels[key]) S.agentLabels[key].dataset.state = state;
   if (state === 'done' || state === 'error') {
     clearTimeout(S['agentTimer' + key]);
@@ -993,6 +1015,7 @@ function mailDistrict(city, tile) {
 
 function deliverMail(count) {
   if (!S || S.reduceMotion.matches || !S.container.offsetParent || document.hidden) return;
+  wake();
   const flights = Math.min(count, 5, 5 - S.mailArrivals.length);
   for (let index = 0; index < flights; index++) {
     const letter = envelope(MAIL_PAPER[index]);
@@ -1150,6 +1173,7 @@ function select(key, worker = null, fly = true) {
   if (!S) return;
   const changed = key !== S.selected && fly;
   S.selected = key; S.worker = key === 'workforce' ? worker : null;
+  wake();
   highlight();
   const agent = S.agentSpots[key];
   if (!changed || !(SPOTS[key] || key === 'hq' || agent)) return;
@@ -1159,6 +1183,7 @@ function select(key, worker = null, fly = true) {
 }
 function reset() {
   if (!S) return;
+  wake();
   S.focus = { target: HOME.clone(), zoom: 1, t0: now(), from: S.controls.target.clone(), fromZoom: S.camera.zoom };
   S.controls.autoRotate = true;
 }
@@ -1179,8 +1204,15 @@ function placeOverlay(item, x, y, hidden) {
 
 function loop() {
   if (!S) return;
-  S.frame = frames.request(loop);
+  S.frame = 0;
   if (!S.visible) return;
+  const at = performance.now();
+  if (at > S.awakeUntil && !moving()) { S.sleptAt = at; return; }
+  S.frame = frames.request(loop);
+  // 30 frames a second is plenty for scenery. Dragging and flying to a district keep the full rate.
+  if (S.lastFrame != null && !S.dragging && !S.focus && at - S.lastFrame < FRAME_MS - 3) return;
+  const step = S.lastFrame == null ? 1 / 60 : Math.min(.1, (at - S.lastFrame) / 1000);
+  S.lastFrame = at;
   const t = now();
   if (S.hoverEvent) {
     setHover(pick(S.hoverEvent));
@@ -1191,7 +1223,7 @@ function loop() {
   if (t - S.sampleStart >= .75) {
     const frameRate = S.frameCount / (t - S.sampleStart);
     const ratio = S.renderer.getPixelRatio();
-    if (frameRate < 54 && ratio > .75) S.renderer.setPixelRatio(Math.max(.75, ratio * .85));
+    if (frameRate < 24 && ratio > .75) S.renderer.setPixelRatio(Math.max(.75, ratio * .85));
     S.frameCount = 0;
     S.sampleStart = t;
   }
@@ -1201,7 +1233,7 @@ function loop() {
     S.camera.zoom = S.focus.fromZoom + (S.focus.zoom - S.focus.fromZoom) * e; S.camera.updateProjectionMatrix();
     if (q >= 1) S.focus = null;
   }
-  S.controls.update();
+  S.controls.update(step);
   for (const f of S.anim) f(t);
   traffic(t);
   animateMail(t);

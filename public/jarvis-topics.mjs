@@ -146,8 +146,13 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
       ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     refreshPalette();
-    schedule();
+    wake();
   }
+
+  // Awake only while something happens. A resting Jose holds his last picture instead of repainting all day.
+  const AWAKE_MS = 8000, FRAME_MS = 1000 / 30;
+  let awakeUntil = 0;
+  function wake() { awakeUntil = performance.now() + AWAKE_MS; schedule(); }
 
   function schedule() {
     if (ctx && visible && !document.hidden && width && !frame) frame = frames.request(draw);
@@ -230,6 +235,8 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
   function draw(now) {
     frame = 0;
     if (!visible || document.hidden) return;
+    if (state === 'idle' && voiceState === 'idle' && !busy && now > thinkingUntil && now > awakeUntil) { last = 0; return; }
+    if (last && now - last < FRAME_MS - 3) return schedule();
     const delta = last ? Math.min(.05, (now - last) / 1000) : 0;
     last = now;
     const dt = delta * (motion.matches ? .25 : 1);
@@ -267,6 +274,7 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
     previous.button.setAttribute('aria-expanded', 'false');
     menu.hidden = true;
     scheduleDiagnostics();
+    wake();
     if (restore && previous.button.isConnected) previous.button.focus();
   }
 
@@ -308,7 +316,7 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
     const entries = [...selected.entries].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     chats.replaceChildren(...entries.map(entry => {
       const row = renderChat(entry, () => {
-        thinkingUntil = performance.now() + 1200;
+        thinkingUntil = performance.now() + 1200; wake();
         close(false);
         openChat(entry.id);
       });
@@ -327,8 +335,10 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
     menu.hidden = false;
     closeButton.focus();
     scheduleDiagnostics();
+    wake();
   }
 
+  canvas.addEventListener('pointermove', wake);
   canvas.onclick = event => {
     const bounds = canvas.getBoundingClientRect();
     const point = frontHit(points, event.clientX - bounds.left, event.clientY - bounds.top);
@@ -339,14 +349,14 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
     if (event.key === 'Escape' && selected) { event.preventDefault(); close(); }
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) pause(); else schedule();
+    if (document.hidden) pause(); else wake();
     scheduleDiagnostics();
   });
   new ResizeObserver(resize).observe(canvas);
-  new MutationObserver(refreshPalette).observe(container, { attributes: true, attributeFilter: ['class', 'style'] });
+  new MutationObserver(() => { refreshPalette(); wake(); }).observe(container, { attributes: true, attributeFilter: ['class', 'style'] });
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
-    if (visible) { schedule(); if (!diagnosticData) refreshDiagnostics(); } else pause();
+    if (visible) { wake(); if (!diagnosticData) refreshDiagnostics(); } else pause();
     scheduleDiagnostics();
   }).observe(canvas);
   if (voice) {
@@ -354,6 +364,7 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
       const text = voice.textContent;
       voiceState = /^(Listening|Hearing you)/.test(text) ? 'listening'
         : /^(Thinking|Transcribing)/.test(text) ? 'thinking' : text === 'Speaking' ? 'speaking' : 'idle';
+      wake();
     };
     new MutationObserver(syncVoice).observe(voice, { childList: true, characterData: true, subtree: true });
     syncVoice();
@@ -361,8 +372,8 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
   refreshPalette();
 
   return {
-    setBusy(value) { busy = value; if (!value) refreshDiagnostics(); },
-    classified(id) { pendingThread = id; thinkingUntil = performance.now() + 1400; },
+    setBusy(value) { busy = value; wake(); if (!value) refreshDiagnostics(); },
+    classified(id) { pendingThread = id; thinkingUntil = performance.now() + 1400; wake(); },
     close,
     update(threads) {
       const groups = new Map();
@@ -397,7 +408,7 @@ export function mountTopics(container, openChat, renderChat, readDiagnostics) {
       diagnostic.angle = TAU * index / (groups.size + 1);
       points = [...topics.values(), diagnostic];
       renderMenu();
-      schedule();
+      wake();
     },
   };
 }

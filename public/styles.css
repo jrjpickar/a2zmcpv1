@@ -32,7 +32,7 @@ body { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
 .brain { position: relative; height: 100%; min-height: 420px; overflow: hidden; }
 .brain #map { height: 100%; }
 .hint { position: absolute; left: 16px; bottom: 14px; margin: 0; color: #c9c3ef; font-size: .76rem; pointer-events: none; }
-.float { position: absolute; left: 16px; top: 14px; z-index: 3; font-size: .76rem; background: #10142bd9; backdrop-filter: blur(5px); }
+.float { position: absolute; left: 16px; top: 14px; z-index: 3; font-size: .76rem; background: #10142bf2; }
 .brain .detail { position: absolute; z-index: 4; top: 14px; right: 14px; bottom: 14px; width: min(380px, calc(100% - 28px)); overflow: auto; padding: 18px; border: 1px solid #3a3570; border-radius: 16px; background: #10132acc; box-shadow: 0 8px 20px #0007; animation: slide .22s ease-out; }
 .brain .detail[hidden] { display: none; }
 @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
@@ -150,7 +150,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 #map { height: clamp(390px, 63vh, 760px); position: relative; touch-action: pan-y; }
 #city, #stations { width: 100%; height: 100%; position: absolute; inset: 0; }
 #stations { pointer-events: none; }
-.station { position: absolute; pointer-events: auto; transform: translate(-50%, -100%); padding: 5px 9px; border-radius: 999px; background: #161c17f2; backdrop-filter: blur(4px); box-shadow: 0 4px 15px #0006; font-size: .74rem; white-space: nowrap; }
+.station { position: absolute; pointer-events: auto; transform: translate(-50%, -100%); padding: 5px 9px; border-radius: 999px; background: #161c17f2; box-shadow: 0 4px 15px #0006; font-size: .74rem; white-space: nowrap; }
 .detail { min-height: 325px; padding: 17px; }
 #detail-content { margin-top: 12px; }
 #detail-content p { margin-top: 10px; line-height: 1.5; }
@@ -339,7 +339,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 .agent-actions span { flex: 1; }
 .agent-link { color: var(--accent); font-size: .8rem; }
 .brief-bar { left: 120px; display: flex; align-items: center; gap: 8px; padding: 0; background: none; backdrop-filter: none; }
-.brief-bar button { font-size: .76rem; background: #10142bd9; backdrop-filter: blur(5px); }
+.brief-bar button { font-size: .76rem; background: #10142bf2; }
 .brief-bar label { display: flex; align-items: center; gap: 5px; color: #c9c3ef; font-size: .74rem; }
 .brief-bar input { width: 14px; height: 14px; padding: 0; accent-color: var(--accent); }
 .c3-bubbles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 2; }
@@ -376,7 +376,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 .agent-form .agent-actions button { padding: 6px 10px; font-size: .78rem; }
 .agent-form .agent-actions .agent-link { order: 9; flex-basis: 100%; white-space: nowrap; }
 .brief-bar { z-index: 4; }
-.brief-bar label { padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: #10142bd9; backdrop-filter: blur(5px); }
+.brief-bar label { padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: #10142bf2; }
 @media (max-width: 720px) {
   .c3-label.agent.tag { display: grid; }
   .c3-bubble { max-width: 180px; font-size: .7rem; }
