@@ -29,7 +29,7 @@ const ID = /^[\w-]{1,64}$/;
 const cache = createLookupCache();
 const windows = new Map();
 
-const WRITE_TOOL = { lead: ['create a new lead', 'create_opportunity'], change: ['draft a change order', 'draft_change_order'],
+const WRITE_TOOL = { bid: ['write the bid', 'write_bid'], lead: ['create a new lead', 'create_opportunity'], change: ['draft a change order', 'draft_change_order'],
   describe: ['write the change order description', 'describe_change_order'], proposal: ['start the estimate', 'start_proposal'],
   fill: ['fill the cost sheet', 'fill_cost_sheet'], generate: ['generate the proposal or change order', 'generate_proposal'],
   stage: ['move the job to another stage', 'move_stage'] };

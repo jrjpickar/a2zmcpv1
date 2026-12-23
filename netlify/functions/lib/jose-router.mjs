@@ -140,13 +140,14 @@ async function contractorStep(text, deps, task, now) {
     // The search matches names loosely. Only rows that really carry this contractor or person count.
     const rows = (value.jobs || []).filter(job => nameKey(job.companyName + ' ' + job.contactName + ' ' + job.name).includes(nameKey(who)));
     if (!rows.length) return { answer: FAILURE_WORDS.no_results(SOURCE_NAME[source]) + ' Try the street address or another spelling.', task: guardRecord(task, source, who, 'no_results', now), source };
+    const lead = forChange ? 'draft a change order on ' : deps.session?.deskContext?.joseIntent === 'bid' ? 'write the bid for ' : 'status of ';
     const wants = found.recency === 'latest' || rows.length > 1;
-    if (!wants) return { rewrite: forChange ? 'draft a change order on ' + rows[0].name : 'status of ' + rows[0].name, note: '', task: guardRecord(task, source, who, 'none', now), source };
+    if (!wants) return { rewrite: lead + rows[0].name, note: '', task: guardRecord(task, source, who, 'none', now), source };
     const best = pickMostRecent(rows, 'jobs');
     if (best.none) return { answer: 'I found ' + rows.length + ' jobs for ' + who + ' but none has a date, so I cannot say which is newest: ' + rows.slice(0, 3).map(job => job.name).join('; ') + '. Which one?', task: guardRecord(task, source, who, 'none', now), source };
     if (best.tie) return { answer: 'Two jobs for ' + who + ' were updated at the same time: ' + best.tie.map(job => job.name).join('; ') + '. Which one?', task: guardRecord(task, source, who, 'none', now), source };
     return {
-      rewrite: (forChange ? 'draft a change order on ' : 'status of ') + best.row.name,
+      rewrite: lead + best.row.name,
       note: 'Newest for ' + who + ' by ' + best.label + ' is ' + best.row.name + '.' + (how === 'stale' ? staleNote(ageMs) : ''),
       task: guardRecord(task, source, who, 'none', now), source,
     };

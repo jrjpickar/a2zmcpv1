@@ -428,5 +428,5 @@ test('vocabulary: "make this change order for me" generates the CO in context, a
 test('vocabulary: "no proposal yet" from the Desk points at starting the estimate', async () => {
   const { ctx } = proposalCtx(() => Response.json({ preview: proposalPreview({ canConfirm: false, error: 'No proposal yet. Run Auto Estimate or fill the proposal in the Desk first.' }) }));
   const out = await joseDesk('make the proposal for 234 Test St', null, ctx);
-  assert.equal(out.answer, "No proposal yet. Run Auto Estimate or fill the proposal in the Desk first. I can start the estimate for you, just say so. I didn't create anything.");
+  assert.equal(out.answer, "No proposal yet. Run Auto Estimate or fill the proposal in the Desk first. I can start the estimate for you, just say so. I didn't create anything. Or tell me the scope and I'll write the bid.");
 });

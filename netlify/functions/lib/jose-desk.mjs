@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import { createOpportunity, deskAction } from './estimating-actions.mjs';
 import { findJobs, readTexts } from './edge.mjs';
+import { applyBidTalk, bidArgs, bidReadback, BID_CANCEL, BID_MS, BID_SAVE, inBidMode, isBidStart, isBidTalk, lineText, openingWork, YES } from './jose-bid.mjs';
 
 export const PENDING_MS = 5 * 60000;
 const confirmWords = /^\s*(?:yes|yeah|yep|confirm(?:ed)?|do it|go ahead|create it|start it|approved?)\b/i;
@@ -71,6 +72,13 @@ export function leadFields(text) {
       if (parts.length > 1) out.lastName = clean(parts.slice(1).join(' '), 60);
     }
   }
+  // "with Brayden Stephanson as GC": the person to talk to, unless the words are a company name.
+  const role = /\b(?:with|and|use|put)\s+([^,;\n]+?)\s+as\s+(?:the\s+|our\s+)?(?:gc|general contractor|client|customer|contact)\b/i.exec(rest)?.[1];
+  if (role && !out.companyName && !out.firstName) {
+    const name = clean(role, 120), parts = name.split(' ');
+    if (COMPANY.test(name) || parts.length === 1) out.companyName = name;
+    else { out.firstName = clean(parts[0], 60); out.lastName = clean(parts.slice(1).join(' '), 60); }
+  }
   const works = /\b(?:is|he's|she's|they're|works?)\s+(?:with|for|at)\s+([^,;\n]+?)(?=\s+(?:email|e-?mail|phone|cell|number|due|project|rebid)\b|[,;\n]|$)/i.exec(rest.replace(address || '', ' ').replace(/[?!.]+\s*$/, ''))?.[1];
   if (works && !out.companyName) out.companyName = clean(works, 120);
   const project = /\b(?:project|job)\s+(?:name\s+)?(?:is|called|named|:)\s*([^,;\n]+?)(?=\s+(?:at|for|email|phone|due)\b|[,;\n]|$)/i.exec(rest)?.[1];
@@ -78,6 +86,20 @@ export function leadFields(text) {
   const due = /\bdue\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})\b/i.exec(rest)?.[1];
   if (due) out.dueDate = due;
   if (/\brebid\b/i.test(t)) out.rebid = true;
+  return out;
+}
+// Jose asked who the GC is and the answer is just the name: "Lacy Construction." or "Lacy Construction (951) 454-5917".
+// Only while a lead is being taken, so a company name anywhere else is still a search.
+const NOT_A_NAME = /\b(?:jobs?|bids?|status|stage|estimates?|proposals?|change|orders?|list|show|find|open|pull|check|draft|create|make|start|awarded|active|dispatch|schedule|thanks?|thank|hello|cancel|never|mind|wait|help|please|yes|yeah|no|ok|okay)\b|\?/i;
+export function leadAnswer(text, state) {
+  const out = leadFields(text);
+  if (!state?.joseLead || out.companyName) return out;
+  const rest = String(text || '').replace(EMAIL, ' ').replace(PHONE, ' ').replace(out.address || '', ' ')
+    .replace(/^\s*(?:(?:it'?s|it is|they'?re|that'?s|the (?:gc|company)(?: is)?|with|from|for)\s+)+/i, '').replace(/[,;.!\s-]+$/, '').replace(/^[\s,;.-]+/, '');
+  const words = rest.split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 6 || /\d{3}/.test(rest) || NOT_A_NAME.test(rest) || out.firstName) return out;
+  const person = [state.joseLead.firstName, state.joseLead.lastName].filter(Boolean).join(' ').toLowerCase();
+  if (COMPANY.test(rest) || (state.joseNeeds === 'company' && words.length <= 4 && /^\p{Lu}/u.test(rest) && words.every(word => /^[\p{Lu}&]/u.test(word)) && rest.toLowerCase() !== person)) out.companyName = clean(rest, 120);
   return out;
 }
 const job_ = /\b(?:proposals?|bids?|change[- ]?orders?|c\.?\s?o\.?s?|estimates?|quotes?)\b/i;
@@ -130,12 +152,13 @@ export const isAuthorAsk = text => !question.test(text) && authorAsk.test(String
 const AUTHOR_HELD = "I won't make up the scope or the price. Tell me what changed, like: the change is remove two interior walls. Or want the scope TBD for now? Say confirm to save it as TBD.";
 const AUTHOR_NONE = "I won't make up the scope or the price, and I don't have a change order open. Tell me the job address and what changed. If the change isn't clear yet, I can save the scope as TBD.";
 
-export const WRITE_INTENTS = ['send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change', 'lead'];
+export const WRITE_INTENTS = ['bid', 'send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change', 'lead'];
 
 export function detectIntent(text) {
   if (intents.send(text)) return 'send';
   if (intents.lead(text)) return 'lead';
   if (intents.generate(text)) return 'generate';
+  if (isBidStart(text)) return 'bid';
   if (intents.fill(text)) return 'fill';
   if (intents.describe(text)) return 'describe';
   if (intents.stage(text)) return 'stage';
@@ -152,16 +175,17 @@ export function detectIntent(text) {
 const followUpWords = /^\s*(?:(?:ok(?:ay)?|yes|yeah|no|just|then|please|go ahead and|can you|could you|now|alright|all right|so|i (?:want|need|would like) you to|i'd like you to|let'?s)[,\s]+)*(?:create|make|open|draft|start|do|generate|build|fill|run)\b|\bdon'?t (?:write|price|generate|fill|describe)\b/i;
 export const FOLLOW_MS = 10 * 60000;
 export function followUpIntent(text, state, now = Date.now()) {
+  if (isBidTalk(text, state, now)) return 'bid';
   if (!state?.joseIntent || !WRITE_INTENTS.includes(state.joseIntent) || state.joseIntent === 'send') return null;
   if (!(Number(state.joseAt) > now - FOLLOW_MS) || question.test(text)) return null;
-  if (followUpWords.test(text)) return state.joseIntent;
+  if (state.joseIntent !== 'bid' && followUpWords.test(text)) return state.joseIntent;
   // Jose asked for something it still needs. The answer alone ("234 Test St", "2", "email is a@b.com") continues the same request.
-  if (state.joseIntent === 'lead' && state.joseLead && !cancelWords.test(text) && Object.keys(leadFields(text)).length) return 'lead';
+  if (state.joseIntent === 'lead' && state.joseLead && !cancelWords.test(text) && Object.keys(leadAnswer(text, state)).length) return 'lead';
   if (state.joseNeedsJob && !cancelWords.test(text) && (addressIn(text) || (state.choices?.length && choiceIn(text)))) return state.joseIntent;
   return null;
 }
 // Intents that act on one existing job, so a job in focus carries over when the message names none.
-const FOCUS_INTENTS = ['change', 'describe', 'fill', 'generate', 'proposal', 'stage'];
+const FOCUS_INTENTS = ['bid', 'change', 'describe', 'fill', 'generate', 'proposal', 'stage'];
 const stageTarget = text => /\bcontacted\b/i.test(text) ? 'contacted'
   : /\b(?:co|change[- ]?order)\b/i.test(text) && /\bin progress\b/i.test(text) ? 'in_progress'
   : /\b(?:proposal in progress|reopen|back to (?:in progress|proposal))\b/i.test(text) ? 'proposal_in_progress'
@@ -191,7 +215,7 @@ export function describeExtract(text) {
 
 // The model only earns its latency where wording is open: the change on a change order and the contact on a text.
 // The job is an address or "job ID" the Desk resolves itself, and the stage, cost sheet and proposal requests carry nothing else.
-const NO_MODEL = new Set(['proposal', 'fill', 'generate', 'stage']);
+const NO_MODEL = new Set(['bid', 'proposal', 'fill', 'generate', 'stage']);
 async function fields(text, extract, intent) {
   let out = null;
   if (extract && !NO_MODEL.has(intent)) { try { out = await extract(text); } catch { out = null; } }
@@ -264,7 +288,7 @@ async function previewAction(action, args, ctx) {
   if (status === 422) return { answer: 'I need a little more first: ' + (data.missing_fields || []).map(name => String(name).replace(/_/g, ' ')).join(', ') + ". Tell me and I'll try again.", pending: null };
   if (status !== 200 || !data.preview) return { answer: data.error || "I couldn't get a preview from the Desk, so I didn't create anything.", pending: null };
   const preview = data.preview;
-  if (!preview.canConfirm) return { answer: (preview.error || "The Desk won't allow that.") + (/No proposal yet/i.test(preview.error || '') ? ' I can start the estimate for you, just say so.' : '') + " I didn't create anything.", pending: null };
+  if (!preview.canConfirm) return { ...(/No proposal yet/i.test(preview.error || '') && !preview.isChangeOrder ? { noProposal: true } : {}), answer: (preview.error || "The Desk won't allow that.") + (/No proposal yet/i.test(preview.error || '') ? ' I can start the estimate for you, just say so.' : '') + " I didn't create anything.", pending: null };
   return {
     answer: readback(preview, args, ctx.voice),
     pending: { action, args, hash: preview.hash, idempotencyKey: randomUUID(), expires: ctx.now() + PENDING_MS },
@@ -289,7 +313,7 @@ const fieldWord = name => FIELD_WORDS.find(([pattern]) => pattern.test(String(na
 const joinWords = list => list.length < 3 ? list.join(' and ') : list.slice(0, -1).join(', ') + ', and ' + list.at(-1);
 // After a step that leads to the document, "ok now make it" means generate that same record, not draft another one.
 const nextIsGenerate = (ctx, jobId, price) => (jobId ? { joseIntent: 'generate', joseAt: ctx.now(), jobId, ...(price ? { josePrice: price } : {}) } : undefined);
-const leadState = (ctx, args) => ({ joseIntent: 'lead', joseAt: ctx.now(), ...(args ? { joseLead: args } : {}) });
+const leadState = (ctx, args, needs) => ({ joseIntent: 'lead', joseAt: ctx.now(), ...(args ? { joseLead: args } : {}), ...(needs ? { joseNeeds: needs } : {}) });
 
 async function previewLead(args, ctx) {
   const { status, data } = await createOpportunity({ dryRun: true, args, actor: ctx.actor }, ctx);
@@ -297,7 +321,7 @@ async function previewLead(args, ctx) {
   const missingFields = data?.missing_fields || preview?.missing_fields;
   if (missingFields?.length) {
     return { answer: 'Almost there. I still need ' + joinWords([...new Set(missingFields.map(fieldWord))]) + ". Tell me and I'll check again. I haven't created anything yet.",
-      pending: null, state: leadState(ctx, args) };
+      pending: null, state: leadState(ctx, args, missingFields.some(name => /company/i.test(String(name))) ? 'company' : '') };
   }
   if (!preview) {
     // Nothing usable came back. Keep what was heard so the next message can retry or add to it.
@@ -319,6 +343,11 @@ async function previewLead(args, ctx) {
 
 async function confirmLead(pending, ctx) {
   const { status, data } = await createOpportunity({ dryRun: false, args: pending.args, hash: pending.hash, idempotencyKey: pending.idempotencyKey, actor: ctx.actor }, ctx);
+  if (status === 200 && data.opportunityId && !data.pending) {
+    // The new job stays in focus, so the next words can go straight into its bid.
+    return { answer: 'Done. I created the opportunity for ' + pending.args.address + '. Want to write the bid now? Just tell me the scope, like: demolish exterior wall, 8 feet tall.', pending: null,
+      state: { joseIntent: 'bid', joseAt: ctx.now(), jobId: data.opportunityId, joseBid: { jobId: data.opportunityId, jobName: pending.args.address, lines: [] } } };
+  }
   if (status === 200 || status === 202) {
     return { answer: (data.pending || !data.opportunityId ? 'The Desk accepted the booking for ' + pending.args.address + ". Its opportunity ID is still pending, so check the Desk in a minute."
       : 'Done. I created the opportunity for ' + pending.args.address + '.') + ' You can open the Desk to price it.', pending: null, state: leadState(ctx, null) };
@@ -329,6 +358,68 @@ async function confirmLead(pending, ctx) {
   }
   if (status >= 500) return { answer: "I couldn't verify the outcome, so please check the Desk for " + pending.args.address + ' before trying again.', pending: null, state: leadState(ctx, null) };
   return { answer: (data?.error || data?.preview?.error || "The Desk didn't finish that.") + " I didn't create anything.", pending: null, state: leadState(ctx, null) };
+}
+
+// ---------- writing the bid ----------
+// The operator talks, Jose keeps the bid and reads it back, and one "save it" writes it into the job's PDF proposal draft in the Desk.
+// Each turn is a Desk preview, so what is read back is what will be saved. The scope is the operator's words (jose-bid.mjs).
+const bidState = (ctx, bid) => ({ joseIntent: 'bid', joseAt: ctx.now(), jobId: bid.jobId, joseBid: bid });
+const bidHeld = bid => 'I still have it: ' + bid.lines.map(lineText).join('. ') + '.';
+const NO_SCOPE = "What's in the scope? Say it in your words, like: demolish exterior wall, 8 feet tall, 136 feet long.";
+async function previewBid(bid, ctx, note = '') {
+  const args = bidArgs(bid), state = bidState(ctx, bid);
+  if (!args) return { answer: (note ? note + ' ' : '') + 'The bid is empty. ' + NO_SCOPE, pending: null, state };
+  const { status, data } = await deskAction({ action: 'write_bid', dryRun: true, args, actor: ctx.actor }, ctx);
+  const preview = data?.preview;
+  if (!preview) {
+    const why = status === 400 && /unsupported|invalid desk action/i.test(data?.error || '') ? 'The Desk does not take bids from me yet. It needs its update first.' : data?.error || "I couldn't reach the Desk.";
+    return { answer: why + ' Nothing was saved. ' + (bid.lines.length ? bidHeld(bid) + ' Say save it to try again.' : ''), pending: null, state };
+  }
+  if (!preview.canConfirm) return { answer: (preview.error || "The Desk won't allow that.") + ' Nothing was saved.', pending: null, state: { view: 'status', jobId: bid.jobId } };
+  const named = { ...bid, jobName: preview.jobName || bid.jobName };
+  return { answer: bidReadback(named, { preview, voice: ctx.voice, note }), state: bidState(ctx, named),
+    pending: { action: 'write_bid', args, bid: named, hash: preview.hash, idempotencyKey: randomUUID(), expires: ctx.now() + BID_MS } };
+}
+async function saveBid(pending, ctx) {
+  const { status, data } = await deskAction({ action: 'write_bid', dryRun: false, args: pending.args, hash: pending.hash, idempotencyKey: pending.idempotencyKey, actor: ctx.actor }, ctx);
+  const bid = pending.bid;
+  if (status === 200) {
+    const saved = { ...bid, title: data.title || bid.title, saved: bid.lines.map(lineText), ask: null, dirty: false };
+    return { answer: 'Saved. The bid for ' + (data.jobName || bid.jobName) + ' is in the Desk' + (data.price ? ' at ' + data.price : '') + '. ' +
+      (data.missingPrice ? "It still needs a price. Tell me one and I'll add it." : 'Open its Proposal tab, check it and press Generate PDF.') + ' Nothing went to the GC.', pending: null, state: bidState(ctx, saved) };
+  }
+  if (status === 409 && data?.preview?.canConfirm) {
+    return { answer: bidReadback(bid, { preview: data.preview, voice: ctx.voice, note: 'Someone changed this bid in the Desk, so nothing was saved yet.' }), state: bidState(ctx, bid),
+      pending: { ...pending, hash: data.preview.hash, idempotencyKey: randomUUID(), expires: ctx.now() + BID_MS } };
+  }
+  if (status >= 500) return { answer: "I couldn't verify that it saved. Check the job's Proposal tab in the Desk before trying again.", pending: null, state: bidState(ctx, bid) };
+  return { answer: (data?.error || data?.preview?.error || "The Desk didn't finish that.") + ' Nothing was saved.', pending: null, state: bidState(ctx, bid) };
+}
+// One turn inside a bid. null when the words are not about it.
+async function bidTurn(text, live, ctx) {
+  const held = live?.action === 'write_bid' ? live : null;
+  const state = ctx.lastState, open = inBidMode(state, ctx.now());
+  const bid = (open && state.joseBid) || held?.bid || (open ? { jobId: state.jobId, lines: [] } : null);
+  if (!bid) return null;
+  const answering = open && bid.ask && YES.test(text);
+  const talk = open && isBidTalk(text, state, ctx.now());
+  if (!held && !talk && !(open && BID_CANCEL.test(text))) return null;
+  if (!ctx.access?.admin) return { answer: 'I can only write bids for admins.', pending: null };
+  if (BID_CANCEL.test(text)) {
+    return { answer: held ? "Okay, I dropped that. I didn't save it." : 'Okay.', pending: null, state: { view: 'status', jobId: bid.jobId } };
+  }
+  if (BID_SAVE.test(text) && !answering) {
+    if (held) return saveBid(held, ctx);
+    if (!bid.lines.length) return { answer: NO_SCOPE, pending: live, state: bidState(ctx, bid) };
+    return bid.dirty ? previewBid(bid, ctx) : { answer: 'That bid is already saved. Tell me what to change, or open it in the Desk.', pending: live, state: bidState(ctx, bid) };
+  }
+  if (!talk) return null;
+  // Another preview is waiting for a yes. Do not drop it without saying so.
+  if (live && !held) return { answer: 'You still have something waiting for a yes. Say confirm or cancel first, then we go on with the bid.', pending: live, state };
+  const next = applyBidTalk(text, bid);
+  if (next.read) return { answer: bidReadback(next.bid, { voice: false }), pending: held, state: bidState(ctx, bid) };
+  if (!next.changed) return { answer: next.note || (bid.lines.length ? "I didn't catch what to change. " + bidHeld(bid) : NO_SCOPE), pending: held, state: bidState(ctx, bid) };
+  return previewBid({ ...next.bid, dirty: true }, ctx, next.note);
 }
 
 async function confirm(pending, ctx) {
@@ -412,6 +503,8 @@ export function priceIn(text) {
   return Math.round(n * (m[2] || m[4] ? 1000 : 1)) || 0;
 }
 const priceHeld = amount => amount ? " I'll use " + usd(amount) + ' as the price when you generate it.' : '';
+// "Yes create it in the estimating desk" is a yes to the lead that was just read back.
+const LEAD_CONFIRM = /^\s*(?:(?:ok(?:ay)?|yeah|yes|yep|yup|sure|please|go ahead and|jose)[,\s]+)*(?:create|make|add|book|open|put)\s+(?:it|that|the (?:opportunity|lead))(?:\s+(?:in(?:to)?|on|to) the (?:(?:estimating )?desk|demo pipeline|pipeline)|\s+(?:now|please|for me|jose))*[\s.!]*$/i;
 const CONFIRM_HELD = /^\s*(?:(?:ok(?:ay)?|yeah|yes|yep|yup|sure|please)[,\s]+)*(?:confirm(?:ed)?|do it|go ahead|looks good|sounds good|that works|approved?|create it|start it|yes|yeah|yep|yup)[\s.!]*$/i;
 
 // ctx: { env, fetchImpl, signal, actor, access: { admin, mailbox }, extract(text) -> object, voice, now }
@@ -421,12 +514,21 @@ export async function joseDesk(text, pending, input) {
   const ctx = { now: Date.now, ...input };
   // A preview set aside because the caller moved on to something else is not confirmed by a later "confirm".
   const live = pending && pending.expires > ctx.now() && !pending.suspended ? pending : null;
-  const confirmed = ctx.scoped ? CONFIRM_HELD.test(text) : confirmWords.test(text);
+  try {
+    const bidding = await bidTurn(text, live, ctx);
+    if (bidding) return bidding;
+  } catch (error) {
+    if (ctx.signal?.aborted) throw error;
+    return { answer: 'I lost the Desk for a moment. Nothing was saved. Say that again.', pending: live };
+  }
+  const confirmed = (live?.action === 'create_opportunity' && LEAD_CONFIRM.test(text)) || (ctx.scoped ? CONFIRM_HELD.test(text) : confirmWords.test(text));
   if (live && confirmed) {
     if (!ctx.access?.admin) return { answer: "I can only do that for admins.", pending: null };
     return confirm(live, ctx);
   }
-  if (live && cancelWords.test(text)) return { answer: "No problem, I canceled that. I didn't create anything.", pending: null };
+  // "No, the phone is ..." corrects the lead instead of throwing it away.
+  const correcting = live?.action === 'create_opportunity' && Object.keys(leadFields(text)).length > 0;
+  if (live && cancelWords.test(text) && !correcting) return { answer: "No problem, I canceled that. I didn't create anything.", pending: null };
   if (live?.action === 'draft_change_order' && ctx.access?.admin) {
     const detected = detectIntent(text);
     const edited = detected ? '' : changeEdit(text);
@@ -444,7 +546,7 @@ export async function joseDesk(text, pending, input) {
     }
   }
   const follow = followUpIntent(text, ctx.lastState, ctx.now());
-  let intent = detectIntent(text) || follow;
+  let intent = detectIntent(text) || follow || (correcting && ctx.lastState?.joseLead ? 'lead' : null);
   // "Just create the opportunity, don't write it yet" right after a change order or estimate means that request,
   // not a new lead. A lead needs an address or the word lead in the sentence, or no other request in progress.
   if (intent === 'lead' && follow && follow !== 'lead' && !addressIn(text) && !/\bleads?\b/i.test(text)) intent = follow;
@@ -471,7 +573,7 @@ export async function joseDesk(text, pending, input) {
     if (!ctx.access?.admin) return { answer: "I can only do leads, change orders, estimates and proposals for admins, and this sign-in isn't one.", pending: live };
     if (intent === 'lead') {
       const prior = ctx.lastState?.joseLead && Number(ctx.lastState.joseAt) > ctx.now() - FOLLOW_MS ? ctx.lastState.joseLead : {};
-      const args = { ...prior, ...leadFields(text) };
+      const args = { ...prior, ...leadAnswer(text, ctx.lastState) };
       if (!args.address) return { answer: "Sure, what's the job address for the new lead?", pending: live, state: leadState(ctx, args) };
       return previewLead(args, ctx);
     }
@@ -482,8 +584,15 @@ export async function joseDesk(text, pending, input) {
     const eligible = intent === 'change' ? { eligible: 'change_order' } : {};
     // No address in this message and a job already in focus (just read, or just picked): that job is the one, not a search for the change wording.
     // The preview names the job and nothing is written until confirm.
-    const sameRequest = !ctx.lastState?.joseIntent; // the last turn was a read, not a request still waiting on something
+    const sameRequest = !ctx.lastState?.joseIntent || inBidMode(ctx.lastState, ctx.now()); // the last turn was a read, not a request still waiting on something
     const focusId = !chosenId && !addressIn(text) && FOCUS_INTENTS.includes(intent) && sameRequest ? ctx.lastState?.jobId || null : null;
+    if (intent === 'bid' && live?.action === 'write_bid') {
+      const address = addressIn(text);
+      const more = openingWork(text, address);
+      if (!address || live.bid.jobName?.toLowerCase().startsWith(address.toLowerCase())) return more ? await previewBid({ ...applyBidTalk(more, live.bid).bid, dirty: true }, ctx) : { answer: bidReadback(live.bid, { voice: ctx.voice }), pending: live, state: bidState(ctx, live.bid) };
+      return { answer: 'You have a bid for ' + live.bid.jobName + ' that is not saved. Say save it or cancel first.', pending: live, state: bidState(ctx, live.bid) };
+    }
+    if (intent === 'generate' && live?.action === 'write_bid') return { answer: 'That bid is not saved yet. Say save it first.', pending: live, state: bidState(ctx, live.bid) };
     const early = ctx.resolveJob && !chosenId && !focusId && (intent === 'change' || intent === 'describe') && addressIn(text) ? ctx.resolveJob(text, '', eligible) : null;
     early?.catch(() => {});
     const heard = await fields(text, ctx.extract, intent);
@@ -495,6 +604,13 @@ export async function joseDesk(text, pending, input) {
     if (intent === 'stage' && !target) return { answer: "Which stage? I can move it to Contacted, Proposal In Progress or CO in Progress.", pending: live };
     // "at 3k" in this message, or the price heard while the draft was held, for the same record.
     const priceFor = id => priceIn(text) || (ctx.lastState?.josePrice && ctx.lastState.jobId === id && Number(ctx.lastState.joseAt) > ctx.now() - FOLLOW_MS ? ctx.lastState.josePrice : 0);
+    // The bid: open it on that job, with any work said in the same breath or before Jose asked which job.
+    const work = intent === 'bid' ? openingWork(text, addressIn(text)) || carried?.joseWork || '' : '';
+    const openBid = (id, name = '') => {
+      const same = ctx.lastState?.joseBid?.jobId === id ? ctx.lastState.joseBid : { jobId: id, jobName: name, lines: [] };
+      if (work) return previewBid({ ...applyBidTalk(work, same).bid, dirty: true }, ctx);
+      return { answer: same.lines.length ? bidReadback(same, { voice: ctx.voice }) : (same.jobName ? 'Okay, the bid for ' + same.jobName + '. ' : 'Okay. ') + NO_SCOPE, pending: live, state: bidState(ctx, same) };
+    };
     const actionFor = (picked) => {
       if (intent === 'change') return ['draft_change_order', { jobId: picked.id, description: change || 'TBD', requestedBy: clean(ctx.actorName || ctx.actor, 120) }];
       if (intent === 'proposal') return ['start_proposal', { jobId: picked.id }];
@@ -509,20 +625,24 @@ export async function joseDesk(text, pending, input) {
         : focusId ? { verified: true, state: { view: ctx.lastState.view || 'status', offset: 0, jobId: focusId } }
         : await (early || ctx.resolveJob(text, job, eligible));
       const jobId = resolved.verified ? resolved.state?.jobId : null;
-      if (!jobId) return { answer: resolved.answer, pending: live, state: remember(resolved.state, { joseNeedsJob: true, ...(change ? { joseChange: change } : {}) }) };
+      if (!jobId) return { answer: resolved.answer, pending: live, state: remember(resolved.state, { joseNeedsJob: true, ...(work ? { joseWork: work } : {}), ...(change ? { joseChange: change } : {}) }) };
+      if (intent === 'bid') return await openBid(jobId, resolved.answer ? clean(resolved.answer.split('\n')[0], 160) : '');
       const [action, args] = actionFor({ id: jobId });
       const next = await previewAction(action, args, ctx);
+      // No proposal and no estimate on a job: Jose can write it from what he is told.
+      if (intent === 'generate' && next.noProposal) return { answer: next.answer + " Or tell me the scope and I'll write the bid.", pending: null, state: bidState(ctx, { jobId, jobName: '', lines: [] }) };
       return { ...next, state: remember(resolved.state) };
     }
     const examples = {
       change: ctx.voice ? 'Sure. Which job is the change order for?' : 'Sure. Which job is the change order for? For example: draft a change order on 123 Main for 400 square feet of extra drywall demo.',
+      bid: 'Sure. Which job is the bid for? Give me the address.',
       proposal: 'Sure. Which job should I start the estimate on?',
       describe: 'Which change order? Give me the job address with it.',
       fill: 'Which job or change order should I fill the cost sheet for?',
       generate: 'Which job or change order should I generate?',
       stage: 'Which job or change order should I move?',
     };
-    if (!job) return { answer: examples[intent], pending: live, state: askJob() };
+    if (!job) return { answer: examples[intent], pending: live, state: askJob(work ? { joseWork: work } : {}) };
     // Change orders hang off won Demo jobs (Labor and Containers are searched so Jose can say why not).
     // Everything else works on Demo jobs and on change orders.
     const pipelines = intent === 'change' ? ['demo', 'labor', 'containers'] : ['demo', 'change_orders'];
@@ -536,6 +656,7 @@ export async function joseDesk(text, pending, input) {
     if (intent === 'describe' && choice.job.pipeline !== 'change_orders') {
       return { answer: choice.job.name + " isn't a change order. Tell me the change order number along with the job.", pending: live };
     }
+    if (intent === 'bid') return await openBid(choice.job.id, choice.job.name);
     const [action, args] = actionFor(choice.job);
     const next = await previewAction(action, args, ctx);
     return { ...next, state: { jobId: choice.job.id, joseIntent: intent, joseAt: ctx.now() } };
