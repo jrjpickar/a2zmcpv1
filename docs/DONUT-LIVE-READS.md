@@ -4,8 +4,12 @@ Every result is `{ asOf, source, stale, fetchedAt, ...data }`. A failed source i
 All tools carry `readOnlyHint: true`. Writes (`slack_post`, `slack_reply`, `sms_send`) are unchanged and stay behind `MCP_SEND=on`.
 
 ## ops_conversations (scope `ops:conv:read`, needs `GHL_PIT_TOKEN`)
-`{ threads: [{ id, name|null, phone|null, unread: true|false|null, events: [Event] }] }`
+Input `{ limit?, assignedTo? }`. `assignedTo` is a GHL user id (from `ops_users`), `me` (the signed-in person) or `unassigned`. Left out: every thread, as before.
+`{ assigneesResolved, threads: [{ id, assignedTo?: { id, display|null } | null, name|null, phone|null, unread: true|false|null, events: [Event] }] }`
 `Event = { id|null, kind: "call"|"msg", dir: "in"|"out"|null, status|null, outcome|null, durationSec|null, body|null, ts|null, line|null }`
+- `assignedTo`: `null` means nobody is assigned. The field is left out when GHL did not say. `display` is `null` when the name could not be read; `assigneesResolved: false` means the GHL user list was refused or down. `me` from a sign-in with no GHL user is an error, never everyone's threads.
+- GHL scopes: `conversations.readonly` (search and `assignedTo`), `conversations/message.readonly` (messages), `users.readonly` (names only). A refusal names the one that failed.
+- `Unknown tool` means the key has no comms role (or admin), or the server has no `GHL_PIT_TOKEN`. `whoami.access.conversations` says which.
 - `outcome` (calls only): `answered`, `missed` (inbound, nobody answered), `no_answer` (outbound), `voicemail`, else `null` (unknown status, never guessed).
 - `line`: the A2Z business number (`from` when outbound, `to` when inbound), `null` when GHL does not send it. Not verified against a live GHL response.
 - `durationSec`: GHL `meta.call.duration`, `null` when absent. Email and other message types are skipped.

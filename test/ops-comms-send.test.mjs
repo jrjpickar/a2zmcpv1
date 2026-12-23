@@ -7,7 +7,7 @@ import mcp from '../netlify/functions/mcp.mjs';
 import { actions, ROLES, SCOPES } from '../netlify/functions/lib/actions.mjs';
 import { setCoreClientForTests } from '../netlify/functions/lib/core-store.mjs';
 import { mapBids, mapChangeOrders, mapDispatchJobs } from '../netlify/functions/lib/ops-read.mjs';
-import { callOutcome, mapEvent, opsSlackFeed, slackAllowlist } from '../netlify/functions/lib/ops-comms.mjs';
+import { callOutcome, mapEvent, opsConversations, opsSlackFeed, slackAllowlist } from '../netlify/functions/lib/ops-comms.mjs';
 import { smsSend, tenDigits } from '../netlify/functions/lib/ops-send.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -277,6 +277,47 @@ test('ops_conversations: a failed thread read is an error, not a shorter list; s
   assert.equal(down.result.isError, true);
   assert.equal((await call(T.est, 'ops_conversations', {}, { env: commsEnv })).error.message, 'Unknown tool');
   assert.equal((await call(T.adm, 'ops_conversations', { limit: 0 }, { env: commsEnv, fetchImpl: ghlConv() })).result.isError, true);
+});
+
+// A GHL that applies the documented assignedTo search parameter (or, with ignoreFilter, does not).
+const ghlAssigned = ({ users = true, ignoreFilter = false, searchStatus = 200, messageStatus = 200, seen = [] } = {}) => async url => {
+  const target = new URL(url); seen.push(target.pathname + target.search);
+  const rows = [{ id: 'a1', fullName: 'One Sample', assignedTo: 'ghl-comms' }, { id: 'a2', fullName: 'Two Sample', assignedTo: 'ghl-other' }, { id: 'a3', fullName: 'Three Sample', assignedTo: null }, { id: 'a4', fullName: 'Four Sample' }];
+  if (target.pathname === '/conversations/search') {
+    const want = target.searchParams.get('assignedTo');
+    return searchStatus !== 200 ? new Response('x', { status: searchStatus })
+      : Response.json({ conversations: ignoreFilter || !want ? rows : rows.filter(row => (row.assignedTo || 'unassigned') === want) });
+  }
+  if (target.pathname.endsWith('/messages')) return messageStatus !== 200 ? new Response('x', { status: messageStatus }) : Response.json({ messages: [] });
+  if (target.pathname === '/users/') return users ? Response.json({ users: [{ id: 'ghl-comms', name: 'Cam Sample', email: 'cam@example.test' }] }) : new Response('x', { status: 401 });
+  throw new Error('unexpected ' + target.pathname);
+};
+const freshEnv = () => ({ ...commsEnv, GHL_LOCATION_ID: 'loc-' + Math.random().toString(36).slice(2) }); // fresh GHL user cache
+const threadsOf = async (args, options, context = {}) => opsConversations(args, freshEnv(), { fetchImpl: ghlAssigned(options), user: { ghlUserId: 'ghl-comms' }, ...context });
+
+test('ops_conversations: assignedTo names the person, null is unassigned, and unknown is left out', async () => {
+  const { threads, assigneesResolved } = await threadsOf({});
+  assert.deepEqual(threads.map(thread => thread.assignedTo), [{ id: 'ghl-comms', display: 'Cam Sample' }, { id: 'ghl-other', display: null }, null, undefined]);
+  assert.ok(!('assignedTo' in threads[3])); assert.equal(assigneesResolved, true);
+  const nameless = await threadsOf({}, { users: false });
+  assert.deepEqual([nameless.threads.length, nameless.threads[0].assignedTo, nameless.assigneesResolved], [4, { id: 'ghl-comms', display: null }, false], 'no users.readonly: threads still come, without names');
+});
+
+test('ops_conversations: filter by a user id, me or unassigned', async () => {
+  const ids = async (args, options, context) => (await threadsOf(args, options, context)).threads.map(thread => thread.id);
+  const seen = [];
+  assert.deepEqual(await ids({ assignedTo: 'ghl-other' }, { seen }), ['a2']);
+  assert.equal(new URL('https://x' + seen[0]).searchParams.get('assignedTo'), 'ghl-other');
+  assert.deepEqual(await ids({ assignedTo: 'me' }), ['a1']);
+  assert.deepEqual(await ids({ assignedTo: 'unassigned' }), ['a3', 'a4']);
+  assert.deepEqual((await ids({ assignedTo: 'me' }, { ignoreFilter: true })).filter(id => id === 'a2' || id === 'a3'), [], "someone else's thread is never shown as a match");
+  await assert.rejects(ids({ assignedTo: 'me' }, {}, { user: { ghlUserId: null } }), /not linked/);
+  await assert.rejects(ids({ assignedTo: 'a b&c' }), /GHL user id, me or unassigned/);
+});
+
+test('ops_conversations: a refusal names the exact HighLevel scope to add', async () => {
+  await assert.rejects(threadsOf({}, { searchStatus: 401 }), error => /conversations\.readonly/.test(error.message) && !/message\.readonly/.test(error.message));
+  await assert.rejects(threadsOf({}, { messageStatus: 401 }), /conversations\/message\.readonly/);
 });
 
 test('call outcomes: missed, voicemail, no answer; unknown status stays null', () => {

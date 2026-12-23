@@ -221,8 +221,9 @@ actions.push(
     env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, fetchImpl, user, now }) => opsSlackFeed(args, env, { fetchImpl, user, now })),
   commsRead('ops_slack_channels', 'The Slack channels this connection may read: id and label. From config, no Slack call.',
     schema({}), 'ops:slack:read', env => Boolean(env.SLACK_BOT_TOKEN?.trim()) && slackAllowlist(env).length > 0, (args, { env, now }) => opsSlackChannels(env, { now })),
-  commsRead('ops_conversations', 'Recent SMS and call threads from GoHighLevel: id, name, phone, unread, and events { kind call or msg, dir in or out, status, body, ts, line }.',
-    schema({ limit: { type: 'integer', minimum: 1, maximum: 15 } }), 'ops:conv:read', ghlReady, (args, { env, fetchImpl, now }) => opsConversations(args, env, { fetchImpl, now })),
+  commsRead('ops_conversations', 'Recent SMS and call threads from GoHighLevel: id, assignedTo { id, display } (null = unassigned, absent = unknown), name, phone, unread, and events { kind call or msg, dir in or out, status, body, ts, line }.',
+    schema({ limit: { type: 'integer', minimum: 1, maximum: 15 }, assignedTo: { type: 'string', maxLength: 100, description: 'Only threads assigned to this person: a GHL user id from ops_users, "me", or "unassigned"' } }),
+    'ops:conv:read', ghlReady, (args, { env, fetchImpl, now, user }) => opsConversations(args, env, { fetchImpl, now, user })),
   commsRead('ops_conversation_lines', 'The business phone numbers (name, number) that calls and texts use.',
     schema({}), 'ops:conv:read', ghlReady, (args, { env, fetchImpl, now }) => opsConversationLines(args, env, { fetchImpl, now })),
 );
