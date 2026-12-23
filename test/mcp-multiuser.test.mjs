@@ -136,7 +136,7 @@ test('roles see the right tools; Ops tools need ops:read and their source', asyn
     assert.ok(!list.includes('a2z_mail_create_draft') && !list.includes('a2z_create_opportunity'));
   }
   assert.ok(!(await names(T.adm, baseEnv)).some(name => name.startsWith('ops_')), 'hidden when the source is not configured');
-  for (const entry of actions.filter(item => item.name.startsWith('ops_') && !/^ops_(slack_feed|slack_channels|conversations|conversation_lines)$/.test(item.name))) {
+  for (const entry of actions.filter(item => item.name.startsWith('ops_') && !/^ops_(slack_feed|slack_channels|conversations|conversation_lines|contacts_search|contact|tasks_list|task_save|task_complete)$/.test(item.name))) {
     assert.equal(entry.scope, 'ops:read'); assert.equal(entry.risk, 'read'); assert.equal(entry.annotations.readOnlyHint, true);
   }
 });

@@ -17,7 +17,7 @@ export const BUILD_MS = 12000;
 export const CATALOG = new Set(['a2z_operating_report', 'metric_history', 'a2z_mail_command_center',
   'email_get_metrics', 'email_get_unanswered', 'email_get_opportunities', 'email_get_deadlines', 'email_get_followups', 'email_get_payment_commitments', 'email_get_risks', 'email_get_briefing', 'email_get_volume', 'email_get_commitments', 'email_get_alerts',
   'core_jobs_search', 'core_revenue_summary', 'core_calls_summary', 'core_bids_list', 'core_sync_health',
-  'ops_dispatch_jobs', 'ops_estimating_pipeline', 'ops_won_jobs', 'ops_change_orders', 'ops_users', 'ops_conversations', 'ops_conversation_lines', 'ops_slack_feed']);
+  'ops_dispatch_jobs', 'ops_estimating_pipeline', 'ops_won_jobs', 'ops_change_orders', 'ops_users', 'ops_conversations', 'ops_conversation_lines', 'ops_slack_feed', 'ops_tasks_list']);
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const routinesKey = userId => 'jose/routines/' + sha(String(userId)).slice(0, 40);

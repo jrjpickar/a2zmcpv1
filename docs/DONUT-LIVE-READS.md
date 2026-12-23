@@ -43,3 +43,21 @@ GHL private integration tokens are scoped. A token can read conversations (`/con
 `GET /users/?locationId=` (needs `users.readonly`) and `GET /phone-system/numbers/location/{id}` (needs `phonenumbers.read`).
 The error now says which scope to check. Editing scopes on the existing integration needs no redeploy. Creating a new token does (set `GHL_PIT_TOKEN`, redeploy).
 `jose_read_texts` is a different path (Jose edge worker, `MCP_MAIL_TOKEN`, chat only). Donut uses `ops_conversations` instead.
+
+## Contacts and tasks (HighLevel, needs `GHL_PIT_TOKEN`)
+
+| Tool | Right | Input | Result |
+|---|---|---|---|
+| `ops_contacts_search` | `ops:contacts:read` | `{ query, limit? 1-20 }` | `{ asOf, source, contacts: [{ id, name, firstName, lastName, phone, email, address, companyName, assignedTo }] }` |
+| `ops_contact` | `ops:contacts:read` | `{ id }` | `{ contact: { ...same, tags, notes, opportunities, tasks }, failed: [] }` |
+| `ops_tasks_list` | `ops:tasks:read` | `{ assignedTo?, contactId?, status?, limit? }` | `{ tasks: [{ id, contactId, contactName, title, body, dueDate, completed, assignedTo }], truncated }` |
+| `ops_task_save` | `ops:tasks:write` | `{ taskId?, contactId, title, body?, dueDate, assignedTo?, idempotencyKey }` | `{ ok, written, task }` |
+| `ops_task_complete` | `ops:tasks:write` | `{ taskId, contactId, completed }` | `{ ok, written, task }` |
+
+- Dispatcher, estimator, comms and admin keys have the three rights. Viewer has none. Existing keys get them with no reissue.
+- A person may create a task for anyone, and change a task that is theirs or that nobody is assigned to. A task assigned to someone else needs `ops:tasks:any` (administrators and the owner).
+- Both writes are hidden unless `MCP_SEND=on`. There is no delete tool. Show the person the change and wait for their yes.
+- `failed` can hold `notes`, `tasks`, `opportunities` (that part is null), `stage_names` or `assignee_names` (those names are null).
+- `status` is `open` when left out. A `dueDate` with no time is 5 PM Pacific.
+- `written: false` means nothing had to change, or the same `idempotencyKey` was already saved (`duplicate: true`).
+- When HighLevel does not answer a write, the error says the task may or may not be saved, and that key is not sent again.
