@@ -3,6 +3,8 @@
 // The optional JARVIS_EMAIL_URL overrides the counters endpoint only.
 import { ExposedError } from './http.mjs';
 import { commandCenterUrl, inboxPage, mailCounts } from './mail-feed.mjs';
+import { triage } from './mail-triage.mjs';
+import { loadMailFilters } from '../mail-filters.mjs';
 
 // The saved snapshot is the shared mailbox, for service keys only. A person's own snapshot stays in memory, by person and mailbox.
 export const MAIL_KEY = 'mail/snapshot';
@@ -40,7 +42,9 @@ export const sampleMailbox = () => ({
   messagesAvailable: true,
 });
 
-export async function fetchMailbox({ env = process.env, fetchImpl = fetch, mailbox = null } = {}) {
+// filters: the saved allow and block lists. The messages come back with what needs a person first. Newsletters, notices and repeated
+// threads are left out of messages; hidden counts them and notShown names them, so the agent can say what it did not read.
+export async function fetchMailbox({ env = process.env, fetchImpl = fetch, mailbox = null, filters = null } = {}) {
   if (env.DATA_MODE === 'sample') return sampleMailbox();
   const { token, mailToken, url, pages } = mailSettings(env);
   if (!token) throw fail('Set MCP_COMMAND_CENTER_TOKEN so the Email agent can read the mailbox.', 503);
@@ -50,32 +54,36 @@ export async function fetchMailbox({ env = process.env, fetchImpl = fetch, mailb
     return response.json();
   };
   const { stats = null, asOf = null } = mailbox ? await mailCounts({ token, url, mailbox, fetchImpl, timeoutMs: 8000 }) : await get(url);
-  const messages = [];
+  const read = [];
   let cursor = null, messagesAvailable = false;
   for (let page = 0; mailToken && page < pages; page++) {
     let data;
-    try { data = await inboxPage({ token: mailToken, cursor, fetchImpl, mailbox }); } catch (error) {
+    try { data = await inboxPage({ token: mailToken, cursor, fetchImpl, mailbox, includeHeaders: true }); } catch (error) {
       if (page === 0) throw error;
       break;
     }
     messagesAvailable = true;
-    for (const message of data.messages.slice(0, 5)) {
-      if (typeof message?.subject !== 'string' || typeof message.text !== 'string') continue;
-      messages.push({
-        subject: excerpt(message.subject, 200),
-        ...(typeof message.from === 'string' ? { from: excerpt(message.from, 120) } : {}),
-        receivedAt: typeof message.receivedAt === 'string' ? message.receivedAt.slice(0, 40) : null,
-        text: excerpt(message.text, 700),
-      });
-    }
+    read.push(...data.messages.slice(0, 5).filter(message => typeof message?.subject === 'string' && typeof message.text === 'string'));
     cursor = data.nextCursor;
     if (!cursor) break;
   }
-  return { source: 'email-app', syncedAt: new Date().toISOString(), asOf: typeof asOf === 'string' ? asOf : null, stats, messages, messagesAvailable };
+  const { items, filtered, hidden } = triage(read, filters ? { MAIL_SUMMARY_ALLOWLIST: filters.allowlist.join(','), MAIL_SUMMARY_BLOCKLIST: filters.blocklist.join(',') } : env);
+  const messages = items.map(message => ({
+    subject: excerpt(message.subject, 200),
+    ...(typeof message.from === 'string' ? { from: excerpt(message.from, 120) } : {}),
+    receivedAt: typeof message.receivedAt === 'string' ? message.receivedAt.slice(0, 40) : null,
+    text: excerpt(message.text, 700),
+    ...(message.needs.length ? { signals: message.needs } : {}),
+    ...(message.earlier ? { earlierInThread: message.earlier.slice(0, 4).map(item => ({ from: excerpt(String(item.from || ''), 120), text: excerpt(item.text, 300) })) } : {}),
+  }));
+  const notShown = filtered.map(item => ({ subject: excerpt(item.subject, 120), from: excerpt(item.from, 80), reason: item.reason }));
+  return { source: 'email-app', syncedAt: new Date().toISOString(), asOf: typeof asOf === 'string' ? asOf : null, stats, messages, messagesAvailable, hidden, notShown };
 }
 
+const savedFilters = (store, env) => (store ? loadMailFilters(async () => store, env).catch(() => null) : null);
+
 export async function syncMailbox({ env = process.env, fetchImpl = fetch, store }) {
-  const snapshot = await fetchMailbox({ env, fetchImpl });
+  const snapshot = await fetchMailbox({ env, fetchImpl, filters: await savedFilters(store, env) });
   await store.setJSON(MAIL_KEY, snapshot, {});
   return snapshot;
 }
@@ -90,7 +98,7 @@ export async function mailboxContext({ env = process.env, fetchImpl = fetch, sto
     const held = personal.get(key);
     if (held && now() - held.at < maxAgeMs) return held.snapshot;
     personal.delete(key);
-    const snapshot = await fetchMailbox({ env, fetchImpl, mailbox }).catch(error => {
+    const snapshot = await fetchMailbox({ env, fetchImpl, mailbox, filters: await savedFilters(store, env) }).catch(error => {
       // Say why this mailbox was refused. Anything else is an outage.
       if (error.agentStatus) throw error;
       throw fail(error instanceof ExposedError || error.mailError ? error.message : 'Your mailbox could not be read right now. Try again shortly.', 502);
@@ -102,7 +110,7 @@ export async function mailboxContext({ env = process.env, fetchImpl = fetch, sto
   const stored = store ? await store.getWithMetadata(MAIL_KEY, { type: 'json' }).then(entry => entry?.data, () => null) : null;
   if (stored && Date.now() - Date.parse(stored.syncedAt) < maxAgeMs) return stored;
   try {
-    const snapshot = await fetchMailbox({ env, fetchImpl });
+    const snapshot = await fetchMailbox({ env, fetchImpl, filters: await savedFilters(store, env) });
     if (store) await store.setJSON(MAIL_KEY, snapshot, {}).catch(() => {});
     return snapshot;
   } catch (error) {

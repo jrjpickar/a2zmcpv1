@@ -12,6 +12,7 @@ import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS }
 import { dispatchScheduleConfirm, dispatchSchedulePreview, dispatchWonJob, opsWonJobs, scheduleReady, STEPS, wonJobsReady } from './dispatch-schedule.mjs';
 import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
+import { triageBriefing } from './mail-triage.mjs';
 import { accessReport } from './access-report.mjs';
 import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
@@ -124,7 +125,8 @@ actions.push(
   emailRead('email_get_contact_history', 'GC or customer communication history.', { contact: string, limit: lim(100) }, ['contact']),
   emailRead('email_get_payment_commitments', 'Payment commitments found in email.', { ...range, limit: lim(50) }),
   emailRead('email_get_risks', 'Disputes, complaints, delays and payment issues.', { ...range, limit: lim(50) }),
-  emailRead('email_get_briefing', 'Operational email briefing for a date.', range),
+  // The same briefing, with a short list to lead with and a count of what was left out (mail-triage.mjs).
+  (entry => ({ ...entry, run: async (args, ctx) => triageBriefing(await entry.run(args, ctx)) }))(emailRead('email_get_briefing', 'Operational email briefing for a date. Lead with needsYou (each email once, with why); hidden counts notices and repeated threads that were left out.', range)),
   emailRead('email_get_relationships', 'GC relationships: volume, last contact, active, cooling or cold.', { status: { type: 'string', enum: ['active', 'cooling', 'cold'] }, sort: { type: 'string', enum: ['recent', 'volume'] }, limit: lim(100) }),
   emailRead('email_get_volume', 'Email counts per day, week or month for comparisons.', { ...range, category: string, groupBy: { type: 'string', enum: ['day', 'week', 'month'] }, direction: { type: 'string', enum: ['received', 'sent'] } }),
   emailRead('email_get_commitments', 'What A2Z promised customers in sent mail.', { ...range, limit: lim(50) }),

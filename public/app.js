@@ -457,13 +457,13 @@ function mailPanel(panel) {
   const controls = node('div', undefined, 'actions');
   controls.append(button);
   panel.append(controls);
-  const status = node('p', digest.error || digest.notice || (digest.count || digest.done ? plural(digest.count, 'message') + ' summarized' : ''), 'muted');
+  const status = node('p', digest.error || digest.notice || (digest.count || digest.done ? plural(digest.count, 'message') + ' summarized' + (digest.filteredCount ? ', ' + digest.filteredCount + ' hidden' : '') + (digest.repeats ? ', ' + plural(digest.repeats, 'repeat') + ' joined to its thread' : '') : ''), 'muted');
   status.setAttribute('role', 'status');
   panel.append(status);
   if (digest.filteredCount) {
     const filtered = node('details');
     filtered.append(node('summary', 'View filtered (' + digest.filteredCount + ')'));
-    for (const item of digest.filtered) filtered.append(node('p', [item.subject, item.from, item.reason].filter(Boolean).join(' · ')));
+    for (const item of digest.filtered) filtered.append(node('p', [item.mayMatter && 'Check this one', item.subject, item.from, item.reason].filter(Boolean).join(' · ')));
     if (digest.filteredCount > digest.filtered.length) filtered.append(node('p', 'Showing the latest 200 filtered messages.'));
     panel.append(filtered);
   }
@@ -522,6 +522,7 @@ async function summarizeMailbox() {
       if (page.nextCursor && current.cursors.has(page.nextCursor)) throw new Error('The email app returned a repeated mailbox page.');
       current.count += page.summarized;
       current.filteredCount = (current.filteredCount || 0) + (page.filtered?.length || 0);
+      current.repeats = (current.repeats || 0) + (page.hidden?.repeats || 0);
       current.filtered = [...(current.filtered || []), ...(page.filtered || [])].slice(-200);
       if (page.summary) current.sections.push(page.summary);
       current.cursor = page.nextCursor;
