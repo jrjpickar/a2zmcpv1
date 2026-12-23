@@ -32,14 +32,14 @@ class SpeechEngine:
         if voice not in self.voices:
             raise ValueError("Configured voice is unavailable")
 
-    def synthesize(self, text, voice):
+    def synthesize(self, text, voice, speed=1.0):
         if voice not in self.voices:
             raise ValueError("Voice is unavailable")
-        key = (voice, " ".join(text.split()))
+        key = (voice, speed, " ".join(text.split()))
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key], True
-        samples, rate = self.model.create(key[1], voice=voice, speed=1.0, lang="en-us")
+        samples, rate = self.model.create(key[2], voice=voice, speed=speed, lang="en-us")
         samples = np.asarray(samples, dtype=np.float32)
         if samples.ndim != 1 or not len(samples) or rate != 24000 or not np.isfinite(samples).all():
             raise ValueError("Invalid speech waveform")
