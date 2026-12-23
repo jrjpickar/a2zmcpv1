@@ -456,7 +456,7 @@ test('sms_send: per-user rate limit, 6 a minute and 40 an hour; another person i
   assert.equal(other.result.structuredContent.sent, true);
 });
 
-test('sms_send: idempotencyKey makes a retry a no-op; a definite upstream failure allows a retry; a timeout does not', async () => {
+test('sms_send: idempotencyKey makes a retry a no-op; a refusal allows a retry; a timeout or server error does not', async () => {
   const sent = [];
   const store = fakeStore();
   const opts = { fetchImpl: smsFetch({ sent }), openStore: async () => store };
@@ -467,11 +467,19 @@ test('sms_send: idempotencyKey makes a retry a no-op; a definite upstream failur
   assert.equal(sent.length, 1);
   assert.equal((await sms({ idempotencyKey: 'key-0002-abcd' }, opts)).result.structuredContent.duplicate, false, 'a new key sends');
   assert.equal(sent.length, 2);
-  // GHL answers 500: nothing was sent, the key is free again
-  const failing = smsFetch({ sendStatus: 500 });
-  const store2 = fakeStore();
-  assert.equal((await sms({}, { fetchImpl: failing, openStore: async () => store2 })).result.isError, true);
-  assert.equal((await sms({}, { fetchImpl: smsFetch({ sent }), openStore: async () => store2 })).result.structuredContent.sent, true);
+  // GHL refuses with a 4xx: nothing was sent, the key is free again
+  for (const sendStatus of [400, 422, 429]) {
+    const refused = fakeStore();
+    assert.equal((await sms({}, { fetchImpl: smsFetch({ sendStatus }), openStore: async () => refused })).result.isError, true);
+    assert.equal((await sms({}, { fetchImpl: smsFetch({ sent }), openStore: async () => refused })).result.structuredContent.sent, true, String(sendStatus));
+  }
+  // 408 and 5xx: GHL may have sent it before the error, so the same key never sends again
+  for (const sendStatus of [408, 500, 502, 504]) {
+    const unclear = fakeStore(), second = [];
+    assert.match((await sms({}, { fetchImpl: smsFetch({ sendStatus }), openStore: async () => unclear })).result.content[0].text, /may or may not have been sent/);
+    const retry = (await sms({}, { fetchImpl: smsFetch({ sent: second }), openStore: async () => unclear })).result.structuredContent;
+    assert.deepEqual([retry.sent, retry.outcomeUnknown, second.length], [false, true, 0], String(sendStatus));
+  }
   // a timeout leaves the outcome unknown: the key stays, and a retry does not send a second text
   const store3 = fakeStore();
   const timedOut = async (url, init) => { if (new URL(url).pathname === '/conversations/messages') throw Object.assign(new Error('t'), { name: 'TimeoutError' }); return smsFetch()(url, init); };

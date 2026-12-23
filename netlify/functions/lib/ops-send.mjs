@@ -165,9 +165,14 @@ export async function smsSend(args, env, { fetchImpl = fetch, now = Date.now(), 
         body: JSON.stringify({ type: 'SMS', contactId: ids[0], message: body, ...(env.A2Z_SMS_FROM && /^\+?\d{10,15}$/.test(env.A2Z_SMS_FROM.trim()) && { fromNumber: env.A2Z_SMS_FROM.trim() }) }),
         signal: AbortSignal.timeout(12000) }, { fetchImpl });
     } catch (error) {
-      // A definite HTTP answer means nothing was sent, so a retry may go. A timeout or broken connection leaves the outcome unknown: keep the key.
-      if (/^Upstream HTTP \d+$/.test(error?.message || '')) await store.setJSON(idem, { state: 'failed', at: new Date(now).toISOString() }).catch(() => {}).then(release);
-      else await store.setJSON(idem, { state: 'unknown', at: new Date(now).toISOString() }).catch(() => {});
+      // Only a 4xx answer means GHL refused and nothing was sent, so a retry may go. A timeout, a broken connection, 408 or 5xx leaves the outcome
+      // unknown (GHL may have sent it before the error), so the key stays used and a retry does not send again.
+      const code = Number(/^Upstream HTTP (\d+)$/.exec(error?.message || '')?.[1]);
+      if (!(code >= 400 && code < 500 && code !== 408)) {
+        await store.setJSON(idem, { state: 'unknown', at: new Date(now).toISOString() }).catch(() => {});
+        throw new ExposedError('GHL did not confirm the text, so it may or may not have been sent. Look at the conversation before you send it again.');
+      }
+      await store.setJSON(idem, { state: 'failed', at: new Date(now).toISOString() }).catch(() => {}).then(release);
       throw fail('SMS send', error);
     }
     const messageId = typeof data?.messageId === 'string' ? data.messageId : typeof data?.id === 'string' ? data.id : null;

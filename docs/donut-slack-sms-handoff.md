@@ -39,7 +39,7 @@ Slack Send button: enabled only when `slackLinked === true` and `scopes` contain
 |---|---|---|---|
 | `slack_post` | `ops:slack:write` | `channel` (id or label on the allowlist), `text` (1 to 3000) | `{ ok: true, ts }` |
 | `slack_reply` | `ops:slack:write` | `channel`, `thread_ts` (`1234567890.123456`), `text` | `{ ok: true, ts }` |
-| `sms_send` | `ops:sms:write` | `to` (full 10 digit US number), `body` (1 to 640), `idempotencyKey` (8 to 100 of `A-Za-z0-9._:-`) | `{ ok, duplicate, sent, messageId, to: "***-***-1234" }`; a retry returns `duplicate: true` and sends nothing |
+| `sms_send` | `ops:sms:write` | `to` (full 10 digit US number), `body` (1 to 640), `idempotencyKey` (8 to 100 of `A-Za-z0-9._:-`) | `{ ok, duplicate, sent, messageId, to: "***-***-1234" }`; a retry returns `duplicate: true`; with `outcomeUnknown: true` GHL never confirmed the first try, so check the conversation before you send with a new key and sends nothing |
 
 No argument can name another person. Extra arguments are refused. One channel or number per call.
 
