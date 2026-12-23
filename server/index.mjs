@@ -166,6 +166,8 @@ async function handle(req, res) {
   const url = new URL(req.url, proto + '://' + (req.headers.host || 'localhost'));
   let path = url.pathname;
   const headers = { ...req.headers };
+  // The address for the wrong-key limit (lib/auth-limit.mjs). Set here, so a caller cannot send its own.
+  headers['x-nf-client-connection-ip'] = headers['cf-connecting-ip'] || headers['x-forwarded-for']?.split(',').at(-1)?.trim() || req.socket.remoteAddress || 'unknown';
 
   if (path === '/health') {
     if (!['GET', 'HEAD'].includes(req.method)) return send(res, 405, '', { Allow: 'GET, HEAD' });

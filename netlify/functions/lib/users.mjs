@@ -132,12 +132,13 @@ export function initialUsers(env, existing = usersFromEnv(env)) {
   return parseUsers(people);
 }
 
-export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false } = {}) {
+// fresh: read the store now, not the copy of up to a minute ago. For checks that must see a person turned off at once.
+export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false, fresh = false } = {}) {
   const signature = env.A2Z_USERS || '';
   const previous = caches.get(env);
   const matches = previous?.signature === signature && previous.hasStore === Boolean(openStore);
   if (matches && previous.until > now && previous.error && strict) throw previous.error;
-  if (matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
+  if (!fresh && matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
   if (matches && previous.pending && (!strict || previous.strict)) return previous.pending;
   const entry = { signature, hasStore: Boolean(openStore), strict, verified: true };
   entry.pending = (async () => {

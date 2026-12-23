@@ -9,14 +9,17 @@ import { ExposedError, json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { keyAuth } from './lib/user-keys.mjs';
 import { admit } from './lib/mcp-runtime.mjs';
-import { scopesFor } from './mcp.mjs';
+import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
+import { bearer, scopesFor } from './mcp.mjs';
 import { listReleases, PART_SIZE, PLATFORMS, publishRelease, putPart, readPart, releaseFiles, updateAccess, withdrawRelease } from './lib/donut-release.mjs';
 
 const HASH = /^[a-f0-9]{64}$/;
 const whole = value => (/^\d{1,9}$/.test(value ?? '') ? Number(value) : -1);
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env), files } = {}) => {
+  if (guessingBlocked(request)) return json({ error: 'Too many wrong keys. Try again in a minute.' }, 429, { 'Retry-After': '60' });
   const auth = scopesFor(request, env) || await keyAuth(request, { env, openStore });
+  if (!auth) wrongKey(request, bearer(request));
   if (!auth || !updateAccess(auth.user)) return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
   const query = new URL(request.url).searchParams;
   const download = request.method === 'GET' && query.has('part');

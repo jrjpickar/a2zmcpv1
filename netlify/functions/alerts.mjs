@@ -10,6 +10,9 @@ export default async (request, { env = process.env, openStore, store = alertStor
   const editor = keyed && await opensAdminMenu(request, access, env, openStore);
   if (!keyed && !(request.method === 'GET' && env.DATA_MODE === 'sample')) return json({ error: 'Dashboard key required' }, 401);
   if (keyed && !editor && request.method !== 'GET') return json({ error: 'Only the owner can change alerts.' }, 403);
+  // A browser names the page that sent a write. Another site's page is refused. A script sends no Origin and needs the key.
+  const origin = request.headers.get('origin');
+  if (request.method !== 'GET' && origin && origin !== new URL(request.url).origin) return json({ error: 'Origin rejected.' }, 403);
   try {
     if (request.method === 'GET') {
       const settings = await loadSettings(store);
@@ -33,7 +36,7 @@ export default async (request, { env = process.env, openStore, store = alertStor
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof RangeError) return json({ error: error.message }, 400);
     if (/^Webhook HTTP/.test(error.message)) return json({ error: error.message }, 502);
-    console.error('Alerts request failed', error);
+    console.error('Alerts request failed', error.name); // the message can hold the webhook address
     return json({ error: 'Alerts unavailable' }, 500);
   }
 };

@@ -3,6 +3,7 @@ import { openJarvisStore } from './jarvis-store.mjs';
 import { adminSessionIdentity } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { authorized } from './http.mjs';
+import { guessingBlocked, wrongKey } from './auth-limit.mjs';
 
 const lifetimeSeconds = 900;
 const list = value => (value || '').split(',').map(item => item.trim()).filter(Boolean);
@@ -154,6 +155,14 @@ export async function accessDirectory(env, openStore) {
 }
 
 export async function verifiedDashboardAccess(request, env = process.env, openStore) {
+  const supplied = request.headers.get('x-a2z-key');
+  if (supplied && guessingBlocked(request)) return null;
+  const access = await checkedAccess(request, env, openStore);
+  if (supplied && !access && !authorized(request, env.DASHBOARD_KEY, 'x-a2z-key') && !authorized(request, donutKey(env), 'x-a2z-key')) wrongKey(request, supplied);
+  return access;
+}
+
+async function checkedAccess(request, env, openStore) {
   const { adminCookie, ownerCookie } = adminCookies(request, env);
   if (!request.headers.has('x-a2z-session') && !request.headers.has('x-a2z-slack-user') && !adminCookie?.slackUserId && !ownerCookie?.slackUserId) return dashboardAccess(request, env);
   try { return dashboardAccess(request, env, await accessDirectory(env, openStore)); } catch { return null; }

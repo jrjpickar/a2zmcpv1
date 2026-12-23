@@ -3,6 +3,7 @@ import { readBody } from './lib/jarvis-http.mjs';
 import { adminOrigin, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
 import { adminCookies, donutKey, ownerSigningKey } from './lib/dashboard-auth.mjs';
 import { loadDirectory, slackAdmins } from './lib/users.mjs';
+import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 
 export function createAdminSessionHandler({ env = process.env, openStore = () => openJarvisStore(env) } = {}) {
@@ -27,8 +28,12 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     try { body = await readBody(request, 1024); } catch { return json({ error: 'Invalid admin request.' }, 400); }
     if (body?.action === 'signout') return json({ active: false }, 200, { 'set-cookie': clearAdminSession() });
     if (body?.action === 'unlock') {
+      if (guessingBlocked(request)) return json({ error: 'Too many wrong keys. Try again in a minute.' }, 429, { 'Retry-After': '60' });
       if (ownerKey && authorized(request, donutKey(env), 'x-a2z-key')) return json({ active: true }, 200, { 'set-cookie': newAdminSession(ownerKey) });
-      if (!key || key.length < 24 || !authorized(request, key, 'x-a2z-key')) return json({ error: 'Administrator key rejected.' }, 401);
+      if (!key || key.length < 24 || !authorized(request, key, 'x-a2z-key')) {
+        wrongKey(request, request.headers.get('x-a2z-key'));
+        return json({ error: 'Administrator key rejected.' }, 401);
+      }
       return json({ active: true }, 200, { 'set-cookie': newAdminSession(key) });
     }
     if (body?.action !== 'redeem' || !key || key.length < 24) return json({ error: 'Invalid admin request.' }, 400);

@@ -83,7 +83,7 @@ export async function keyAuth(request, { env, openStore, now = Date.now() }) {
       if (typeof item?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) && timingSafeEqual(digest, Buffer.from(item.sha256, 'hex'))) entry = item;
     }
     if (!entry || dead(entry, now)) return null;
-    const person = (await loadDirectory({ env, openStore, now, strict: true })).userByUid(entry.uid); // deactivated or removed person: null
+    const person = (await loadDirectory({ env, openStore, now, strict: true, fresh: true })).userByUid(entry.uid); // deactivated or removed person: null
     // Offboarding ends every key made before it, so reactivating a person does not bring old keys back. Other edits keep keys.
     if (!person || (person.deactivatedAt && !(Date.parse(entry.createdAt) > person.deactivatedAt))) return null;
     // The key never gives more than the person has now. The admin role needs a current administrator; mail follows the Mailbox switch, both ways.
