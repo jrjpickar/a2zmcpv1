@@ -25,6 +25,7 @@ A route whose secret is not set refuses. Keys are compared in constant time. No 
 | `/api/highlevel/session` | the HighLevel page | context encrypted with the app's shared secret, company and location match, person is allowed |
 | `/api/highlevel/install` | the install flow | signed state cookie, single use, company and location match |
 | `/connect-slack` | anyone may start; only a person on the user list is linked | OAuth state cookie, workspace match |
+| `/api/calls/bridge` | Twilio only, during a call started by `ops_call_start` | Twilio signature (account auth token) and a one-use call token, 2 minutes |
 | `/health`, `/ready` | anyone | status only |
 | Scheduled functions | Netlify's scheduler | no public address |
 | Deploy previews (`netlify/preview-functions`) | the preview key | made-up data only; no real secret is read |

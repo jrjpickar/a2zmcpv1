@@ -101,7 +101,7 @@ export function inQuietHours(env, now) {
 }
 
 // Fixed-window counters in the store. Compare-and-set, so two callers cannot both take the last slot.
-async function take(store, key, max) {
+export async function take(store, key, max) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const current = await store.getWithMetadata(key);
     if (!current) { const made = await store.setJSON(key, { n: 1 }, { onlyIfNew: true }); if (made?.modified) return true; continue; }
@@ -113,7 +113,8 @@ async function take(store, key, max) {
 }
 
 const stopList = env => new Set(String(env.A2Z_SMS_STOP || '').split(/[,;\n]+/).map(x => x.replace(/\D/g, '').slice(-10)).filter(x => x.length === 10));
-const contactPhone = contact => String(contact?.phone || '').replace(/\D/g, '').slice(-10);
+export const hash = sha;
+export const contactPhone = contact => String(contact?.phone || '').replace(/\D/g, '').slice(-10);
 const dnd = contact => contact?.dnd === true || String(contact?.dndSettings?.SMS?.status || '').toLowerCase() === 'active';
 
 export async function smsSend(args, env, { fetchImpl = fetch, now = Date.now(), user, openStore, note } = {}) {

@@ -36,7 +36,7 @@ Keys: generate each one on its own with `openssl rand -hex 32`. 16 characters mi
 Data pull:
 - [ ] `GHL_PIT_TOKEN` (N): location token with `opportunities.readonly`.
 - [ ] `GHL_LOCATION_ID` (N).
-- [ ] `GHL_PIT_TOKEN` scopes for Donut reads (N, J): `users.readonly` (ops_users, everyone's own-mailbox lookup, and assignee names in ops_conversations), `phonenumbers.read` (ops_conversation_lines), `conversations.readonly` and `conversations/message.readonly` (ops_conversations). For contacts and tasks: `contacts.readonly` (search, one contact, its notes and tasks; sms_send uses it too), `locations/tasks.readonly` (ops_tasks_list without a contact), `contacts.write` (ops_task_save, ops_task_complete), `opportunities.readonly` (opportunities on ops_contact). A missing scope shows as HTTP 401.
+- [ ] `GHL_PIT_TOKEN` scopes for Donut reads (N, J): `users.readonly` (ops_users, everyone's own-mailbox lookup, and assignee names in ops_conversations), `phonenumbers.read` (ops_conversation_lines), `conversations.readonly` and `conversations/message.readonly` (ops_conversations). `conversations.write` (ops_conversation_mark: read and unread). For contacts and tasks: `contacts.readonly` (search, one contact, its notes and tasks; sms_send uses it too), `locations/tasks.readonly` (ops_tasks_list without a contact), `contacts.write` (ops_task_save, ops_task_complete), `opportunities.readonly` (opportunities on ops_contact). A missing scope shows as HTTP 401.
 - [ ] `DISPATCH_WRITE_TOKEN` (N): must equal the Dispatch board's `STATE_SYNC_TOKEN`. Lets `dispatch_book_confirm` post to its `/api/job-action`. Needs `DISPATCH_URL` and `MCP_SEND=on`. Without it the booking tools stay hidden.
 - [ ] Contract upload portal: MCP uses `ESTIMATING_URL` and `ESTIMATING_ACTION_KEY` (N). On the Desk site, `JARVIS_ACTION_KEY` must hold the same value, plus the B2 plan variables `DESK_PLAN_STORAGE=b2`, `B2_PLAN_REGION`, `B2_PLAN_BUCKET`, `B2_PLAN_KEY_ID`, `B2_PLAN_APP_KEY`. The B2 bucket CORS must allow `PUT` from the MCP site origin. Portal sign-in also needs `A2Z_ADMIN_ORIGIN` and `DASHBOARD_KEY` (N).
 - [ ] `CONTAINER_PIPELINE_ID` (N): defaults to Dispatch's ID.
@@ -138,7 +138,9 @@ Models and limits (optional; the code sets defaults and caps):
 
 ## 10. Billing and status tiles (optional)
 
-- [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (N).
+- [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (N): account balance, and calls from Donut. See [CALLS.md](CALLS.md).
+- [ ] `A2Z_CALL_FROM` (N, optional): `+1` and 10 digits. The usual number for calls when the account has more than one.
+- [ ] `A2Z_PUBLIC_URL` (VM only): the public https address, for the Slack sign-in and calls. Netlify sets `URL` itself.
 - [ ] `NETLIFY_ACCESS_TOKEN`, `ESTIMATING_NETLIFY_SITE_ID`, `DISPATCH_NETLIFY_SITE_ID`, `LEDGER_NETLIFY_SITE_ID` (N).
 - [ ] `NETLIFY_CREDITS_REMAINING`, `NETLIFY_CREDITS_AS_OF` (N): date as `YYYY-MM-DD`.
 - [ ] `MAKE_ZONE` (e.g. `us2.make.com`), `MAKE_ORG_ID`, `MAKE_API_TOKEN` (N).

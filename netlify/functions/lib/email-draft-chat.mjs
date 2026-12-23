@@ -17,12 +17,26 @@ export const draftKey = (...parts) => 'mail/draft-chat/' + createHash('sha256').
 // A message ID in the text: INBOX:7:10. A folder name with spaces has to be in quotes, or the words before it would be taken as part of it.
 const ID = /(?:^|\s)([A-Za-z][\w./-]{0,80}:\d{1,20}:\d{1,10})(?=$|[\s.,!?])|["']([A-Za-z][\w./ -]{0,80}:\d{1,20}:\d{1,10})["']/;
 const REPLY = /\b(?:draft|write|compose|prepare|start)\b[^.?!]{0,30}?\b(?:reply|response|answer)\b(?=\s+(?:to|for|back)\b|[\s.]*$)|^\s*(?:(?:please|can you|jose)[,\s]+)*reply to\b/i;
-export const startsDraft = text => isEmailDraftStart(text) || (REPLY.test(text) && !/\b(?:change[- ]?orders?|proposal|texts?|text message|sms)\b/i.test(text));
+// "Save the email to my inbox" has the words of a new request too, but it is about the draft that is there.
+export const startsDraft = text => !asksToSave(text) && (isEmailDraftStart(text) || (REPLY.test(text) && !/\b(?:change[- ]?orders?|proposal|texts?|text message|sms)\b/i.test(text)));
 const EASY = "(?:(?:ok(?:ay)?|yes|yeah|yep|sure|please|great|perfect|good|that'?s good|looks good)[,.!\\s]+)*";
 const THANKS = "(?:[,\\s]+(?:please|thanks?(?: you)?))*[.!\\s]*$";
 // Named: the words say it is about the draft. Bare: they only make sense as an answer to the draft just shown.
 const SAVE_NAMED = new RegExp('^\\s*' + EASY + "save (?:(?:it|that|this) (?:to|in|as)(?: my| a)? drafts?|(?:the|this|that|my) (?:draft|email)(?: (?:to|in)(?: my)? drafts?)?|(?:to|in)(?: my)? drafts?)" + THANKS, 'i');
 const SAVE_BARE = new RegExp('^\\s*' + EASY + "(?:save(?: it| that| this)?|looks good|sounds good|perfect|approved?|confirm(?:ed)?|yes|yep|yeah|do it|go ahead)" + THANKS, 'i');
+// The same in freer words: "save it in a2z inbox drafts", "put that in my drafts folder". Every word must belong to such a request, so
+// "save it in the Oak St folder" is not one. Other verbs than save need the word draft: "put it in an email" and "send it to Sam" save nothing.
+const SAVE_WORDS = new Set("it that this the my our a an as to in into on under inside of for me email e-mail mail draft drafts draft's a2z inbox mailbox box folder app account outlook gmail please thanks thank you now".split(' '));
+const LEAD = /^(?:(?:ok(?:ay)?|yes|yeah|yep|sure|please|great|perfect|good|looks good|now|jose|donut|can you|could you|go ahead and|just)[,.!\s]+)*/i;
+export function asksToSave(text) {
+  const plain = String(text).trim();
+  if (plain.length > 120) return false;
+  const [verb, ...words] = plain.replace(LEAD, '').toLowerCase().replace(/[^a-z0-9'\s-]+/g, ' ').trim().split(/\s+/);
+  if (!['save', 'store', 'put', 'move', 'add', 'send'].includes(verb) || !words.length || !words.every(word => SAVE_WORDS.has(word))) return false;
+  return words.some(word => /^drafts?$/.test(word)) || (verb === 'save' && words.some(word => /^(?:e-?mail|inbox|mailbox)$/.test(word)));
+}
+const unsureAboutSaving = text => text.length <= 160 && !QUESTION.test(text) && !/\b(?:routine|remember)\b/i.test(text) && !detectIntent(text) &&
+  (/^(?:save|store|put|move|keep)\b/i.test(text.trim().replace(LEAD, '')) || (/\b(?:drafts?|inbox|mailbox)\b/i.test(text) && text.trim().split(/\s+/).length <= 10));
 const DROP_NAMED = /^\s*(?:ok(?:ay)?[,\s]+)?(?:cancel|forget|drop|discard|delete) (?:the|this|that|my) (?:draft|email)[.!\s]*$/i;
 const DROP_BARE = /^\s*(?:ok(?:ay)?[,\s]+)?(?:cancel(?: it| that)?|never ?mind|forget it|drop it|discard(?: it)?|delete it|no thanks?)[.!\s]*$/i;
 const SEND = /^\s*(?:(?:ok(?:ay)?|yes|please|now|go ahead and|can you)[,\s]+)*send (?:it|that|this|the (?:draft|email))\b/i;
@@ -84,18 +98,26 @@ export async function draftTurn(text, { env, fetchImpl, openStore, key, mailbox,
   // The mailbox is checked again on every turn, so a draft is only ever shown to and saved for the mailbox it was written in.
   if (!starting) {
     const bare = plainYes && held.shown !== false; // the draft was the last thing shown
-    const saving = SAVE_NAMED.test(text) || (bare && SAVE_BARE.test(text));
+    const saving = SAVE_NAMED.test(text) || asksToSave(text) || (bare && SAVE_BARE.test(text));
     const dropping = DROP_NAMED.test(text) || (bare && DROP_BARE.test(text)), sending = SEND.test(text);
     const aimed = AIMED.test(text);
     const changing = text.length <= 2000 && !QUESTION.test(text) && (aimed || (bare && EDIT.test(text) && !detectIntent(text)));
     if (!saving && !dropping && !sending && !changing) {
+      if (bare && held.asked && /^\s*(?:no|nope|not yet|don'?t)(?:[,\s]+(?:thanks?|thank you|not yet|don'?t))*[.!\s]*$/i.test(text)) {
+        return { reply: 'Okay, not saved. The draft is still open. Tell me what to change, or say "drop it".', draft: held.draft };
+      }
+      // It may be about the draft just shown, but that is not certain: ask, never guess. A plain "yes" then saves it.
+      if (bare && unsureAboutSaving(text)) {
+        try { await store.setJSON(key, { ...held, asked: true }, {}); } catch { /* "yes" still works: the draft is held */ }
+        return { reply: 'Do you want me to save this draft in your A2Z email Drafts?\n\n' + show(held.draft) + '\n\nSay yes or no.', draft: held.draft };
+      }
       // Something else is being talked about now. The draft stays open, but a bare "yes" no longer means the draft.
       if (held.shown !== false) try { await store.setJSON(key, { ...held, shown: false }, {}); } catch { /* the draft may be gone; nothing is saved by it */ }
       return null;
     }
     if (dropping) { await drop(); return { reply: 'Okay, I dropped the draft. Nothing was saved.' }; }
     if ((await mailbox()) !== held.mailbox) { await drop(); return { reply: 'That draft was for another mailbox, so I dropped it. Tell me what to write.' }; }
-    if (sending) return { reply: 'I never send email. Say "save it" and I will put it in your Drafts, then you send it from the Inbox.', draft: held.draft };
+    if (sending && !saving) return { reply: 'I never send email. Say "save it" and I will put it in your Drafts, then you send it from the Inbox.', draft: held.draft };
     if (saving) {
       if (!save) return { reply: 'Ready to save. This is the exact draft:\n\n' + show(held.draft), draft: held.draft, replyToId: held.replyToId, ready: true };
       const saved = await save(held.draft, held.id);

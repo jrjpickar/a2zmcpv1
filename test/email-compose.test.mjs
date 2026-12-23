@@ -88,6 +88,25 @@ test('chat: ask, see it, change it, save it once; nothing is sent', async () => 
   assert.equal(await say('save it'), null, 'the draft is gone after saving');
 });
 
+test('chat: natural words save the draft; unclear words get a question, and "yes" then saves', async () => {
+  const run = async (...lines) => {
+    const saved = [], { fetchImpl } = world(text({ to: 'sam@one.example', body: 'Hi' }));
+    const say = chatOf(memoryAdapter(), fetchImpl, { save: async draft => { saved.push(draft.body); return true; } });
+    await say('Draft an email to sam@one.example');
+    let out; for (const line of lines) out = await say(line);
+    return { out, saved: saved.length };
+  };
+  for (const line of ['save it in a2z inbox drafts', 'Save it to my A2Z inbox', 'ok save this in the drafts folder please', 'put that in my drafts', 'send it to my drafts', 'save draft', 'yes, save the email to my a2z mailbox', 'save as a draft']) assert.equal((await run(line)).saved, 1, line);
+  for (const line of ['save it in the Oak St folder', 'save to a2z', 'put it in an email', 'drafts folder for Sam']) {
+    const asked = await run(line);
+    assert.match(asked.out?.reply || '', /Do you want me to save this draft in your A2Z email Drafts\?/, line); assert.equal(asked.saved, 0, line);
+    assert.equal((await run(line, 'yes')).saved, 1, line);
+    const no = await run(line, 'no'); assert.match(no.out.reply, /not saved/); assert.equal(no.saved, 0);
+  }
+  for (const line of ['send it to Sam', 'what is in my drafts', 'save this as a routine', 'the weather is nice']) assert.equal((await run(line)).saved, 0, line);
+  assert.equal((await run('save this as a routine')).out, null);
+});
+
 test('chat: a draft is dropped on cancel, after 30 minutes, and when the mailbox is not the same', async () => {
   const { fetchImpl } = world(text());
   let clock = 1000, mailbox = 'dana@example.test';
@@ -172,8 +191,13 @@ test('jose_chat: drafts, revises, then hands the exact draft to the save tool; a
   const say = async (key, message, at = on) => (await t.call(key, at, 'jose_chat', { message, conversationId: 'c1' })).result.structuredContent;
   assert.equal((await say(t.dana, 'Draft an email to sam@one.example about the crew')).emailDraft.body, 'Version 1');
   assert.equal((await say(t.dana, 'make it shorter')).emailDraft.body, 'Version 2');
-  await assert.rejects(say(t.eve, 'save it'), /Free-form chat is not set up/, 'same conversation ID, other person: there is no draft to save');
-  const ready = await say(t.dana, 'save it');
+  const none = await say(t.eve, 'save it');
+  assert.match(none.reply, /no open email draft in this chat\. Do you mean an A2Z email\?/, 'same conversation ID, other person: there is no draft to save');
+  assert.equal(none.suggestedTool, undefined);
+  const asked = await say(t.dana, 'save it in the Oak St folder');
+  assert.match(asked.reply, /Do you want me to save this draft in your A2Z email Drafts\?/); assert.equal(asked.suggestedTool, undefined);
+  assert.equal((await say(t.dana, 'yes')).suggestedTool, 'a2z_mail_create_draft');
+  const ready = await say(t.dana, 'save it in a2z inbox drafts'); // Jesse's words on 2026-12-23
   assert.equal(ready.suggestedTool, 'a2z_mail_create_draft');
   assert.deepEqual([ready.suggestedArgs.body, ready.suggestedArgs.to], ['Version 2', 'sam@one.example']);
   assert.equal(t.seen.drafts.length, 0, 'jose_chat saves nothing');
