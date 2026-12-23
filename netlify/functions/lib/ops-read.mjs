@@ -88,6 +88,7 @@ export async function fetchGhlUsers(env, fetchImpl, signal, { includeDeleted = f
     display: text(user.name) || text([user.firstName, user.lastName].filter(Boolean).join(' ')) || null,
     ghlUserId: String(user.id),
     email: typeof user.email === 'string' && user.email.includes('@') ? user.email.trim().toLowerCase() : null, // internal: never returned by ops_users
+    phone: text(user.phone), // internal too: the phone ops_call_start rings
   }));
 }
 
@@ -124,7 +125,7 @@ export async function accountsFor(user, env, { fetchImpl = fetch, now = Date.now
 
 export async function opsUsers(env, { fetchImpl = fetch, now = Date.now() } = {}) {
   try {
-    const users = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000))).map(({ email, ...user }) => user);
+    const users = (await fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(10000))).map(({ email, phone, ...user }) => user); // private: used inside the server only
     return wrap('ghl-users', { users }, new Date(now).toISOString(), now);
   } catch (error) { throw fail('GHL users', error, 'users.readonly'); }
 }

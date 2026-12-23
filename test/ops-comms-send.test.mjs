@@ -70,7 +70,7 @@ test('new scopes: sms for every role, slack write for every role but viewer, no 
   assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write', 'memory:read']);
   assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
   assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
-  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
+  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:conv:write']);
   assert.deepEqual(ROLES.admin, SCOPES);
   assert.deepEqual(await list(T.old, sendEnv), ['a2z_operating_report', 'metric_history', 'whoami']);
   assert.ok((await list(KEY, baseEnv)).includes('whoami'));

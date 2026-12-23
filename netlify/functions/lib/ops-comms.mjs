@@ -176,6 +176,20 @@ export async function opsConversations(args, env, { fetchImpl = fetch, now = Dat
   } catch (error) { throw fail('Conversations', error, scope); }
 }
 
+// Mark one HighLevel conversation read or unread. HighLevel keeps one unread count per conversation, so everyone who shares the inbox sees the change.
+export async function opsConversationMark(args, env, { fetchImpl = fetch, now = Date.now(), note } = {}) {
+  for (const key of Object.keys(args)) if (!['id', 'read'].includes(key)) throw new RangeError('Unknown argument: ' + key);
+  if (typeof args.id !== 'string' || !/^[\w-]{6,100}$/.test(args.id)) throw new RangeError('id must be a conversation id from ops_conversations');
+  if (typeof args.read !== 'boolean') throw new RangeError('read must be true or false');
+  note?.({ hash: null });
+  try {
+    await readJson(GHL + '/conversations/' + encodeURIComponent(args.id), { method: 'PUT', signal: AbortSignal.timeout(10000),
+      headers: { Authorization: 'Bearer ' + required(env, 'GHL_PIT_TOKEN'), Version: '2021-07-28', Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locationId: location(env), unreadCount: args.read ? 0 : 1 }) }, { fetchImpl });
+    return live('ghl-conversations', { id: args.id, unread: !args.read }, now);
+  } catch (error) { throw fail('Mark ' + (args.read ? 'read' : 'unread'), error, 'conversations.write'); }
+}
+
 export async function opsConversationLines(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
   try {
     const data = await ghl(env, '/phone-system/numbers/location/' + encodeURIComponent(location(env)) + '?pageSize=1000&skipNumberPool=true', '2021-07-28', fetchImpl, AbortSignal.timeout(10000));
