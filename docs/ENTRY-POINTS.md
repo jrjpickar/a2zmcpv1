@@ -34,7 +34,7 @@ A route whose secret is not set refuses. Keys are compared in constant time. No 
 | `edge/` worker | Jose | `EDGE_KEY` bearer; reads only |
 | `jose/runtime.mjs` | the dashboard relay | `JOSE_TOKEN` bearer (32+), listens on localhost |
 | `deploy/stt` | the MCP server | `STT_KEY` bearer (32+), will not start without it |
-| `deploy/tts` | the MCP server and the call page | `TTS_KEY` or a signed pass. **Open when neither is set** |
+| `deploy/tts` | the MCP server, the call page, paired Donut computers | `TTS_KEY`, a signed pass, or a device key. Tailscale Funnel (public internet) is refused. With no access set, forwarded requests are refused, but **a direct request is let in** |
 | `deploy/dev-sandbox.py` | the dev runner | local socket, no network port |
 
 HighLevel sends no webhooks to this repo, so its December 2026 webhook key change does not apply here.
