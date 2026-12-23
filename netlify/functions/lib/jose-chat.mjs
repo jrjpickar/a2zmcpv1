@@ -14,7 +14,7 @@ import { detectIntent, WRITE_INTENTS } from './jose-desk.mjs';
 import { deskRequest } from './jose-desk-read.mjs';
 import { isEmailDraftStart, capabilityAnswer } from './jose-task.mjs';
 import { contactsFor, readDeskGuarded, routeTurn } from './jose-router.mjs';
-import { draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
+import { asksToSave, draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { noteQuestion, routineAnswer, routineCommand, runRoutineCommand } from './jose-routines.mjs';
 import { citeMemory, looksSecret, memoryData, memoryLine, MEMORY_RULE, rememberRequest } from './shared-memory.mjs';
@@ -63,10 +63,12 @@ export function writeRefusal(text, intent, { writesOn }) {
 async function emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail, conversationId, access }) {
   if (!mail) return null;
   if (!mail.allowed) return startsDraft(text) ? { reply: 'Mail is off for this sign-in, so I cannot draft email. Ask an admin to turn on "Their mailbox" for you in People. Your key stays the same.', writeRefused: true } : null;
-  if (!conversationId.open && !startsDraft(text)) return null; // a first message cannot be about a draft that is already open
+  // Asked to save a draft, and there is none here: ask, instead of an answer that knows nothing about drafts.
+  const none = () => (asksToSave(text) || /^\s*(?:please\s+)?save(?: it| that| this)?(?:\s+please)?[.!\s]*$/i.test(text) ? { reply: 'I have no open email draft in this chat. Do you mean an A2Z email? Tell me who it is to and what to say, and I will write the draft.' } : null);
+  if (!conversationId.open && !startsDraft(text)) return none(); // a first message cannot be about a draft that is already open
   const out = await draftTurn(text, { env, fetchImpl, openStore: openStore || (() => openJarvisStore(env)), key: draftKey('jose_chat', mail.owner, conversationId.id), mailbox: mail.mailbox, senderName: mail.senderName,
     contacts: address => contactsFor({ env, fetchImpl, openStore, signal, cache, user: actor, scope: scopeOf(access), access: { ...access, mailbox: true } }, address) });
-  if (!out) return null;
+  if (!out) return none();
   const { reply, draft, replyToId, ready } = out;
   if (!ready) return { reply, ...(draft && { emailDraft: draft }) };
   if (!mail.tool) return { reply: reply + '\n\nSaving drafts is not set up on this server, so copy it into your email.', emailDraft: draft };
