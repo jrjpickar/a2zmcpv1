@@ -109,6 +109,38 @@ test('chat: finds the email to answer, and asks when a name is not clear', async
   assert.equal(startsDraft('draft a change order on 123 Main St'), false);
 });
 
+test('chat: an open draft leaves other requests alone, and a bare yes only answers the draft just shown', async () => {
+  const { fetchImpl } = world(text()), saved = [];
+  const say = chatOf(memoryAdapter(), fetchImpl, { save: async draft => { saved.push(draft); return true; } });
+  await say('Draft an email to Sam about the crew');
+  for (const other of ['Add a change order for Harbor Plaza for $500', 'Create a new lead for 123 Main and include the address', 'Text Mike that the crew is late and ask for the address', 'Tell me about the Harbor Plaza job',
+    'Can you tell me the revenue this month', 'Delete the newsletter emails', 'Thank you']) assert.equal(await say(other), null, other);
+  for (const bare of ['yes', 'looks good', 'cancel', 'save it']) assert.equal(await say(bare), null, bare);
+  assert.equal(saved.length, 0);
+  assert.equal((await say('save the draft')).saved, true);
+  // A Desk change is waiting for its answer: bare words are for the Desk, named ones for the draft.
+  const desk = chatOf(memoryAdapter(), fetchImpl, { plainYes: false, save: async () => assert.fail('must not save') });
+  await desk('Draft an email to Sam about the crew');
+  for (const bare of ['yes', 'looks good', 'approved', 'cancel']) assert.equal(await desk(bare), null, bare);
+  assert.match((await desk('discard the draft')).reply, /dropped/);
+});
+
+test('a message ID is read without the words around it, and a text message is not an email', async () => {
+  const { seen, fetchImpl } = world(text());
+  const say = chatOf(memoryAdapter(), fetchImpl);
+  assert.equal((await say('Reply to INBOX:7:10 saying yes')).draft.to, 'gail@gc.example');
+  assert.equal(seen.mail.at(-1)[0], '/api/mcp/mail/message');
+  assert.equal((await say('Draft an email to bob@x.example about the pour at 10:30:00')).replyToId, null);
+  assert.equal(startsDraft("Reply to Mike's text saying we are on the way"), false);
+});
+
+test('compose: the word copy or cc does not bring in people the sender put on the email', async () => {
+  const cc = async instruction => (await composeEmail({ instruction, replyToId: ID }, { env, openStore, fetchImpl: world(text({ cc: 'boss@gc.example, sam@a2z.example' })).fetchImpl, mailbox: 'dana@example.test' })).cc;
+  assert.equal(await cc('reply that I will send a copy of the invoice'), '');
+  assert.equal(await cc('reply and cc sam@a2z.example'), 'sam@a2z.example');
+  assert.equal(await cc('reply and copy everyone'), 'boss@gc.example');
+});
+
 // ---------- through MCP, as a person ----------
 const USERS = roles => JSON.stringify([{ uid: 'u_aaaaaaaaaa', name: 'Dana (sample)', ghlUserId: 'g-dana', slackUserId: null, deskAdmin: true, roles, active: true },
   { uid: 'u_bbbbbbbbbb', name: 'Eve (sample)', ghlUserId: 'g-eve', slackUserId: null, deskAdmin: true, roles: ['mailbox'], active: true }]);
@@ -162,4 +194,27 @@ test('dashboard chat: the same flow, and "save it" writes one draft', async () =
   assert.equal(seen.drafts.length, 0);
   assert.match((await say('save it', { threadId: first.threadId })).answer, /Saved to your Drafts/);
   assert.deepEqual(seen.drafts.map(draft => draft.body), ['Version 2']);
+});
+
+test('dashboard chat: a draft shown after a Desk preview takes over; "cancel" then "yes" never runs the Desk change', async () => {
+  const store = memoryAdapter(), { seen, fetchImpl } = world(text({ to: 'sam@one.example' })), calls = [];
+  clearUsersCache();
+  const handler = createJarvisHandler({ env: { ...env, DASHBOARD_KEY: 'test-dashboard-key-0123456789', ESTIMATING_URL: 'https://desk.example', ESTIMATING_ACTION_KEY: 'desk-key-0123456789' },
+    fetchImpl: (url, init) => { if (String(url).includes('desk.example')) { calls.push(JSON.parse(init.body)); return Response.json({ preview: { canConfirm: true, hash: 'a'.repeat(64) } }); } return fetchImpl(url, init); }, openStore: async () => store });
+  const say = async (prompt, extra) => (await handler(new Request('https://ops.test/api/jarvis', { method: 'POST', headers: { origin: 'https://ops.test', 'content-type': 'application/json', 'x-a2z-key': 'test-dashboard-key-0123456789' }, body: JSON.stringify({ role: 'main', prompt, ...extra }) }))).json();
+  const { threadId } = await say('Draft an email to sam@one.example about the crew', { newThread: true });
+  await say('cancel', { threadId });
+  // Put a live Desk preview where this chat keeps it.
+  const realSet = store.setJSON.bind(store), pendingKeys = new Set();
+  const realGet = store.getWithMetadata.bind(store);
+  store.getWithMetadata = async (key, options) => { if (key.startsWith('jose/pending/')) pendingKeys.add(key); return realGet(key, options); };
+  await say('hello there', { threadId });
+  const key = [...pendingKeys][0];
+  await realSet(key, { action: 'create_opportunity', args: {}, hash: 'a'.repeat(64), idempotencyKey: 'x', expires: Date.now() + 200000 });
+  await say('Draft an email to sam@one.example about the crew', { threadId });
+  assert.equal((await realGet(key)).data.suspended, true);
+  assert.match((await say('cancel', { threadId })).answer, /dropped the draft/);
+  await say('yes', { threadId });
+  assert.equal(calls.filter(body => body.dryRun === false).length, 0, 'nothing was written in the Desk');
+  assert.equal(seen.drafts.length, 0);
 });

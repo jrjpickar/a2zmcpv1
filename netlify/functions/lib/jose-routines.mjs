@@ -33,26 +33,25 @@ const PERIODS = [
 ];
 // Words that need judgement, point at something said before, name a fixed date, or ask for a change. Those always go the normal way.
 const NOT_A_ROUTINE = /\b(?:why|should|explain|think|advice|advise|suggest|recommend|compare|versus|vs|better|worse|best|worst|it|its|that|those|these|them|he|she|they|same|previous|again|instead|quarter|q[1-4]|days?|weeks?|months?|years?|hours?|since|until|ago|january|february|march|april|may|june|july|august|september|october|november|december|mon|tues|wednes|thurs|fri|satur|sun)(?:day)?\b|\d/;
-const FILLER = new Set(('hey hi hello ok okay so now please jose can could would will you i me my we us our want need to know tell show give list get see pull up check look at what whats is are was were be been have has had do does did the a an of for in on there any all how about just also with and thanks thank '
-  + 'currently current').split(' '));
-const SAME = { won: 'win', wins: 'win', winning: 'win', sold: 'sale', sales: 'sale', emails: 'email', mail: 'email', texts: 'text', bids: 'bid', unanswered: 'unanswered', number: 'count', total: 'total' };
+const POLITE = /^ (?:hey|hi|hello|ok|okay|so|now|please|jose|(?:can|could|would|will) you|i (?:want|need) to (?:know|see)|let me (?:know|see)|(?:tell|show|give) me|pull up|check|look up|what is|what are|whats|what) /;
+const FILLER = new Set('a an the please jose is are was were been be did do does have has had currently now there thanks thank'.split(' '));
+const SAME = { won: 'win', wins: 'win', emails: 'email', texts: 'text', me: 'i', my: 'i', mine: 'i', us: 'we', our: 'we', ours: 'we' };
 
 // text -> { shape, period } or null when the wording is not clear enough to be the same question twice.
-// shape leaves the period out, so "jobs won this month" and "jobs won last month" share one routine with a different period.
+// Word order, "my" against "our", "all" and small words like "to" all stay in the shape: "who owes us" is not "who do we owe".
+// The period is part of it too, so a program planned for a month is never reused for a day.
 export function questionShape(text) {
-  let t = ' ' + String(text || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/'s\b/g, '').replace(/'/g, '').replace(/[^\p{L}\d]+/gu, ' ').trim() + ' ';
+  let t = ' ' + String(text || '').slice(0, 400).toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/'s\b/g, '').replace(/'/g, '').replace(/[^\p{L}\d]+/gu, ' ').trim() + ' ';
   if (t.length < 8 || t.length > 200) return null;
   const found = [];
   for (const [name, pattern] of PERIODS) if (pattern.test(t)) { found.push(name); t = t.replace(pattern, ' '); if (pattern.test(t)) return null; }
   if (found.length > 1) return null;
+  while (POLITE.test(t)) t = t.replace(POLITE, ' ');
   t = t.replace(/\bhow (?:many|much)\b|\bnumber of\b|\bcount of\b/g, ' #count ');
   if (NOT_A_ROUTINE.test(t)) return null;
   const words = t.split(/\s+/).filter(word => word && !FILLER.has(word)).map(word => SAME[word] || (word.length > 3 && /[^s]s$/.test(word) ? word.slice(0, -1) : word));
   if (words.filter(word => word !== '#count').length < 1) return null;
-  // Order matters only where swapping two words changes the meaning.
-  const ordered = /\b(?:from|to|by|than|before|after|over|under|not|without|except|no)\b/.test(' ' + String(text).toLowerCase() + ' ');
-  const base = ordered ? words : [...new Set(words)].sort();
-  return { shape: base.join(' ') + (found[0] ? ' <period>' : ''), period: found[0] || null };
+  return { shape: words.join(' ') + (found[0] ? ' <' + found[0] + '>' : ''), period: found[0] || null };
 }
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -68,7 +67,7 @@ export function periodDates(name, now = Date.now()) {
     this_year: [year + '-01-01', today, year + '-12-31'], last_year: [year - 1 + '-01-01', year - 1 + '-12-31'] }[name];
   if (!range) return null;
   const [from, to, end = to] = range;
-  return { from, to, end, date: from === end ? from : null, month: from.slice(0, 7) === end.slice(0, 7) ? from.slice(0, 7) : null };
+  return { from, to, end, date: from === end ? from : null, month: name.endsWith('_month') ? from.slice(0, 7) : null };
 }
 
 // ---------- the program ----------
@@ -113,7 +112,8 @@ export function checkProgram(program, { usable, question, period }) {
   return program;
 }
 
-export function checkTemplate(template, steps) {
+// capped: steps whose tool returns at most so many rows. Their length is not a total, so it cannot be counted.
+export function checkTemplate(template, steps, capped = new Set()) {
   if (typeof template !== 'string' || !template.trim() || template.length > 1500) bad('bad template');
   const roots = new Set(steps.map(step => step.id));
   let values = 0;
@@ -123,7 +123,7 @@ export function checkTemplate(template, steps) {
     TOKEN.lastIndex = 0;
     values++;
     return body.replace(TOKEN, (_token, inner) => { checkToken(inner, FIELD); return ''; });
-  }).replace(TOKEN, (_all, inner) => { checkToken(inner, PATH); if (!roots.has(inner.trim()[0])) bad('unknown step'); values++; return ''; });
+  }).replace(TOKEN, (_all, inner) => { checkToken(inner, PATH); if (!roots.has(inner.trim()[0])) bad('unknown step'); if (capped.has(inner.trim()[0]) && /\|\s*count\s*$/.test(inner)) bad('count of a capped list'); values++; return ''; });
   // Every figure must come from the data. A number typed into the template would be wrong from the next day on.
   if (/[{}]/.test(rest) || /\d/.test(rest.replace(/\bA2Z\b/gi, ''))) bad('fixed figure in template');
   if (!values) bad('template shows no data');
@@ -169,6 +169,7 @@ async function usableActions(ctx) {
   return new Map(actions.filter(entry => CATALOG.has(entry.name) && entry.mcp && entry.risk === 'read' && entry.annotations?.readOnlyHint === true && !entry.ownerOnly && !entry.chatOnly
     && entry.enabled(ctx.env) && allowed(entry, scopes)).map(entry => [entry.name, entry]));
 }
+const cappedSteps = (steps, usable) => new Set(steps.filter(step => usable.get(step.action)?.inputSchema?.properties?.limit).map(step => step.id));
 async function runSteps(steps, { ctx, usable, period, now }) {
   const dates = period ? periodDates(period, now) : null, results = {};
   for (const step of steps) {
@@ -184,9 +185,9 @@ const LABEL = name => name.replace(/_/g, ' ');
 function answerText(routine, results, period, now, built) {
   const all = Object.values(results), dates = period ? periodDates(period, now) : null;
   const notes = [...(dates ? [LABEL(period) + (dates.from === dates.end ? ' (' + dates.from + ')' : ' (from ' + dates.from + ')')] : []),
-    ...(all.some(item => item?.stale === true) ? ['some of this is older data'] : []), ...(all.some(item => item?.mode === 'sample' || item?.source === 'sample') ? ['sample data'] : [])];
+    ...(all.some(item => item?.truncated === true || item?.hasMore === true) ? ['this is only part of the list'] : []), ...(all.some(item => item?.stale === true) ? ['some of this is older data'] : []), ...(all.some(item => item?.mode === 'sample' || item?.source === 'sample') ? ['sample data'] : [])];
   return render(routine.template, results) + '\n\n' + (notes.length ? 'Period and data: ' + notes.join(', ') + '.\n' : '') +
-    (built ? 'You asked this before, so I saved it as routine ' + routine.id + '. ' : 'Routine ' + routine.id + ', fresh data. ') + 'Say "forget routine ' + routine.id + '" to drop it.';
+    (built ? 'You asked this before, so I saved it as routine ' + routine.id + '. ' : 'Routine ' + routine.id + ' ("' + routine.question + '"), fresh data. ') + 'Say "forget routine ' + routine.id + '" to drop it.';
 }
 
 // ---------- building, once ----------
@@ -219,7 +220,7 @@ async function build(question, period, { ctx, now }) {
   const { steps } = checkProgram({ version: 1, steps: plan.steps }, { usable, question, period });
   const results = await runSteps(steps, { ctx, usable, period, now });
   const { template } = await ask(TEMPLATE, { question, period, steps: steps.map(({ id, action }) => ({ id, action })), fields: steps.flatMap(step => shapeOf(results[step.id], step.id)) });
-  checkTemplate(template, steps);
+  checkTemplate(template, steps, cappedSteps(steps, usable));
   render(template, results); // must work on real data before it is kept
   return { program: { version: 1, steps }, template, results };
 }
@@ -236,7 +237,7 @@ export async function routineAnswer(text, { ctx, store, userId, canBuild, now = 
     try {
       const usable = await usableActions(ctx);
       checkProgram(routine.program, { usable, question: routine.question, period: asked.period });
-      checkTemplate(routine.template, routine.program.steps);
+      checkTemplate(routine.template, routine.program.steps, cappedSteps(routine.program.steps, usable));
       const reply = answerText(routine, await runSteps(routine.program.steps, { ctx, usable, period: asked.period, now }), asked.period, now, false);
       await touch(store, key, hash, now, true);
       return { reply, routine: { id: routine.id } };

@@ -82,7 +82,8 @@ export async function composeEmail(args, { env, fetchImpl = fetch, openStore, ma
   const { value, model } = await groqJson(COMPOSE, { instruction, ...(senderName && { senderName }), ...(to && { to }), ...(subject && { subject }), ...(draft && { draft }), ...(people.length && { people }),
     ...(original && { original: { from: oneLine(original.from).slice(0, 200), subject: oneLine(original.subject).slice(0, 300), date: oneLine(original.date).slice(0, 40), text: original.body.slice(0, 8000) } }) },
   { env, fetchImpl, openStore, maxTokens: 3000 });
-  const copyAll = /\b(?:reply[- ]all|everyone|cc|copy)\b/i.test(instruction);
+  // The sender controls the To and Cc lines of an email, so those people count only when the person asks to answer everyone.
+  const copyAll = /\breply[- ](?:to )?all\b|\b(?:reply|respond|answer|write|cc|copy|include)(?: back)?(?: to)? (?:everyone|everybody|all of them|them all)\b/i.test(instruction);
   const known = new Set([...addressesIn(instruction), ...addressesIn(to), ...addressesIn(draft?.to), ...addressesIn(draft?.cc), ...people.map(item => item.email.toLowerCase()), ...counterpart,
     ...(copyAll && original ? addressesIn([original.to, original.cc].flat().join(' ')) : [])]);
   const pick = list => addressesIn(typeof list === 'string' ? list : '').filter(address => known.has(address));

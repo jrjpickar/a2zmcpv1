@@ -256,8 +256,13 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         let pendingStore = store;
         try { pendingStore ||= await openStore(); } catch { pendingStore = null; }
         const saved = pendingStore ? await pendingStore.getWithMetadata(pendingKey, { type: 'json' }).catch(() => null) : null;
-        const mailTurn = await emailTurn({ plainYes: !saved?.data });
-        if (mailTurn) return mailTurn;
+        const waiting = saved?.data?.expires > Date.now() && !saved.data.suspended;
+        const mailTurn = await emailTurn({ plainYes: !waiting });
+        if (mailTurn) {
+          // The email is now the last thing shown, so a later "yes" must not run the Desk change behind it.
+          if (waiting) await pendingStore.setJSON(pendingKey, { ...saved.data, suspended: true }).catch(() => pendingStore.delete(pendingKey));
+          return mailTurn;
+        }
         const desk = refusal ? (detectIntent(prompt) ? { answer: refusal, pending: null } : null) : await joseDesk(prompt.trim(), saved?.data || null, {
           env, fetchImpl, actor, actorName: 'Jose chat', access: who.deskAccess, scoped: Boolean(operator), lastState: deskState,
           resolveJob: operator ? (text, job, options = {}) => {

@@ -100,3 +100,10 @@ test('the Email agent snapshot leaves notices out, counts them and names them', 
   assert.equal(snapshot.hidden.total, 1);
   assert.deepEqual(snapshot.notShown.map(item => item.subject), ['Newsletter']);
 });
+
+test('the briefing never folds two customers into one, even with the same subject', () => {
+  const row = (id, from, replied) => ({ id, from, subject: 'Re: Harbor Plaza demolition bid', excerpt: 'Any update on the bid?', replied });
+  const out = triageBriefing({ mostImportant: [row('1', 'ann@gc-one.example', true), row('2', 'bob@gc-two.example', false)] });
+  assert.deepEqual(out.mostImportant.map(item => item.id), ['1', '2']);
+  assert.deepEqual(out.needsYou.map(item => item.id), ['2']);
+});

@@ -4,13 +4,13 @@
 
 // "RE: Fwd: Harbor Plaza " -> { base: 'harbor plaza', reply: true }
 function cleanSubject(subject) {
-  const text = String(subject || '').trim();
+  const text = String(subject || '').slice(0, 1000).trim();
   const base = text.replace(/^(?:(?:re|fw|fwd)\s*(?:\[\d+\])?\s*:\s*)+/i, '');
   return { base: base.replace(/\s+/g, ' ').trim().toLowerCase(), reply: base !== text };
 }
 
 const list = value => (value || '').toLowerCase().split(',').map(item => item.trim()).filter(Boolean);
-const addressOf = from => { const text = String(from || '').toLowerCase(); return /[\w.!#$%&'*+/=?^_`{|}~-]+@[\w.-]+/.exec(text)?.[0] || text.trim(); };
+const addressOf = from => { const text = String(from || '').slice(0, 1000).toLowerCase(); return /[\w.!#$%&'*+/=?^_`{|}~-]+@[\w.-]+/.exec(text)?.[0] || text.trim(); };
 
 const SIGNALS = {
   action: /\b(?:please (?:send|confirm|sign|review|call|advise|provide|submit|reply|respond|approve|let (?:me|us) know)|(?:can|could|would|will) you\b|need(?:s|ed)? (?:your|you|a|the|this|to)\b|action (?:required|needed)|approval|signature|sign (?:and return|here|the)|let (?:me|us) know|rfi|change order|walk ?through|site visit)/i,
@@ -53,12 +53,13 @@ export function filterMailbox(messages, env = process.env) {
 
 // Repeats of one thread become one item: same subject from the same sender, or a reply chain (Re:) with a subject long enough to be its own.
 // Nothing is lost: the older messages travel along as earlier[].
-export function mergeThreads(messages) {
+// sameSender: never merge two people, for lists where only the newest one is shown.
+export function mergeThreads(messages, { sameSender = false } = {}) {
   const groups = new Map();
   for (const message of messages) {
     const { base, reply } = cleanSubject(message.subject);
     const key = base && base.length >= 20 ? base : JSON.stringify([base, addressOf(message.from), base ? '' : groups.size]);
-    const same = (groups.get(key) || []).find(group => reply || group.reply || (group.address && group.address === addressOf(message.from)));
+    const same = (groups.get(key) || []).find(group => (!sameSender && (reply || group.reply)) || (group.address && group.address === addressOf(message.from)));
     if (same) { same.messages.push(message); same.reply ||= reply; continue; }
     groups.set(key, [...(groups.get(key) || []), { reply, address: addressOf(message.from), messages: [message] }]);
   }
@@ -110,7 +111,7 @@ export function triageBriefing(briefing) {
   const flagged = row => Boolean(row.due) || row.risk?.length > 0;
   const { included: plain, filtered } = filterMailbox(important.filter(row => !flagged(row)), {});
   const included = important.filter(row => flagged(row) || plain.includes(row));
-  const kept = mergeThreads(included);
+  const kept = mergeThreads(included, { sameSender: true });
   for (const row of kept) if (!row.replied && signalsOf({ subject: row.subject, text: row.excerpt }).length) add(row, 'needs a look', 1);
   const all = [...picked.values()].sort((a, b) => b.rank - a.rank || String(a.due || '9').localeCompare(String(b.due || '9')));
   return { needsYou: all.slice(0, 10).map(({ rank, ...item }) => item), needsYouTotal: all.length, ...briefing,

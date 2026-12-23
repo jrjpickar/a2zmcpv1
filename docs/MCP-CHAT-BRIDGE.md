@@ -24,7 +24,7 @@ Saved routines: when one person asks `jose_chat` the same kind of question a sec
 
 - A program is data, not code: up to three tools from a fixed read-only list (`CATALOG` in `lib/jose-routines.mjs`), typed arguments, and a text template. It cannot write, send, or call another tool.
 - It belongs to one person (own key, or the owner key; a shared key has none). Their current scopes and mailbox are checked on every run.
-- Periods stay relative. "This month" and "last month" share one routine and are worked out each time.
+- Periods stay relative and are worked out each time. "This month" and "last month" are two routines. The answer names the saved question.
 - Unclear wording, a fixed date, a "why" question, a failed run or lost access goes the normal way. Three failed runs in a row drop the routine.
 - Kept: a hash of a question asked once; for a routine, the question, the program and counts. Never an answer. When a routine is built, Groq sees the question and the field names, not the values.
 - "List my routines", "forget routine 2" and "forget all my routines" manage them. Limit 30 per person.
