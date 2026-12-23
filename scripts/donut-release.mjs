@@ -1,11 +1,12 @@
 // Donut release tool, for the owner's Mac. Nothing is published until you type the confirm line.
 //   node scripts/donut-release.mjs keygen  <key file outside any repo>
 //   node scripts/donut-release.mjs prepare <Donut zip> --key <key file> --platform darwin-x64 --version 0.3.0 --build 2 \
-//        --notes <text file> [--channel beta] [--minimum 0.2.0]      writes <zip>.release.json next to the zip
+//        --notes <text file> [--minimum 0.2.0]      writes <zip>.release.json next to the zip
 //   node scripts/donut-release.mjs preview <zip>.release.json
 //   node scripts/donut-release.mjs publish <zip>.release.json
 //   node scripts/donut-release.mjs list
 //   node scripts/donut-release.mjs withdraw --platform darwin-x64 --build 2
+// One release channel: a published release is offered to everyone.
 // Settings: A2Z_MCP_URL (https address of the MCP server). The key password and the owner key (DONUT_KEY) are asked for, hidden.
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -48,13 +49,13 @@ function insideZip(zip, platform) {
   } catch { return fail('The zip does not hold a Donut app for ' + platform + '.'); }
 }
 
-export function prepare(zip, { key, password, platform, version, build, notes, channel = 'stable', minimum = version, now = Date.now() }) {
+export function prepare(zip, { key, password, platform, version, build, notes, minimum = version, now = Date.now() }) {
   const privateKey = createPrivateKey({ key: readFileSync(key), passphrase: password });
   const app = insideZip(zip, platform);
   if (app.appId !== APP_ID || app.version !== version || app.build !== Number(build)) {
     fail('The app in the zip is ' + app.appId + ' ' + app.version + ' build ' + app.build + ', not ' + version + ' build ' + build + '.');
   }
-  const payload = JSON.stringify({ schema: 1, appId: APP_ID, platform, channel, version, build: Number(build), minimumVersion: minimum,
+  const payload = JSON.stringify({ schema: 1, appId: APP_ID, platform, channel: 'stable', version, build: Number(build), minimumVersion: minimum,
     notes: notes.trim(), size: statSync(zip).size, sha256: hashFile(zip), keyId: keyIdOf(privateKey), publishedAt: new Date(now).toISOString() });
   parsePayload(payload);
   const out = zip + '.release.json';
@@ -65,6 +66,7 @@ export function prepare(zip, { key, password, platform, version, build, notes, c
 export function preview(file) {
   const record = JSON.parse(readFileSync(file, 'utf8'));
   const release = parsePayload(record.payload);
+  if (release.channel !== 'stable') fail('This was prepared for the old beta channel. Run prepare again.');
   const publicKey = createPublicKey({ key: Buffer.from(record.publicKey, 'base64'), type: 'spki', format: 'der' });
   if (keyIdOf(publicKey) !== release.keyId || !verifyPayload(record.payload, record.signature, publicKey)) fail('The signature is wrong. Run prepare again.');
   if (statSync(record.file).size !== release.size || hashFile(record.file) !== release.sha256) fail('The zip changed after prepare. Run prepare again.');
@@ -97,7 +99,7 @@ export async function publish(file, call, log = console.log) {
   const partOf = part => { const bytes = Buffer.alloc(partLength(release.size, part)); readSync(fd, bytes, 0, bytes.length, part * PART_SIZE); return bytes; };
   try {
     const { releases } = await (await call('GET')).json();
-    // A file that is already published (beta moving to stable) is not sent again.
+    // A file that is already published (an old beta moving to stable) is not sent again.
     if (!releases.some(item => item.sha256 === release.sha256)) {
       for (let part = 0; part < count; part++) {
         const bytes = partOf(part);
@@ -119,7 +121,7 @@ export async function publish(file, call, log = console.log) {
   return release;
 }
 
-const describe = r => [r.version + ' build ' + r.build + ', ' + r.platform + ', ' + r.channel, 'Oldest version allowed: ' + r.minimumVersion,
+const describe = r => [r.version + ' build ' + r.build + ', ' + r.platform, 'Oldest version allowed: ' + r.minimumVersion,
   'Size: ' + (r.size / 1e6).toFixed(1) + ' MB', 'SHA-256: ' + r.sha256, 'Signing key: ' + r.keyId, 'Notes:', r.notes].join('\n');
 
 function ask(question, { hidden = false } = {}) {
@@ -136,6 +138,7 @@ async function main([command, ...rest]) {
   for (let i = 0; i < rest.length; i++) if (rest[i].startsWith('--')) options[rest[i].slice(2)] = rest[++i]; else files.push(rest[i]);
   const server = async () => client(process.env.A2Z_MCP_URL || fail('Set A2Z_MCP_URL first.'), await ask('Owner key (hidden): ', { hidden: true }));
   const confirm = async text => { if (await ask('Type "' + text + '" to go on: ') !== text) fail('Stopped. Nothing was changed.'); };
+  if ('channel' in options) fail('--channel is gone. Every release goes to everyone.');
   switch (command) {
     case 'keygen': {
       const password = await ask('New password for the signing key (hidden): ', { hidden: true });
@@ -152,7 +155,8 @@ async function main([command, ...rest]) {
     case 'publish': {
       const { release } = preview(files[0]);
       console.log(describe(release) + '\n');
-      await confirm('publish ' + release.version + ' ' + release.channel);
+      console.log('Everyone on ' + release.platform + ' will be asked to update.');
+      await confirm('publish ' + release.version);
       await publish(files[0], await server());
       return console.log('Published and read back: the copy on the server matches.');
     }
