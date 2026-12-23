@@ -2,6 +2,7 @@ import { fixtureFetch } from '../../sandbox/fake-groq.mjs';
 import alerts from '../functions/alerts.mjs';
 import ask from '../functions/ask.mjs';
 import behavior from '../functions/behavior.mjs';
+import people from '../functions/people.mjs';
 import diagnostics from '../functions/diagnostics.mjs';
 import { createIntelHandler } from '../functions/intel.mjs';
 import { createJarvisHandler } from '../functions/jarvis.mjs';
@@ -57,6 +58,7 @@ export function createPreviewHandler(key = fixtureKey) {
     ['jarvis-memory', createJarvisMemoryHandler(options)],
     ['jose-runtime', request => jose(request, options)],
     ['jose-review', request => joseReview(request, options)],
+    ['people', request => people(request, options)],
     ['behavior', request => behavior(request, options)],
     ['mail', request => mail(request, options)],
     ['mail-filters', request => mailFilters(request, options)],

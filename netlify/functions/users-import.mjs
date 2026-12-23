@@ -1,14 +1,14 @@
 // Admin: import the user directory from HighLevel. POST { action: 'preview' } lists GHL users (new, linked, deactivated).
 // POST { action: 'apply' } adds only the new people to config:users as a new version, with no role.
 // Same rule as editing users: a named admin once the directory has people. The shared dashboard key does not count then.
-import { guard, readBody } from './lib/jarvis-http.mjs';
+import { menuGuard, readBody } from './lib/jarvis-http.mjs';
 import { loadDirectory, resolveActor, sharedKeyAllowed } from './lib/users.mjs';
 import { ExposedError, json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { applyImport, previewImport } from './lib/ghl-import.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env), fetchImpl = fetch } = {}) => {
-  const { response, access } = await guard(request, { env, openStore, methods: ['POST'] });
+  const { response, access } = await menuGuard(request, { env, openStore, methods: ['POST'] });
   if (response) return response;
   try {
     const body = await readBody(request, 1000);

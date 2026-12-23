@@ -2,7 +2,8 @@ import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope, signInMailbox } from './lib/caller-mailbox.mjs';
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
-import { identityRefusal, loadDirectory, resolveActor, signInAction } from './lib/users.mjs';
+import { addNote, loadPersonText } from './lib/person-prefs.mjs';
+import { identityRefusal, loadDirectory, resolveActor, seesNumbers, signInAction, slackAdmins } from './lib/users.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
 import { modelLogger } from './lib/model-log.mjs';
@@ -79,6 +80,10 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     if (who.denied) return json({ error: identityRefusal(who) }, 403);
     const refusal = identityRefusal(who);
     const operator = who.deskActor;
+    const person = who.uid ? directory.userByUid(who.uid) : null;
+    // A Slack sender is let in by the Slack worker, so their own permissions are applied here.
+    const numbers = !access.slackUserId || seesNumbers(person);
+    const mayTeach = !access.slackUserId || directory.empty || slackAdmins(directory, env).includes(access.slackUserId);
     const chatIdentity = who.chatIdentity;
     // Chat mode loads the thread, learned memory, company memory and bots. Custom bots always need storage.
     const requestedRole = role;
@@ -167,7 +172,16 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     const lesson = !all && remember.exec(prompt);
     if ((all || lesson) && memory) {
       const text = prompt.slice((all || lesson)[0].length);
+      // On Jose himself "remember:" is private to the person. "remember for all agents:" and teaching a named agent change everyone's answers.
+      const personal = !all && person && requestedRole === 'main';
+      if (!personal && !mayTeach) {
+        return json({ error: person ? 'Only an admin can teach every agent. Say "remember: ..." to save it just for you.' : identityRefusal(who) || 'Only an admin can teach the agents.' }, 403);
+      }
       try {
+        if (personal) {
+          const saved = await addNote(store || await openStore(), person.uid, text);
+          return reply({ answer: 'Saved, just for you: ' + saved.text, note: saved.id });
+        }
         if (all) {
           const saved = await memory.addShared(text);
           return reply({ answer: 'Saved to company memory. Every agent will use this: ' + saved.text, lesson: saved.id, shared: true });
@@ -247,7 +261,8 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       const history = memory ? historyFor(thread, budget) : [];
       let custom = '';
       try { custom = instructionsText((await (store || await openStore()).getWithMetadata(INSTRUCTIONS_KEY))?.data); } catch { /* instructions are optional */ }
-      const sharedText = [custom, sharedFor(shared)].filter(Boolean).join('\n\n');
+      const personal = await loadPersonText(async () => store || openStore(), person);
+      const sharedText = [custom, personal, sharedFor(shared)].filter(Boolean).join('\n\n');
       const learnedCache = new Map([[requestedRole, learned]]);
       let systems;
       const behavior = await readBehavior(store || await Promise.resolve().then(openStore).catch(() => null), Date.now(), env).catch(() => ({}));
@@ -259,14 +274,14 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         },
 
         bots,
-        research: access.admin && behavior.flags?.research !== false ? async objective => createIntel({
+        research: access.admin && numbers && behavior.flags?.research !== false ? async objective => createIntel({
           env, fetchImpl: modelFetch, store: store || await openStore(),
           readLive: () => readSystems(preset), readTools: behavior.agents?.research?.tools,
         }).run(objective) : null,
         mailAction: access.mailbox ? mailActions({ env, fetchImpl, mailbox }) : null,
         cloudflare: cfAccount && cfToken ? cloudflareModel(cfAccount, cfToken, modelFetch, { model: behavior.agents?.cloudflare?.model || env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL, usage }) : null,
         gemini: geminiKey ? geminiModel(geminiKey, modelFetch, { model: behavior.agents?.gemini?.model || env.GEMINI_MODEL?.trim() || GEMINI_MODEL, usage }) : null,
-        systems: () => (systems ??= readSystems(preset).catch(() => { throw failure('A2Z metrics are unavailable right now.', 502); })),
+        systems: () => !numbers ? Promise.reject(failure('Company numbers are not turned on for you. Ask an admin.', 403)) : (systems ??= readSystems(preset).catch(() => { throw failure('A2Z metrics are unavailable right now.', 502); })),
         mail: async () => {
           if (!access.mailbox) throw failure('Mailbox access is not enabled for this sign-in.', 403);
           const address = await mailbox();
@@ -274,7 +289,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         },
         guidance: async id => {
           if (!memory) {
-            const instructions = [custom, behavior.prompts?.[id]].filter(Boolean).join('\n\n');
+            const instructions = [custom, personal, behavior.prompts?.[id]].filter(Boolean).join('\n\n');
             return instructions ? { shared: instructions, history } : null;
           }
           if (id === 'shared') return { shared: sharedText, history };

@@ -1,13 +1,13 @@
 // Admin: link, unlink and list per-person Slack user tokens (see lib/slack-user-tokens.mjs). Same admin rule as /api/keys.
 // The token goes in once, encrypted at rest, and is never returned. The response says only { uid, linked }.
-import { guard, readBody } from './lib/jarvis-http.mjs';
+import { menuGuard, readBody } from './lib/jarvis-http.mjs';
 import { loadDirectory, resolveActor, sharedKeyAllowed } from './lib/users.mjs';
 import { json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { linkSlackToken, listSlackLinks, unlinkSlackToken } from './lib/slack-user-tokens.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env), fetchImpl = fetch } = {}) => {
-  const { response, access } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
+  const { response, access } = await menuGuard(request, { env, openStore, methods: ['GET', 'POST'] });
   if (response) return response;
   try {
     const store = await openStore();

@@ -68,7 +68,7 @@ In Slack, import the updated app manifest, install or reauthorize the app with t
 Each person has one universal user ID (`uid`): `u_` plus 10 lowercase base32 characters. It never changes and is never reused. Set `active: false` when someone leaves. Email is out of scope: the directory has no email field, and the email app, email MCP and mail tokens work as before.
 
 **Where users live**
-- `config:users` in `a2z_jarvis_kv`. Edit it in **Settings → Users and access**. Add user creates a UID, maps Slack and HighLevel IDs, and assigns permissions through a form. Configuration saves are versioned (last 20) and invalidate local caches immediately. Other running instances refresh the directory within 5 seconds. No deployment is required for user changes.
+- `config:users` in `a2z_jarvis_kv`. Edit it in **Admin → People**. Add user creates a UID, maps Slack and HighLevel IDs, and assigns permissions through a form. Configuration saves are versioned (last 20) and invalidate local caches immediately. Other running instances refresh the directory within 5 seconds. No deployment is required for user changes.
 - `A2Z_USERS` env var as a fallback (JSON array, same fields). Used before a stored directory exists. Access checks fail closed if the authoritative store is unavailable.
 
 **Entry**
@@ -77,6 +77,17 @@ Each person has one universal user ID (`uid`): `u_` plus 10 lowercase base32 cha
 { "u_abcdefghij": { "name": "Jesse", "ghlUserId": "HighLevel user ID", "slackUserId": "U0BKZQQ68HZ",
   "deskAdmin": true, "roles": ["admin", "mailbox"], "active": true } }
 ```
+
+**Admin menu**
+- The Alerts tab is now **Admin**: People, Alerts, Keys, Jose, Research. With `A2Z_OWNER_GHL_USER_ID` set, only that person can open it (HighLevel sign-in, their own Slack admin link, or `DONUT_KEY`). The server refuses everyone else on `/api/behavior`, `/api/people`, `/api/keys`, `/api/users/import`, `/api/slack-link`, `/api/mail-filters` and alert changes. Not set: every admin keeps it, and the menu says so.
+- People are linked by name. Slack names need the bot scope `users:read`; HighLevel names need `users.readonly`. IDs can still be typed.
+- Role `slack-off` turns Slack Jose and `/call-a2z` off for one person and keeps their Slack ID.
+- Slack senders saved in the editor need "Company numbers" (`dashboard`, or a permission that includes it) to ask about the operating report.
+
+**Personal Jose settings** (`people/<uid>/prefs`)
+- About, answer style and private notes. Used only in that person's own replies, in chat and on calls. They change wording, never access.
+- Slack DM: `my settings`, `about me: ...`, `my style: ...`, `remember: ...`, `forget 1`, `clear my settings`.
+- To Jose, `remember:` saves a private note. `remember for all agents:`, and teaching a named agent from Slack, need an admin. Thumbs up or down still trains the shared playbook.
 
 **Rules**
 - Resolution order: HighLevel sign-in, then the Slack sender, then `ESTIMATING_DASHBOARD_USER_ID` for the dashboard key.

@@ -20,6 +20,14 @@ const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 // permission that needs the app (admin, mailbox, Desk write). Being listed is not enough: a HighLevel import adds people with none of these.
 export const canOpenApp = person => Boolean(person?.active && (person.deskAdmin || ['dashboard', 'admin', 'mailbox'].some(role => person.roles.includes(role))));
 
+// Slack Jose can be turned off for one person while the Slack ID stays mapped (they can still connect Slack to post as themselves).
+// It is a role, not a new field, so a server that still runs the previous version can read the same directory.
+export const SLACK_OFF = 'slack-off';
+export const slackOn = user => Boolean(user?.active && user.slackUserId && !user.roles.includes(SLACK_OFF));
+
+// Company numbers for a Slack sender: the same grant as opening the app. People an admin has not saved in the editor yet keep what they had.
+export const seesNumbers = person => !person || !person.accessManaged || canOpenApp(person);
+
 export function newUid(bytes = randomBytes(10)) {
   return 'u_' + [...bytes.subarray(0, 10)].map(byte => BASE32[byte & 31]).join('');
 }
@@ -71,8 +79,8 @@ export function createDirectory(users = [], configured = users.length > 0, manag
     userByUid: id => live(byUid.get(id)),
     userBySlack: id => live(bySlack.get(id)),
     userByGhl: id => live(byGhl.get(id)),
-    slackUsers: () => users.filter(user => user.active && user.slackUserId).map(user => user.slackUserId),
-    slackAdmins: () => users.filter(user => user.active && user.slackUserId && user.roles.includes('admin')).map(user => user.slackUserId),
+    slackUsers: () => users.filter(slackOn).map(user => user.slackUserId),
+    slackAdmins: () => users.filter(user => slackOn(user) && user.roles.includes('admin')).map(user => user.slackUserId),
   };
 }
 
@@ -154,7 +162,7 @@ export const sharedKeyAllowed = (directory, env) => directory.empty || env.A2Z_L
 const envIds = value => (value || '').split(/[\s,]+/).filter(id => SLACK_ID.test(id));
 
 // Slack users who may talk to JARVIS: directory users with a Slack ID, plus SLACK_ALLOWED_USERS (unlinked, read only).
-export const slackAllowed = (directory, env) => directory.managed ? directory.slackUsers() : [...new Set([...directory.slackUsers(), ...envIds(env.SLACK_ALLOWED_USERS).filter(id => !directory.knownSlack(id) || directory.userBySlack(id))])];
+export const slackAllowed = (directory, env) => directory.managed ? directory.slackUsers() : [...new Set([...directory.slackUsers(), ...envIds(env.SLACK_ALLOWED_USERS).filter(id => !directory.knownSlack(id) || slackOn(directory.knownSlack(id)))])];
 
 // Slack users who may request an admin link. The directory decides once it has users; until then the env lists do.
 export function slackAdmins(directory, env) {

@@ -1,4 +1,4 @@
-import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { opensAdminMenu, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { alertStore, evaluate, loadSettings, payload, post, runCheck, saveSettings } from './lib/alerts.mjs';
 
@@ -7,12 +7,14 @@ export default async (request, { env = process.env, openStore, store = alertStor
   const access = (await verifiedDashboardAccess(request, env, openStore));
   if (access && !access.admin) return json({ error: 'Administrator access required' }, 403);
   const keyed = Boolean(access);
+  const editor = keyed && await opensAdminMenu(request, access, env, openStore);
   if (!keyed && !(request.method === 'GET' && env.DATA_MODE === 'sample')) return json({ error: 'Dashboard key required' }, 401);
+  if (keyed && !editor && request.method !== 'GET') return json({ error: 'Only the owner can change alerts.' }, 403);
   try {
     if (request.method === 'GET') {
       const settings = await loadSettings(store);
       const { alerts, metrics } = await evaluate(settings, { env });
-      return json({ settings, alerts, metrics: metrics.map(({ format, ...m }) => ({ ...m, valueText: m.kind === 'status' ? m.value : format(m.value) })), canEdit: keyed });
+      return json({ settings: keyed && !editor ? { ...settings, webhookUrl: '' } : settings, alerts, metrics: metrics.map(({ format, ...m }) => ({ ...m, valueText: m.kind === 'status' ? m.value : format(m.value) })), canEdit: editor });
     }
     const body = await request.text();
     if (body.length > 32000) return json({ error: 'Payload too large' }, 413);

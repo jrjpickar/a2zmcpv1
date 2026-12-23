@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#101311">
   <title>A2Z Operations</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin.css">
   <link rel="stylesheet" href="/voice.css">
   <script src="/city3d.js"></script>
   <script type="module" src="/app.js"></script>
@@ -17,7 +18,7 @@
     <div class="identity"><strong>Operations</strong><span>A2Z Construction Services</span></div>
     <nav class="views" aria-label="Views">
       <a href="#city" id="nav-city" aria-current="page">City</a>
-      <a href="#settings" id="nav-settings">Alerts <span id="alert-count" class="count" hidden></span></a>
+      <a href="#settings" id="nav-settings" hidden>Admin <span id="alert-count" class="count" hidden></span></a>
       <a href="#health" id="nav-health">Diagnostics <span id="health-count" class="count" hidden></span></a>
       <a href="#jarvis" id="nav-jarvis">Jose</a>
     </nav>
@@ -48,8 +49,8 @@
       </aside>
     </section>
     <section id="settings" class="settings" aria-labelledby="settings-title" hidden>
-      <div class="settings-head">
-        <div><h1 id="settings-title">Alert settings</h1><p class="muted">Each enabled rule is checked every 15 minutes. A rule that triggers posts to the webhook once, then waits out the cooldown.</p></div>
+      <div class="settings-head" id="alerts-head">
+        <div><h2>Alerts</h2><p class="muted">Each enabled rule is checked every 15 minutes. A rule that triggers posts to the webhook once, then waits out the cooldown.</p></div>
       </div>
       <form id="alert-form" class="surface webhook">
         <label class="field wide"><span>Webhook URL</span><input id="webhook" type="url" required placeholder="https://hook.us2.make.com/..."></label>

@@ -1,5 +1,5 @@
 import { accessDirectory } from './lib/dashboard-auth.mjs';
-import { guard, readBody } from './lib/jarvis-http.mjs';
+import { menuGuard, readBody } from './lib/jarvis-http.mjs';
 import { resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
@@ -7,7 +7,7 @@ import { canOpenApp, parseUsers, initialUsers } from './lib/users.mjs';
 import { behaviorHistory, configKeys, saveBehavior } from './lib/behavior.mjs';
 
 export default async (request, { env = process.env, openStore = () => openJarvisStore(env) } = {}) => {
-  const { response, access } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
+  const { response, access } = await menuGuard(request, { env, openStore, methods: ['GET', 'POST'] });
   if (response) return response;
   try {
     const store = await openStore();

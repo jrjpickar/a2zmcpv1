@@ -62,7 +62,7 @@ export async function askVoice(ctx, question, history, priorPreset, hints = {}) 
   }
   const reasoningStart = performance.now();
   await ctx.beforeReasoning();
-  const custom = await warmVoiceInstructions(ctx.env, ctx.openStore);
+  const custom = (await Promise.all([warmVoiceInstructions(ctx.env, ctx.openStore), ctx.personal])).filter(Boolean).join('\n\n');
   const rules = (hints.capabilities ? ' What you can do right now: ' + hints.capabilities : '') +
     (hints.source === 'dispatch' ? ' The caller is asking about the dispatch board. Answer only from dispatchToday and say so if it does not hold what they asked for. Do not claim Estimating Desk results.' : '') +
     ' Words the caller typed or said in this call were received. Never say you received a text, Slack message or email unless a result in this conversation shows it.';
