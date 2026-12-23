@@ -6,6 +6,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { slackApi } from './lib/slack.mjs';
 import { linkSlackToken, tokenKey } from './lib/slack-user-tokens.mjs';
+import { publicUrl } from './lib/ops-call.mjs';
 import { loadDirectory } from './lib/users.mjs';
 
 const COOKIE = '__Host-a2z-slack-state';
@@ -40,12 +41,16 @@ export default async (request, { env = process.env, openStore = () => openJarvis
   if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } });
   const config = settings(env);
   if (!config) return page(503, 'unavailable', 'Slack connect is not set up', 'Ask an administrator to finish the Slack settings.');
-  const url = new URL(request.url), redirect = url.origin + '/connect-slack', query = url.searchParams;
+  // Slack accepts only the address on the app's list, so a visit through another address (the VM, a preview, an old link) moves to that one first.
+  const url = new URL(request.url), site = publicUrl(env) || url.origin, redirect = site + '/connect-slack', query = url.searchParams;
+  if (site !== url.origin && !query.has('code') && !query.has('error')) return new Response(null, { status: 302, headers: { location: redirect, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
 
   if (query.get('start') === '1') {
     const state = randomBytes(32).toString('base64url');
     const target = new URL('https://slack.com/oauth/v2/authorize');
-    target.search = new URLSearchParams({ client_id: config.id, user_scope: 'chat:write', redirect_uri: redirect, state });
+    // Name the A2Z workspace. Without it Slack uses the workspace the browser was in last, and refuses a person who is signed in to another one.
+    const team = await slackApi(config.bot, 'auth.test', {}, fetchImpl).then(home => home.team_id, () => null);
+    target.search = new URLSearchParams({ client_id: config.id, user_scope: 'chat:write', redirect_uri: redirect, state, ...(/^T[A-Z0-9]{2,20}$/.test(team || '') && { team }) });
     return new Response(null, { status: 302, headers: { location: target.href, 'set-cookie': cookie(state, 600), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
   if (!query.has('code') && !query.has('error')) {
@@ -54,7 +59,11 @@ export default async (request, { env = process.env, openStore = () => openJarvis
 
   const done = (status, state, title, text, button) => page(status, state, title, text, { button, headers: { 'set-cookie': cookie('', 0) } });
   if (!sameState(request, query.get('state'))) return done(400, 'expired', 'This page expired', 'Nothing was connected. Start again in this browser.', 'Start again');
-  if (query.has('error')) return done(200, 'expired', 'Slack was not connected', 'You pressed Cancel, or Slack needs an administrator to approve the app first.', 'Try again');
+  if (query.has('error')) {
+    const reason = /^[a-z_]{1,60}$/.exec(query.get('error'))?.[0] || 'unknown';
+    if (reason !== 'access_denied') console.error('Slack connect: Slack refused', reason);
+    return done(200, 'expired', 'Slack was not connected', reason === 'access_denied' ? 'You pressed Cancel, or Slack needs an administrator to approve the app first.' : 'Slack refused the sign-in. Tell an administrator this code: ' + reason, 'Try again');
+  }
   const code = query.get('code');
   if (!code || code.length > 500) return done(400, 'error', 'Slack was not connected', 'Slack sent an answer that cannot be used.', 'Try again');
 
@@ -66,7 +75,7 @@ export default async (request, { env = process.env, openStore = () => openJarvis
     const person = answer.authed_user;
     if (!answer.ok || !person?.access_token || !SLACK_ID.test(person.id || '')) {
       console.error('Slack connect: code exchange refused', /^[a-z_]{1,60}$/.exec(answer.error || '')?.[0] || response.status);
-      return done(502, 'error', 'Slack was not connected', 'Slack did not accept the request. Try again. If it repeats, tell an administrator.', 'Try again');
+      return done(502, 'error', 'Slack was not connected', 'Slack did not accept the request. Try again. If it repeats, tell an administrator this code: ' + (/^[a-z_]{1,60}$/.exec(answer.error || '')?.[0] || response.status), 'Try again');
     }
     if (!(person.scope || '').split(',').includes('chat:write')) return done(400, 'error', 'Slack was not connected', 'Slack did not give permission to post as you.', 'Try again');
     // User ids belong to a workspace, so the workspace must be the one the A2Z bot is in.

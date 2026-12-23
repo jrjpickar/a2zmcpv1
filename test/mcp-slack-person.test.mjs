@@ -258,6 +258,13 @@ test('/connect-slack: start asks Slack for chat:write only, with a fresh state i
   const to = new URL(a.headers.get('location'));
   assert.equal(to.origin + to.pathname, 'https://slack.com/oauth/v2/authorize');
   assert.deepEqual([to.searchParams.get('user_scope'), to.searchParams.get('scope'), to.searchParams.get('redirect_uri')], ['chat:write', null, base + '/connect-slack']);
+  assert.equal(to.searchParams.get('team'), 'T0A2Z', 'a person signed in to another workspace still lands in A2Z');
+  const down = await connect(w, '?start=1', { slack: async () => { throw new Error('offline'); } });
+  assert.equal(down.status, 302, 'no workspace hint is better than no sign-in');
+  const elsewhere = await connect(w, '?start=1', { e: connectEnv({ URL: 'https://site.example' }) });
+  assert.deepEqual([elsewhere.status, elsewhere.headers.get('location'), elsewhere.headers.get('set-cookie')], [302, 'https://site.example/connect-slack', null], 'another address moves to the one Slack knows');
+  const refused = await (await connect(w, '?error=invalid_team_for_non_distributed_app&state=' + STATE)).text();
+  assert.match(refused, /this code: invalid_team_for_non_distributed_app/);
   const set = a.headers.get('set-cookie');
   assert.ok(set.startsWith('__Host-a2z-slack-state=' + to.searchParams.get('state') + ';') && /Secure; HttpOnly; SameSite=Lax/.test(set));
   assert.notEqual(set, b.headers.get('set-cookie'));

@@ -44,6 +44,15 @@ One-time setup, in the Slack app that owns the A2Z bot:
 3. Leave token rotation off. A rotating token is refused.
 4. In Netlify, set `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` and `A2Z_SLACK_TOKEN_KEY` (only if it is not set yet), then redeploy.
 
+If a person cannot connect, the page says why:
+
+| Page says | Fix |
+|---|---|
+| Slack shows "redirect_uri did not match" | Add exactly `https://a2zmcpv1.netlify.app/connect-slack` in step 2 |
+| You are not on the A2Z user list | Put the member ID from the page in Admin > People |
+| code: `invalid_team_for_non_distributed_app` | The person is not in the A2Z Slack workspace |
+| Wrong Slack workspace | Choose A2Z on the Slack page. The page now asks Slack for A2Z by itself |
+
 Each person: link their Slack account in Admin > People, then send them the page. Admin > People shows "Slack connected" and has Disconnect Slack. Disconnect deletes the token here; removing the app in Slack revokes it there. An admin can still link by hand with `/api/slack-link`.
 
 `SLACK_BOT_TOKEN` is not used for sends. The Slack reads and the workspace check use it.
