@@ -50,7 +50,7 @@ Remove `VOICE_TAILNET_URL` in Netlify and redeploy. On the Mac, run `tailscale s
 ## Donut on each computer
 
 ```
-Donut -> Tailscale -> office Mac (Kokoro) ; else Kokoro on that computer ; else the system voice
+Donut -> Tailscale -> office Mac ; else each backup voice computer ; else Kokoro on that computer ; else the system voice
 ```
 
 Each computer has its own key in a pairing file. The office Mac keeps only a hash of it, so one computer can be removed without changing the others. The key goes only to a `*.ts.net` address.
@@ -85,6 +85,18 @@ Each computer has its own key in a pairing file. The office Mac keeps only a has
 Turn it off on one computer with the Donut setting `DONUT_TAILNET_VOICE=0`. Refuse a computer from the office Mac with `device-key.sh remove <name>`; this works at once.
 
 Donut checks the office voice every 20 seconds. A sentence waits at most 0.8 seconds for a check, and 3 to 10 seconds, by length, for the sound. After a failure or a slow answer Donut uses its own voice for a minute. The office has one voice, `am_michael`. If a person chose another Kokoro voice, their own computer makes it when it can. LCP voice answers are always made on the computer itself.
+
+### Backup voice computers
+
+Any A2Z computer that runs this voice service and shares it with `tailscale serve` can be a backup. On that computer, make a pairing file for each Donut computer:
+
+```bash
+bash deploy/tts/device-key.sh add andie backup
+```
+
+The file is named `tailnet-voice-<voice computer>.json`. Send it and put it in `.donut` beside `tailnet-voice.json`, as above. Donut uses the main computer while it is up, then the backups in name order, and goes back to the main one when it returns. A computer that is off, busy or refuses the key is passed over in the same sentence. A computer that is up but too slow costs one wait; that sentence is made locally and the next one goes to a backup.
+
+`install-local-mac.sh` and `setup-tailnet.sh` are for Macs. `setup-tailnet.sh` also needs the login service `com.a2z.jose.voice` and a `tts-key` file, which the installer does not make yet. There is no Windows installer yet. Jose calls inside HighLevel use only the main computer.
 
 ## Limits on the service
 

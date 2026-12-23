@@ -181,6 +181,9 @@ class DeviceTests(unittest.TestCase):
                 self.assertIsNone(caller("Bearer " + keys["office"]))
                 self.assertEqual(caller("Bearer " + keys["andie"]), "device:andie")
             self.assertNotEqual(run("add", "../x").returncode, 0)
+            self.assertNotEqual(run("add", "andie", "other").returncode, 0)
+            self.assertEqual(run("add", "andie", "backup").returncode, 0)
+            self.assertEqual([file.name for file in (Path(folder) / "devices" / "andie").iterdir()], ["tailnet-voice-mac.json"])
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):
