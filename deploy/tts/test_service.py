@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -157,14 +158,14 @@ class DeviceTests(unittest.TestCase):
             self.assertIsNone(caller("Bearer office" + DEVICE_KEY))
 
     def test_the_key_tool_writes_a_pairing_file_that_works_and_prints_no_key(self):
-        tool = Path(__file__).with_name("device-key.sh")
+        tool = Path(__file__).with_name("device-key.py")
         if not tool.exists():
-            self.skipTest("device-key.sh is not in this image")
+            self.skipTest("device-key.py is not in this image")
         with tempfile.TemporaryDirectory() as folder:
             env = {"PATH": os.environ["PATH"], "HOME": folder, "A2Z_VOICE_DIR": folder, "A2Z_VOICE_URL": "https://mac.tail1.ts.net"}
 
             def run(*args):
-                return subprocess.run(["bash", str(tool), *args], env=env, capture_output=True, text=True)
+                return subprocess.run([sys.executable, str(tool), *args], env=env, capture_output=True, text=True)
 
             keys = {}
             for name in ["andie", "office"]:

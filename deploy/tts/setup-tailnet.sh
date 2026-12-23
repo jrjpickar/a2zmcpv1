@@ -15,7 +15,7 @@ if [[ -n $current && $current != *'No serve config'* && $current != *'127.0.0.1:
   printf 'This Mac already shares something else. Nothing was changed.\n%s\n' "$current" >&2; exit 1
 fi
 [[ -s "$runtime_dir/pass-secret" ]] || openssl rand -hex 32 > "$runtime_dir/pass-secret"
-# Made before the restart, so a computer added later with device-key.sh works at once.
+# Made before the restart, so a computer added later with device-key.py works at once.
 [[ -f "$runtime_dir/device-keys" ]] || : > "$runtime_dir/device-keys"
 backup="$runtime_dir/service-before-tailnet"
 [[ -d $backup ]] || cp -R "$runtime_dir/service" "$backup"

@@ -59,7 +59,7 @@ Each computer has its own key in a pairing file. The office Mac keeps only a has
 2. **Office Mac:** make a pairing file, then send it with Taildrop. Use the computer's Tailscale name.
 
    ```bash
-   bash deploy/tts/device-key.sh add andie
+   python3 deploy/tts/device-key.py add andie
    ```
 
    ```bash
@@ -82,7 +82,7 @@ Each computer has its own key in a pairing file. The office Mac keeps only a has
 
 4. **Office Mac:** delete the sent copy: `rm ~/.local/share/a2z-jose-voice/devices/andie/tailnet-voice.json`.
 
-Turn it off on one computer with the Donut setting `DONUT_TAILNET_VOICE=0`. Refuse a computer from the office Mac with `device-key.sh remove <name>`; this works at once.
+Turn it off on one computer with the Donut setting `DONUT_TAILNET_VOICE=0`. Refuse a computer from the office Mac with `device-key.py remove <name>`; this works at once.
 
 Donut checks the office voice every 20 seconds. A sentence waits at most 0.8 seconds for a check, and 3 to 10 seconds, by length, for the sound. After a failure or a slow answer Donut uses its own voice for a minute. The office has one voice, `am_michael`. If a person chose another Kokoro voice, their own computer makes it when it can. LCP voice answers are always made on the computer itself.
 
@@ -91,12 +91,34 @@ Donut checks the office voice every 20 seconds. A sentence waits at most 0.8 sec
 Any A2Z computer that runs this voice service and shares it with `tailscale serve` can be a backup. On that computer, make a pairing file for each Donut computer:
 
 ```bash
-bash deploy/tts/device-key.sh add andie backup
+python3 deploy/tts/device-key.py add andie backup
 ```
 
 The file is named `tailnet-voice-<voice computer>.json`. Send it and put it in `.donut` beside `tailnet-voice.json`, as above. Donut uses the main computer while it is up, then the backups in name order, and goes back to the main one when it returns. A computer that is off, busy or refuses the key is passed over in the same sentence. A computer that is up but too slow costs one wait; that sentence is made locally and the next one goes to a backup.
 
-`install-local-mac.sh` and `setup-tailnet.sh` are for Macs. `setup-tailnet.sh` also needs the login service `com.a2z.jose.voice` and a `tts-key` file, which the installer does not make yet. There is no Windows installer yet. Jose calls inside HighLevel use only the main computer.
+Jose calls inside HighLevel use only the main computer.
+
+### Make a Windows PC a voice computer
+
+Needs Python 3.12 (`winget install Python.Python.3.12`), Tailscale, about 3 GB of disk and 2 GB of free memory. In PowerShell, in the folder with the `deploy/tts` files:
+
+```powershell
+py -3.12 windows-host.py install
+```
+
+This installs in the user's own folder, downloads the checked model files, and tests the speed. It shares nothing. If the test fails, stop: that computer is too slow. If it passes:
+
+```powershell
+py -3.12 windows-host.py share
+```
+
+```powershell
+py -3.12 device-key.py add andie backup
+```
+
+`share` starts the service at sign-in and shares it with the tailnet only. It stops if Funnel is on or the PC already shares something else. `windows-host.py stop` undoes it. The PC must be signed in and awake. If a file will not load during the install (`DLL load failed`), install the Microsoft Visual C++ x64 runtime and run it again.
+
+A second Mac uses `install-local-mac.sh` and `setup-tailnet.sh`. It also needs the login service `com.a2z.jose.voice` and a `tts-key` file, which the installer does not make yet.
 
 ## Limits on the service
 

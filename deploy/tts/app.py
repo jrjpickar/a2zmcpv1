@@ -37,7 +37,7 @@ def valid_pass(value, secret):
 
 
 def device_for(token, path):
-    """The device a key belongs to. The file has one "<name> <sha256 of the key>" line for each device (device-key.sh).
+    """The device a key belongs to. The file has one "<name> <sha256 of the key>" line for each device (device-key.py).
     It is read on each request, so a removed device is refused at once."""
     if not path or not 32 <= len(token) <= 200:
         return None
