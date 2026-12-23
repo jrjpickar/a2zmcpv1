@@ -21,7 +21,7 @@ const ACTOR = /^[A-Za-z0-9_-]{6,64}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage'];
+export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid'];
 export const READ_VIEWS = ['status', 'due', 'dates', 'sent', 'created', 'updated', 'scheduled', 'evaluation', 'prelim', 'pdf', 'cost', 'takeoff', 'change_orders', 'links',
   'proposal', 'estimate', 'list_jobs', 'list_change_orders'];
 
@@ -168,7 +168,8 @@ export const joseActions = [
   {
     name: 'jose_desk_preview',
     description: 'Step 1 of a Desk write. Dry run only, nothing is written. Actions: create_opportunity (args address, companyName, firstName, lastName, email, phone, projectName, dueDate, rebid), ' +
-      'draft_change_order (jobId, description), describe_change_order (jobId, description), start_proposal (jobId), fill_cost_sheet (jobId), generate_proposal (jobId, optional total), move_stage (jobId, stage). ' +
+      'draft_change_order (jobId, description), describe_change_order (jobId, description), start_proposal (jobId), fill_cost_sheet (jobId), generate_proposal (jobId, optional total), move_stage (jobId, stage), ' +
+      'write_bid (jobId, lines = the scope in the user\'s words, one bullet per row, optional title, optional price in dollars, optional replaces = earlier lines this corrects; saves the PDF proposal draft, never make up scope or prices). ' +
       'Returns the Desk preview, hash and idempotencyKey. Read it back to the user and wait for them to say confirm.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: schema({ action: { type: 'string', enum: WRITE_ACTIONS }, args: { type: 'object', additionalProperties: true } }, ['action', 'args']),

@@ -210,7 +210,7 @@ export function capabilities(env, access = {}) {
     emailSend: false,
   };
   const list = [];
-  if (can.deskWrite) list.push('create a lead', 'draft a change order', 'start the estimate', 'fill the cost sheet', 'generate the proposal or CO');
+  if (can.deskWrite) list.push('create a lead', 'write a bid as you describe it', 'draft a change order', 'start the estimate', 'fill the cost sheet', 'generate the proposal or CO');
   if (can.deskRead) list.push('look up a job in the Estimating Desk');
   else if (can.jobSearch) list.push('find a job by address');
   if (can.texts) list.push('read texts');

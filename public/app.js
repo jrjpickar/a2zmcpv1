@@ -5,6 +5,7 @@ import { mountPeople } from './people.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
 import { mountVoice } from './voice.js';
+import { openCallPage } from './call-page.mjs';
 import { setupMap, stations } from './map.js';
 import { instructionsForm } from './instructions.mjs';
 
@@ -79,15 +80,20 @@ async function signInHighLevel() {
 }
 
 const voiceDialog = $('voice-dialog');
+async function callHeaders() {
+  if (highlevelMode) await signInHighLevel();
+  return authHeaders();
+}
 mountVoice($('voice-panel'), {
-  async getHeaders() {
-    if (highlevelMode) await signInHighLevel();
-    return authHeaders();
-  },
+  getHeaders: callHeaders,
   getPreset: () => $('range').value,
   canOpenTab: highlevelMode,
 });
-$('call-brain').onclick = () => voiceDialog.showModal();
+// Same page, same person and same memory as /call-a2z in Slack. The panel here is the fallback: no HighLevel person, a blocked tab, or no link.
+$('call-brain').onclick = async () => {
+  if (highlevelMode && await openCallPage(callHeaders).catch(() => false)) return;
+  voiceDialog.showModal();
+};
 $('voice-close').onclick = () => voiceDialog.close();
 voiceDialog.addEventListener('close', () => $('voice-panel').dispatchEvent(new Event('close')));
 
