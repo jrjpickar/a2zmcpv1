@@ -9,11 +9,13 @@ import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
+import { memoryRequest, memoryTurn, RECALL_RULE, recallFor } from './lib/voice/person-memory.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
 import { capabilityAnswer, continuesDraft, isEmailDraftStart, isNewRequest, newEmailTask, TASK_MS } from './lib/jose-task.mjs';
 import { readDeskGuarded, routeTurn, taskAfterDesk } from './lib/jose-router.mjs';
 import { diagnostics } from './lib/jose-diagnostics.mjs';
+import { isBidTalk } from './lib/jose-bid.mjs';
 import { addTrace, maskReply, avoidRepeat, heardKey, recordCall, repeatsCaller } from './lib/jose-learning.mjs';
 import { createLookupCache, scopeOf, wantsFresh } from './lib/lookup-cache.mjs';
 
@@ -267,10 +269,15 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const callerRepeated = repeatsCaller(transcript, session.lastHeard);
     const learn = { env, openStore };
     // Counts and a masked trace of the last few turns. Flagged turns are kept for the weekly review, the rest end with the call.
-    const learned = (answer, extra = {}) => ({ unanswered: null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
+    const learned = (answer, extra = {}) => ({ unanswered: null, lastNote: extra.note || null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, extra.memory ? '[memory request]' : openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact || extra.memory ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
     const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
       mailbox: () => signInMailbox(access, env, { directory, fetchImpl }) };
-    const route = await routeTurn(transcript, deps);
+    const person = who.uid ? directory.userByUid(who.uid) : null;
+    const memory = { openStore: async () => (openStore ? openStore() : openJarvisStore(env)), env, person, directory, admin: access.admin };
+    // "Remember ..." belongs to the person. An open email or bid keeps its own words ("note: protect the floor").
+    const wanted = openTask?.action === 'draft_email' || isBidTalk(transcript, context, now) ? null : memoryRequest(transcript, session.lastNote);
+    const kept = wanted ? await memoryTurn(wanted, memory) : null;
+    const route = kept ? { answer: kept.answer } : await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;
     const skipDesk = Boolean(route?.skipDesk);
@@ -317,11 +324,11 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const storageStarted = performance.now();
       // A new request about something else sets any held preview aside, so a later "confirm" cannot confirm it by mistake.
       const aside = Boolean(route?.source) && isNewRequest(transcript);
-      const learnt = learned(desk.answer, { fact: Boolean(desk.verified || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
+      const learnt = learned(desk.answer, { memory: Boolean(kept), note: kept?.note, fact: Boolean(desk.verified || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
       await saveState(current => {
-        const kept = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
+        const held = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
         return { ...current,
-          pending: kept && aside && !kept.suspended ? { ...kept, suspended: true } : kept,
+          pending: held && aside && !held.suspended ? { ...held, suspended: true } : held,
           deskActor: operator,
           deskContext: lookup || desk.state ? desk.state : context,
           task: taskAfterDesk(task, desk.state, now) ?? null, ...learnt };
@@ -352,14 +359,15 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const clientSpeech = Boolean(emit) && body.clientSpeech === true && body.speak !== true;
     const textStream = clientSpeech || (emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro');
     if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
-    const personal = loadPersonText(async () => (openStore ? openStore() : openJarvisStore(env)), who.uid ? directory.userByUid(who.uid) : null);
+    const personal = loadPersonText(memory.openStore, person);
+    const remembered = await recallFor(transcript, memory);
     const result = await askVoice({ ...ctx, personal, beforeReasoning: currentTurn,
       ...(textStream || sentenceAudio ? { onSentence: async text => {
         await currentTurn();
         if (sentenceAudio) sentenceAudio.push(text);
         else emit({ type: 'sentence', text });
       } } : {}),
-    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access) });
+    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access), ...(remembered.length && { remembered, memoryRule: RECALL_RULE }) });
     await currentTurn();
     if (sentenceAudio) {
       emit({ type: 'answer', answer: result.answer });

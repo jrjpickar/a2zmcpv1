@@ -1,3 +1,4 @@
+import { openCallPage } from './call-page.mjs';
 import { createKokoro } from './kokoro-tts.mjs';
 import { createTailnetVoice } from './voice-tailnet.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
@@ -801,14 +802,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
 
   // HighLevel decides whether its frame may use the microphone. A normal tab always may ask.
   get('tab').onclick = async () => {
-    const tab = window.open('', '_blank');
-    if (!tab) return status('The browser blocked the new tab. Allow pop-ups for this page, or type a message.');
-    tab.opener = null;
     try {
-      const { url } = await request('launch', {}, { headers: await getHeaders() });
-      tab.location.replace(new URL(url, window.location.href).href);
+      if (!await openCallPage(getHeaders)) return status('The browser blocked the new tab. Allow pop-ups for this page, or type a message.');
       if (ready) end();
-    } catch (error) { tab.close(); status(error.message); }
+    } catch (error) { status(error.message); }
   };
   get('start').onclick = start;
   get('end').onclick = end;
