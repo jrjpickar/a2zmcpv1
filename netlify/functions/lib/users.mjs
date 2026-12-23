@@ -28,6 +28,14 @@ export const slackOn = user => Boolean(user?.active && user.slackUserId && !user
 // Company numbers for a Slack sender: the same grant as opening the app. People an admin has not saved in the editor yet keep what they had.
 export const seesNumbers = person => !person || !person.accessManaged || canOpenApp(person);
 
+// brain_snapshot for one person (read only). An admin turns it on in People. Also a role, for the same reason as slack-off.
+export const BRAIN = 'brain';
+
+// What the directory lets a person do right now. Same rule as the dashboard sign-in: the env lists count until an admin saves the person.
+const listed = (value, id) => Boolean(id) && String(value || '').split(',').map(item => item.trim()).includes(id);
+export const currentAccess = (person, env) => Object.fromEntries([['admin', env.GHL_MARKETPLACE_ADMIN_USERS], ['mailbox', env.GHL_MARKETPLACE_MAIL_USERS]]
+  .map(([role, value]) => [role, person.roles.includes(role) || (!person.accessManaged && listed(value, person.ghlUserId))]));
+
 export function newUid(bytes = randomBytes(10)) {
   return 'u_' + [...bytes.subarray(0, 10)].map(byte => BASE32[byte & 31]).join('');
 }

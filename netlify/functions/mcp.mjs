@@ -119,7 +119,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     if (!msg || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !validId ||
         (msg.params !== undefined && (!msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params)))) return fail(-32600, 'Invalid request', 400);
     if (msg.id === undefined) return new Response(null, { status: 202 });
-    // Owner-only tools need the owner key. A tool with granted() also opens to the people it names (brain_snapshot, BRAIN_SNAPSHOT_USERS).
+    // Owner-only tools need the owner key. A tool with granted() also opens to the people it names (brain_snapshot: People or BRAIN_SNAPSHOT_USERS).
     const who = { user, person: scopes.person, caller: scopes.caller };
     const grantedTo = entry => typeof entry.granted === 'function' && entry.granted(env, who) === true;
     const permitted = entry => !entry.ownerOnly ? allowed(entry, scopes) : scopes.owner === true ? allowed(entry, scopes) : grantedTo(entry);

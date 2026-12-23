@@ -12,6 +12,7 @@ import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS }
 import { dispatchScheduleConfirm, dispatchSchedulePreview, dispatchWonJob, opsWonJobs, scheduleReady, STEPS, wonJobsReady } from './dispatch-schedule.mjs';
 import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
+import { accessReport } from './access-report.mjs';
 import { joseActions } from './jose-mcp.mjs';
 import { donutActions } from './donut-mcp.mjs';
 import { donutUpdateAction } from './donut-release.mjs';
@@ -26,7 +27,8 @@ import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail
 export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
   'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
-// dispatcher and estimator never get mail:draft or desk:write. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
+// No role but admin holds mail:read, mail:draft or desk:write. On an admin-made person key the mail scopes come from the person's Mailbox
+// switch in People, not from the role (user-keys.mjs): on = both, for their own mailbox only; off = none, admin included. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
 export const ROLES = Object.freeze({
   viewer: ['report:read', 'ops:read', 'ops:sms:write'],
   dispatcher: ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read'],
@@ -180,13 +182,17 @@ actions.push(...joseActions);
 
 // Who am I. Any valid token. Returns identity and scopes only, never a secret.
 actions.push({
-  name: 'whoami', description: 'Show who this connection is signed in as and which scopes it has.',
+  name: 'whoami', description: 'Show who this connection is signed in as, which scopes it has, and in access whether mail, brain and conversations are on, with the reason when one is off.',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: schema({}), scope: null, risk: 'read', mcp: true, enabled: () => true,
-  run: async (args, { user, scopes, env, fetchImpl, openStore }) => ({ id: user?.id ?? null, display: user?.display ?? null, role: user?.role ?? null, roles: user?.roles ?? (user?.role ? [user.role] : []),
+  run: async (args, ctx) => {
+    const { user, scopes, env, fetchImpl, openStore } = ctx;
+    const accounts = await accountsFor(user, env, { fetchImpl });
+    return { id: user?.id ?? null, display: user?.display ?? null, role: user?.role ?? null, roles: user?.roles ?? (user?.role ? [user.role] : []),
     ghlUserId: user?.ghlUserId ?? null, slackUserId: user?.slackUserId ?? null,
     slackLinked: await slackLinkedFor(user, { env, openStore: openStore || (() => openJarvisStore(env)) }),
-    accounts: await accountsFor(user, env, { fetchImpl }), scopes }),
+    accounts, scopes, access: accessReport(ctx, { accounts, ready: name => Boolean(action(name)?.enabled(env)) }) };
+  },
 });
 
 // Donut Ops panels (read only, scope ops:read). Shapes and field map: ops-read.mjs. Each result is { asOf, source, stale, ... }.
@@ -324,6 +330,8 @@ actions.push(...donutActions, donutUpdateAction);
 
 export const action = name => actions.find(entry => entry.name === name) || null;
 // scope null = any caller with a valid token (whoami).
-export const allowed = (entry, scopes) => entry.scope === null || scopes.has('*') || scopes.has(entry.scope);
+// keyScope: a second scope an admin-made person key also needs. Mailbox gives mail:read to any role, and that must not open customer texts.
+export const allowed = (entry, scopes) => entry.scope === null || scopes.has('*') ||
+  (scopes.has(entry.scope) && (!entry.keyScope || !String(scopes.caller || '').startsWith('key:') || scopes.has(entry.keyScope)));
 // What tools/list returns: the MCP fields only, in the original key order.
 export const mcpTool = ({ name, description, annotations, inputSchema, meta }) => ({ name, description, annotations, inputSchema, ...(meta && { _meta: meta }) });

@@ -58,16 +58,19 @@ Add an entry to the `MCP_TOKENS` env var (JSON array, the old entries keep worki
 
 Sends are hidden and refused unless `MCP_SEND=on`. Every role may use `sms_send` (limits are per person). Every role except viewer holds `ops:slack:write`, but `slack_post` and `slack_reply` work only for a person whose Slack is linked (see `docs/slack-as-person.md`).
 
-`dispatcher` and `estimator` do not have `mail:read`, `mail:draft` or `desk:write`. This is tested.
+No role except admin has `mail:read`, `mail:draft` or `desk:write`. This is tested. On an admin-made person key, mail comes from the person's **Their mailbox** switch and not from a role (see below).
 
 ## Admin-made person keys (built, replaces editing `MCP_TOKENS` for people)
 
 Admin opens **Person keys** in the dashboard settings (next to Jarvis behavior), picks a person from the users list, ticks one or more roles, optionally sets an expiry (default 90 days, max 400) and a label, and presses **Make key**. The key (`a2z_...`) is shown once. Give that one key to the person; the Donut app sends it as `Authorization: Bearer`.
 
 - Stored: SHA-256 of the key only, in the Jarvis store (`config:keys`). Needs no redeploy. Max 5 active keys per person, 500 in all.
-- Identity: the key points at the person's directory record (`users`). Their GHL user id and Slack user id come from there, so Jose Desk tools act as them and nothing is held in the app. `whoami` shows `id, display, role, roles, ghlUserId, slackUserId, slackLinked, accounts, scopes`.
+- Identity: the key points at the person's directory record (`users`). Their GHL user id and Slack user id come from there, so Jose Desk tools act as them and nothing is held in the app. `whoami` shows `id, display, role, roles, ghlUserId, slackUserId, slackLinked, accounts, scopes, access`.
 - Limits: a key never gives more than the person has now. The admin role works only while the person is an administrator, and mail tools only while they have mailbox access. Both are checked on every request.
-- Roles: one or more of viewer, dispatcher, estimator, admin. Scopes are the union. Pick viewer or dispatcher or estimator for read-only use. No role except admin has `mail:read`, `mail:draft` or `desk:write`.
+- Mail: **Their mailbox** on in People gives every key of that person `mail:read` and `mail:draft`, for their own mailbox only, whatever roles the key has. Off takes both away, admin role included. No key has to be made again. A change takes up to 60 seconds (the directory cache). It does not open customer texts: `jose_read_texts` also needs `ops:conv:read` (the comms role) on a person key.
+- Brain: **Brain snapshot** on in People gives that person's keys the read-only `brain_snapshot` tool and its view. Off by default. `BRAIN_SNAPSHOT_USERS` keeps working. Someone who is not an administrator gets the company numbers, open alerts (the dashboard fields) and Jose's voice rules. Jose memory, bots and custom instructions say "Only administrators see this part."
+- `whoami` also returns `access: { mail: { on, drafts, code, reason }, brain: { on, code, reason }, conversations: { on, code, reason } }`. When something is off, `reason` says who has to change what. Codes: `mailbox_off`, `no_scope`, `no_comms_role`, `not_linked`, `no_email`, `lookup_denied`, `lookup_failed`, `not_set_up`, `brain_off`. `conversations.on` means the key may ask; HighLevel can still refuse, and then the tool error names the scope.
+- Roles: one or more of viewer, dispatcher, estimator, comms, admin. Scopes are the union.
 - Revoke: **Revoke** next to the key. Takes effect on the next request. Deactivating the person in the users list also stops all their keys (up to 60 seconds, the directory cache).
 - Who may make keys: same rule as editing users. A named admin once the directory has people. The shared dashboard key only works while the directory is empty or `A2Z_LEGACY_SHARED_KEY=1`.
 - Endpoint: `GET/POST /api/keys` (`{action:'create', uid, roles, expires?, label?}`, `{action:'revoke', id}`).

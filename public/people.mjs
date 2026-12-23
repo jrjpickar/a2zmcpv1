@@ -32,13 +32,14 @@ export function notAdded(records, slack, ghl) {
 const ACCESS = [
   ['slack', 'Jose in Slack', 'Can DM or @mention Jose and use /call-a2z.'],
   ['dashboard', 'Company numbers', 'Opens this app and can ask Jose about revenue, bids and jobs.'],
-  ['mailbox', 'Their mailbox', 'Jose can read and work on their own email.'],
+  ['mailbox', 'Their mailbox', 'Jose and Donut can read their own email and save drafts. Works with the key they already have.'],
+  ['brain', 'Brain snapshot', 'Donut can show them company numbers, open alerts and how Jose works. Read only. Jose memory stays with administrators.'],
   ['deskAdmin', 'Change Desk jobs', 'Can create leads, estimates and change orders, after a confirm.'],
   ['admin', 'Administrator', 'Diagnostics and the Jose workspace. This menu stays with the owner.'],
 ];
-const PRESETS = [['Slack only', ['slack']], ['Office', ['slack', 'dashboard', 'mailbox']], ['Estimator', ['slack', 'dashboard', 'mailbox', 'deskAdmin']], ['Admin', ACCESS.map(([id]) => id)]];
+const PRESETS = [['Slack only', ['slack']], ['Office', ['slack', 'dashboard', 'mailbox']], ['Estimator', ['slack', 'dashboard', 'mailbox', 'deskAdmin']], ['Admin', ['slack', 'dashboard', 'mailbox', 'deskAdmin', 'admin']]];
 const STYLES = ['Short answers', 'Answer in Spanish', 'Numbers first', 'Step by step'];
-const MANAGED = ['dashboard', 'admin', 'mailbox', 'slack-off'];
+const MANAGED = ['dashboard', 'admin', 'mailbox', 'brain', 'slack-off'];
 const BY_HAND = '__by_hand';
 const newUid = () => 'u_' + [...crypto.getRandomValues(new Uint8Array(10))].map(byte => 'abcdefghijklmnopqrstuvwxyz234567'[byte & 31]).join('');
 const initials = name => (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('') || '?';
@@ -73,7 +74,7 @@ export function mountPeople(root, headers, { onCount = () => {} } = {}) {
   const unmapped = user => user.active !== false && (!user.slackUserId || !user.ghlUserId);
   const inSlack = user => user.active !== false && user.slackUserId && !user.roles?.includes('slack-off');
   const accessOf = (uid, user) => ({ slack: !user.roles?.includes('slack-off'), deskAdmin: Boolean(user.deskAdmin),
-    ...Object.fromEntries(['dashboard', 'mailbox', 'admin'].map(role => [role, Boolean(permissions[uid]?.[role] ?? user.roles?.includes(role))])) });
+    ...Object.fromEntries(['dashboard', 'mailbox', 'brain', 'admin'].map(role => [role, Boolean(permissions[uid]?.[role] ?? user.roles?.includes(role))])) });
 
   // ---------- list ----------
   function renderList() {
@@ -252,7 +253,7 @@ export function mountPeople(root, headers, { onCount = () => {} } = {}) {
       void run(async () => {
         const f = form.elements, base = draft || records[uid];
         const roles = (base.roles || []).filter(role => !MANAGED.includes(role));
-        for (const role of ['dashboard', 'admin', 'mailbox']) if (boxes[role].checked) roles.push(role);
+        for (const role of ['dashboard', 'admin', 'mailbox', 'brain']) if (boxes[role].checked) roles.push(role);
         if (!boxes.slack.checked) roles.push('slack-off');
         const prefs = prefsReady ? { uid, about: about.value, style: style.value, enabled: enabled.checked, removeNotes: removed } : null;
         await saveUser(uid, { ...base, name: f.name.value.trim(), slackUserId: f.slackUserId.value.trim() || null, ghlUserId: f.ghlUserId.value.trim() || null, deskAdmin: boxes.deskAdmin.checked, roles, accessManaged: true });

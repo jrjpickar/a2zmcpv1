@@ -5,7 +5,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { update } from './jarvis-memory.mjs';
 import { ROLES } from './actions.mjs';
-import { loadDirectory } from './users.mjs';
+import { BRAIN, currentAccess, loadDirectory } from './users.mjs';
 
 export const KEY_PREFIX = 'a2z_';
 const STORE_KEY = 'config:keys';
@@ -13,12 +13,8 @@ const MAX_KEYS = 500, MAX_PER_USER = 5, DEFAULT_DAYS = 90, MAX_DAYS = 400, KEEP_
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const fresh = () => ({ keys: [] });
+const MAIL_SCOPES = ['mail:read', 'mail:draft'];
 export const roleNames = Object.keys(ROLES);
-
-// Same rule as the dashboard sign-in: the directory decides, and the env lists count until an admin has saved the person in the editor.
-const listed = (value, id) => Boolean(id) && String(value || '').split(',').map(item => item.trim()).includes(id);
-const currentAccess = (person, env) => Object.fromEntries([['admin', env.GHL_MARKETPLACE_ADMIN_USERS], ['mailbox', env.GHL_MARKETPLACE_MAIL_USERS]]
-  .map(([role, value]) => [role, person.roles.includes(role) || (!person.accessManaged && listed(value, person.ghlUserId))]));
 
 const readKeys = async store => (await store.getWithMetadata(STORE_KEY))?.data?.keys ?? [];
 const dead = (entry, now) => Boolean(entry.revokedAt) || Date.parse(entry.expires) < now;
@@ -74,7 +70,9 @@ export async function revokeKey(store, id, { by = null, now = Date.now() } = {})
 }
 
 // MCP side: a bearer that starts with a2z_ is looked up here. Returns { scopes, user } or null (401).
-// scopes is the union of the roles' scopes. user carries the directory person's GHL and Slack IDs; Jose Desk tools act as that GHL user.
+// scopes is the union of the roles' scopes, plus mail:read and mail:draft while the person has Mailbox on in the directory (whatever the
+// roles are, so no key has to be made again). Which mailbox that opens is decided per call in caller-mailbox.mjs: only their own.
+// user carries the directory person's GHL and Slack IDs; Jose Desk tools act as that GHL user.
 export async function keyAuth(request, { env, openStore, now = Date.now() }) {
   const supplied = /^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
   if (!supplied.startsWith(KEY_PREFIX) || supplied.length < 20 || supplied.length > 80 || !openStore) return null;
@@ -88,14 +86,15 @@ export async function keyAuth(request, { env, openStore, now = Date.now() }) {
     const person = (await loadDirectory({ env, openStore, now, strict: true })).userByUid(entry.uid); // deactivated or removed person: null
     // Offboarding ends every key made before it, so reactivating a person does not bring old keys back. Other edits keep keys.
     if (!person || (person.deactivatedAt && !(Date.parse(entry.createdAt) > person.deactivatedAt))) return null;
-    // The key never gives more than the person has now. The admin role needs a current administrator; mail needs mailbox access.
+    // The key never gives more than the person has now. The admin role needs a current administrator; mail follows the Mailbox switch, both ways.
     const allowed = currentAccess(person, env);
     const roles = entry.roles.filter(role => roleNames.includes(role) && (role !== 'admin' || allowed.admin));
     if (!roles.length) return null;
-    const scopes = new Set(roles.flatMap(role => ROLES[role]).filter(scope => allowed.mailbox || !scope.startsWith('mail:')));
+    const scopes = new Set(roles.flatMap(role => ROLES[role]).filter(scope => !scope.startsWith('mail:')));
+    if (allowed.mailbox) for (const scope of MAIL_SCOPES) scopes.add(scope);
     scopes.caller = 'key:' + entry.id;
     if (person.ghlUserId) scopes.person = person.ghlUserId;
-    return { scopes, user: { id: person.uid, display: person.name, role: roles[0], roles, ghlUserId: person.ghlUserId, slackUserId: person.slackUserId, keyId: entry.id } };
+    return { scopes, user: { id: person.uid, display: person.name, role: roles[0], roles, ghlUserId: person.ghlUserId, slackUserId: person.slackUserId, keyId: entry.id, mailbox: allowed.mailbox, brain: person.roles.includes(BRAIN) } };
   } catch {
     return null; // storage trouble never opens a door
   }

@@ -12,7 +12,7 @@ import { operatorFor } from './jose-mcp.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { update } from './jarvis-memory.mjs';
 import { audit } from './intel/safety.mjs';
-import { loadDirectory } from './users.mjs';
+import { BRAIN, currentAccess, loadDirectory } from './users.mjs';
 import { configKeys } from './behavior.mjs';
 import { isPersonCaller } from './caller-mailbox.mjs';
 
@@ -53,18 +53,23 @@ async function gate(ctx, { write = false } = {}) {
 }
 
 // ---- brain_snapshot for named people -------------------------------------------------------------------------------------
-// BRAIN_SNAPSHOT_USERS: comma-separated user directory uids (for example u_abc123) whose own person key may call the read-only
-// brain_snapshot and open its view. Shared keys never qualify; the owner key always does. Unset means owner only, as before.
+// Two ways to grant it, both off by default: the Brain switch in People (admin-made a2z_ keys; user.brain comes from the directory),
+// or BRAIN_SNAPSHOT_USERS: comma-separated user directory uids (for example u_abc123) whose own person key may call the read-only
+// brain_snapshot and open its view. Shared keys never qualify; the owner key always does. A grant is read only.
+// Someone who is not an administrator gets no admin-only part: no Jose memory, bots or operator instructions, and alerts as the dashboard shows them.
 export const brainUsers = env => String(env?.BRAIN_SNAPSHOT_USERS || '').split(',').map(value => value.trim()).filter(value => /^[\w.@-]{1,100}$/.test(value));
 export const brainGranted = (env, { user, person, caller } = {}) =>
-  isPersonCaller({ user, person, caller }) && typeof user?.id === 'string' && brainUsers(env).includes(user.id);
-// Run time: the person must also be active in the user directory now. A removed or deactivated person is refused.
+  isPersonCaller({ user, person, caller }) && typeof user?.id === 'string' &&
+  (brainUsers(env).includes(user.id) || (user.brain === true && Boolean(user.keyId)));
+// Run time: the person must also be active, and still granted, in the user directory now. Returns { full }: owner or administrator.
 async function brainGate(ctx) {
-  if (ctx.owner === true) return gate(ctx);
+  if (ctx.owner === true) { await gate(ctx); return { full: true }; }
   if (!brainGranted(ctx.env, ctx)) throw new ExposedError('brain_snapshot is not enabled for this key.');
   let person = null;
   try { person = (await loadDirectory({ env: ctx.env, openStore: storeOf(ctx), strict: true })).userByUid(ctx.user.id); } catch { person = null; }
   if (!person) throw new ExposedError('brain_snapshot needs an active person in the user directory.');
+  if (!brainUsers(ctx.env).includes(person.uid) && !person.roles.includes(BRAIN)) throw new ExposedError('brain_snapshot is not enabled for this person.');
+  return { full: currentAccess(person, ctx.env).admin };
 }
 
 // ---- secrets never leave --------------------------------------------------------------------------------------------
@@ -140,11 +145,14 @@ const ownerTool = (name, description, inputSchema, run, extra = {}) => ({
   scope: 'owner:admin', risk: 'read', mcp: true, chatOnly: true, ownerOnly: true, enabled: () => true,
   run: async (args, ctx) => { await gate(ctx); return scrub(await run(args, ctx), ctx.env); }, ...extra,
 });
-// brain_snapshot: the owner key, or a person named in BRAIN_SNAPSHOT_USERS (granted is checked when listing; brainGate again when run).
+// brain_snapshot: the owner key, or a person granted in People or BRAIN_SNAPSHOT_USERS (granted is checked when listing; brainGate again when run).
 const brainTool = (name, description, inputSchema, run, extra = {}) => ({
-  ...ownerTool(name, description, inputSchema, run, extra), description: description + ' Owner key, or a person enabled in BRAIN_SNAPSHOT_USERS.',
-  granted: brainGranted, run: async (args, ctx) => { await brainGate(ctx); return scrub(await run(args, ctx), ctx.env); },
+  ...ownerTool(name, description, inputSchema, run, extra), description: description + ' Owner key, or a person an admin turned it on for.',
+  granted: brainGranted, run: async (args, ctx) => { const view = await brainGate(ctx); return scrub(await run(args, ctx, view), ctx.env); },
 });
+const ADMIN_ONLY = 'Only administrators see this part.';
+// The alert fields any signed-in person already gets on the dashboard (metrics.mjs).
+const publicAlert = ({ id, metric, district, message, severity }) => ({ id, metric, district, message, severity });
 const section = async work => {
   try { return { status: 'ok', data: await work() }; } catch (error) { return { status: 'unavailable', error: error instanceof ExposedError ? error.message : 'Could not be read.' }; }
 };
@@ -188,21 +196,22 @@ export const donutReads = [
     (args, ctx) => admin(ctx, 'intel', { query: args })),
   ownerTool('donut_sandbox_log', 'The JARVIS execution sandbox audit log.', schema(), (_args, ctx) => admin(ctx, 'execute')),
   brainTool('brain_snapshot', 'One read-only view of the brain: operating state (KPIs and open alerts), Jose memory (playbook, lessons, company memory, bots) ' +
-    'and the Call Brain (voice rules and custom instructions). Each section reports its own status; an unavailable section is not zero.', schema(), async (_args, ctx) => {
+    'and the Call Brain (voice rules and custom instructions). Each section reports its own status; an unavailable section is not zero. Jose memory and the custom instructions are for administrators.', schema(), async (_args, ctx, { full }) => {
     const { env } = ctx;
     const [operating, memory, callBrain] = await Promise.all([
       section(async () => {
         const [{ report }, { compact }] = await Promise.all([import('./report.mjs'), import('./groq.mjs')]);
-        const [live, alerts] = await Promise.all([report({ preset: '30d' }, env).then(compact), section(async () => (await admin(ctx, 'alerts')).alerts)]);
+        const [live, alerts] = await Promise.all([report({ preset: '30d' }, env).then(compact), section(async () => { const { alerts } = await admin(ctx, 'alerts'); return full ? alerts : alerts.map(publicAlert); })]);
         return { report: live, openAlerts: alerts.status === 'ok' ? alerts.data : null, alertsStatus: alerts.status === 'ok' ? 'ok' : alerts.error };
       }),
       section(async () => {
+        if (!full) throw new ExposedError(ADMIN_ONLY);
         const data = await admin(ctx, 'memory', { query: { role: 'main' } });
         return { memory: data.memory, shared: data.shared, bots: (data.bots || []).map(({ id, name, description, context }) => ({ id, name, description, context })), chatCount: data.threads?.length ?? null };
       }),
       section(async () => {
-        const [instructions, { VOICE_SYSTEM }] = await Promise.all([readInstructions(ctx), import('./voice/brain.mjs')]);
-        return { voiceEnabled: env.VOICE_ENABLED === '1', rules: VOICE_SYSTEM, customInstructions: instructions };
+        const [instructions, { VOICE_SYSTEM }] = await Promise.all([full ? readInstructions(ctx) : null, import('./voice/brain.mjs')]);
+        return { voiceEnabled: env.VOICE_ENABLED === '1', rules: VOICE_SYSTEM, customInstructions: instructions, ...(!full && { customInstructionsStatus: ADMIN_ONLY }) };
       }),
     ]);
     return { asOf: new Date().toISOString(), operating, joseMemory: memory, callBrain };

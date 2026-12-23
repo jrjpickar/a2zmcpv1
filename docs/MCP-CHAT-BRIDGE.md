@@ -11,7 +11,7 @@ Backup for Call A2Z and browser speech. Claude and ChatGPT (voice or text) call 
 | What can I do, Desk flow, rules | `jose_capabilities` | Desk or edge configured |
 | Job status, dates, proposal, cost sheet, estimate, takeoff, COs, lists | `jose_desk_read` | `ESTIMATING_URL`, `ESTIMATING_ACTION_KEY`, scope `desk:read` |
 | Find a job by address or name, awarded jobs | `jose_find_jobs` | `EDGE_URL`, `EDGE_KEY`, `desk:read` |
-| Read texts | `jose_read_texts` | edge + `MCP_MAIL_TOKEN`, `mail:read` |
+| Read texts | `jose_read_texts` | edge + `MCP_MAIL_TOKEN`, `mail:read`; an admin-made person key also needs `ops:conv:read` |
 | New lead, draft CO, describe CO, start estimate, fill cost sheet, generate proposal or CO, move stage | `jose_desk_preview` then `jose_desk_confirm` | `MCP_DESK_WRITE=on`, scope `desk:write` |
 | Email read and draft, dispatch, KPIs, runway, core data | existing tools (`email_*`, `a2z_mail_*`, `a2z_operating_report`, `core_*`) | unchanged |
 | Dashboard | `a2z_operating_report` renders the dashboard widget | see below |

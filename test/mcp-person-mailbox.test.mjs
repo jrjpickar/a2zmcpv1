@@ -1,5 +1,5 @@
 // A person key reads and drafts only in that person's own mailbox. Shared keys keep the default mailbox.
-// brain_snapshot opens to people named in BRAIN_SNAPSHOT_USERS, and to no one else but the owner key.
+// brain_snapshot opens to people an admin turned it on for, or named in BRAIN_SNAPSHOT_USERS, and to no one else but the owner key.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import keys from '../netlify/functions/keys.mjs';
@@ -41,8 +41,8 @@ function services({ echo = true, emailMailbox = null } = {}) {
 }
 
 const setup = () => { clearUsersCache(); const store = memoryAdapter(); return { openStore: async () => store }; };
-const makeKey = async (e, openStore, uid) => (await (await keys(new Request(base + '/api/keys', { method: 'POST',
-  headers: { origin: base, 'content-type': 'application/json', 'x-a2z-key': DASH }, body: JSON.stringify({ action: 'create', uid, roles: ['admin'] }) }), { env: e, openStore })).json()).key;
+const makeKey = async (e, openStore, uid, roles = ['admin']) => (await (await keys(new Request(base + '/api/keys', { method: 'POST',
+  headers: { origin: base, 'content-type': 'application/json', 'x-a2z-key': DASH }, body: JSON.stringify({ action: 'create', uid, roles }) }), { env: e, openStore })).json()).key;
 const rpc = async (e, openStore, token, method, params, fetchImpl) => (await mcp(new Request(base + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + token },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }), { env: e, openStore, fetchImpl, audit: () => {} })).json();
 const call = (e, openStore, token, name, args, fetchImpl) => rpc(e, openStore, token, 'tools/call', { name, arguments: args ?? {} }, fetchImpl);
@@ -142,4 +142,87 @@ test('brain_snapshot and its view open only to people in BRAIN_SNAPSHOT_USERS', 
   assert.equal((await call(e, openStore, admin, 'brain_snapshot', {})).error.message, 'Unknown tool');
   // Unset list: owner only, as before.
   assert.ok(!(await rpc(env(), openStore, rider, 'tools/list')).result.tools.some(tool => tool.name === 'brain_snapshot'));
+});
+
+// The same key throughout: only the directory record changes, as when an admin moves a switch in People.
+const flip = (e, uid, roles) => { clearUsersCache(); return { ...e, A2Z_USERS: JSON.stringify(USERS.map(user => (user.uid === uid ? { ...user, roles } : user))) }; };
+const whoami = async (...args) => (await call(...args)).result.structuredContent;
+
+test('Mailbox on gives any person key mail for its own mailbox, with no new key; off takes it away', async () => {
+  const { openStore } = setup(); const e = flip(env(), 'u_bbbbbbbbbb', []);
+  const key = await makeKey(e, openStore, 'u_bbbbbbbbbb', ['estimator']);
+  const { calls, fetchImpl } = services();
+  const names = async at => (await rpc(at, openStore, key, 'tools/list', {}, fetchImpl)).result.tools.map(tool => tool.name);
+  const mail = list => list.filter(name => /^(a2z_mail_|email_|jose_read_texts)/.test(name));
+  assert.deepEqual(mail(await names(e)), []);
+  assert.equal((await call(e, openStore, key, 'a2z_mail_list', {}, fetchImpl)).error.message, 'Unknown tool');
+  const before = await whoami(e, openStore, key, 'whoami', {}, fetchImpl);
+  assert.deepEqual([before.access.mail.on, before.access.mail.code], [false, 'mailbox_off']);
+  assert.match(before.access.mail.reason, /Ask an admin to turn on/);
+
+  const on = flip(e, 'u_bbbbbbbbbb', ['mailbox']);
+  const listed = await names(on);
+  for (const name of ['a2z_mail_list', 'a2z_mail_create_draft', 'email_search']) assert.ok(listed.includes(name), name);
+  const customerTexts = await call({ ...on, EDGE_URL: 'https://edge.test', EDGE_KEY: 'k' }, openStore, key, 'jose_read_texts', {}, fetchImpl);
+  assert.equal(customerTexts.error.message, 'Unknown tool', 'Mailbox does not open customer texts');
+  calls.length = 0;
+  assert.equal((await call(on, openStore, key, 'a2z_mail_list', {}, fetchImpl)).result.isError, undefined);
+  await call(on, openStore, key, 'a2z_mail_create_draft', { id: '2469fce3-ae54-4d08-bd4c-618f4828ea13', body: 'Hi' }, fetchImpl);
+  assert.deepEqual(calls.map(item => item.mailbox), ['rider@example.test', 'rider@example.test']);
+  const after = await whoami(on, openStore, key, 'whoami', {}, fetchImpl);
+  assert.deepEqual(after.access.mail, { on: true, code: null, reason: null, drafts: true });
+  assert.ok(after.scopes.includes('mail:read') && after.scopes.includes('mail:draft') && !after.scopes.includes('desk:write'));
+  // A mailbox named in the arguments changes nothing.
+  calls.length = 0;
+  await call(on, openStore, key, 'a2z_mail_list', { mailbox: 'admin@example.test' }, fetchImpl);
+  assert.ok(calls.every(item => item.mailbox === 'rider@example.test'));
+
+  assert.deepEqual(mail(await names(flip(e, 'u_bbbbbbbbbb', []))), []);
+});
+
+test('Mailbox off beats the admin role; a revoked key opens nothing', async () => {
+  const { openStore } = setup(); const e = flip(env(), 'u_bbbbbbbbbb', ['admin']);
+  const key = await makeKey(e, openStore, 'u_bbbbbbbbbb');
+  assert.equal((await call(e, openStore, key, 'a2z_mail_list', {}, services().fetchImpl)).error.message, 'Unknown tool');
+  const on = flip(e, 'u_bbbbbbbbbb', ['admin', 'mailbox', 'brain']);
+  const headers = { origin: base, 'content-type': 'application/json', 'x-a2z-key': DASH };
+  const { keys: list } = await (await keys(new Request(base + '/api/keys', { headers }), { env: on, openStore })).json();
+  await keys(new Request(base + '/api/keys', { method: 'POST', headers, body: JSON.stringify({ action: 'revoke', id: list[0].id }) }), { env: on, openStore });
+  for (const name of ['a2z_mail_list', 'brain_snapshot', 'whoami']) {
+    const reply = await mcp(new Request(base + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }) }), { env: on, openStore, audit: () => {} });
+    assert.equal(reply.status, 401, name);
+  }
+});
+
+test('whoami says why mail is off when the switch is on', async () => {
+  const { openStore } = setup(); const e = env();
+  const nomail = await makeKey(e, openStore, 'u_cccccccccc');
+  const code = async (at, fetchImpl) => (await whoami(at, openStore, nomail, 'whoami', {}, fetchImpl)).access.mail.code;
+  assert.equal(await code(e, services().fetchImpl), 'no_email');
+  const denied = await whoami(env(), openStore, nomail, 'whoami', {}, async () => new Response('x', { status: 401 }));
+  assert.equal(denied.access.mail.code, 'lookup_denied'); assert.match(denied.access.mail.reason, /users\.readonly/);
+  assert.equal(await code(env({ MCP_MAIL_TOKEN: '', MCP_MAIL_DRAFT_TOKEN: '', EMAIL_MCP_API_KEY: '' }), services().fetchImpl), 'not_set_up');
+  assert.ok(!/read-only-token|draft-only-token|ghl-test-token|MCP_MAIL/.test(JSON.stringify(denied)), 'no setting name or value');
+});
+
+test('an admin turns brain_snapshot on for one person; it is read only and leaves out admin-only parts', async () => {
+  const { openStore } = setup(); const e = flip(env({ DONUT_KEY: 'c0ffee00'.repeat(4), ESTIMATING_DASHBOARD_USER_ID: 'g-admin' }), 'u_bbbbbbbbbb', []);
+  const key = await makeKey(e, openStore, 'u_bbbbbbbbbb', ['viewer']);
+  const { fetchImpl } = services();
+  assert.equal((await call(e, openStore, key, 'brain_snapshot', {}, fetchImpl)).error.message, 'Unknown tool');
+  assert.equal((await whoami(e, openStore, key, 'whoami', {}, fetchImpl)).access.brain.code, 'brain_off');
+  const on = flip(e, 'u_bbbbbbbbbb', ['brain']);
+  assert.equal((await whoami(on, openStore, key, 'whoami', {}, fetchImpl)).access.brain.on, true);
+  const listed = (await rpc(on, openStore, key, 'tools/list')).result.tools.map(tool => tool.name);
+  assert.deepEqual(listed.filter(name => /^(donut_|brain_)/.test(name)).sort(), ['brain_snapshot', 'donut_update_check'], 'nothing else of the owner view');
+  const snap = (await call(on, openStore, key, 'brain_snapshot', {}, fetchImpl)).result.structuredContent;
+  assert.equal(snap.operating.status, 'ok');
+  assert.deepEqual([snap.joseMemory.status, snap.joseMemory.data, snap.joseMemory.error], ['unavailable', undefined, 'Only administrators see this part.']);
+  assert.equal(snap.callBrain.data.customInstructions, null);
+  assert.ok((snap.operating.data.openAlerts || []).every(alert => Object.keys(alert).every(name => ['id', 'metric', 'district', 'message', 'severity'].includes(name))));
+  const full = (await call(flip(e, 'u_bbbbbbbbbb', ['brain', 'admin']), openStore, key, 'brain_snapshot', {}, fetchImpl)).result.structuredContent;
+  assert.equal(full.joseMemory.status, 'ok'); assert.ok(full.callBrain.data.customInstructions);
+  // Another person and the shared key stay out.
+  const other = await makeKey(on, openStore, 'u_aaaaaaaaaa');
+  for (const token of [other, MCP_KEY]) assert.equal((await call(on, openStore, token, 'brain_snapshot', {}, fetchImpl)).error.message, 'Unknown tool');
 });
