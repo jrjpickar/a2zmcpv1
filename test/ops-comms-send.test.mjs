@@ -67,10 +67,10 @@ test('new scopes: sms for every role, slack write for every role but viewer, no 
     for (const scope of ['mail:read', 'mail:draft', 'desk:write']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
   }
   for (const role of ['viewer', 'dispatcher', 'estimator']) for (const scope of ['ops:slack:read', 'ops:conv:read']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
-  assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write']);
-  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read']);
-  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read']);
-  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write']);
+  assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write', 'memory:read']);
+  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read']);
+  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read', 'memory:read']);
+  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'memory:read']);
   assert.deepEqual(ROLES.admin, SCOPES);
   assert.deepEqual(await list(T.old, sendEnv), ['a2z_operating_report', 'metric_history', 'whoami']);
   assert.ok((await list(KEY, baseEnv)).includes('whoami'));

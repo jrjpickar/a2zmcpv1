@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { update } from '../jarvis-memory.mjs';
 import { clip, jaccard, sha256, tokenize, bm25 } from './text.mjs';
-import { allowedScopes, checkScope } from './knowledge.mjs';
+import { allowedScopes as intelScopes, checkScope as checkIntelScope } from './knowledge.mjs';
 import { containsSecret } from './safety.mjs';
 
 export const KINDS = ['architecture', 'decision', 'preference', 'instruction', 'task', 'outcome', 'bug', 'fix', 'deployment', 'research', 'todo'];
@@ -27,7 +27,10 @@ export function ttlDays(kind, env = process.env) {
 const live = (item, at = Date.now()) => !item.expiresAt || Date.parse(item.expiresAt) > at;
 const fail = (message, status) => Object.assign(new Error(message), { status });
 
-export function createFacts({ store, env = process.env, now = () => Date.now() }) {
+// scopes: partitions the caller has already been checked for (shared-memory.mjs: one per person, and the team). Without it INTEL_SCOPES rules.
+export function createFacts({ store, env = process.env, now = () => Date.now(), scopes: given = null }) {
+  const allowedScopes = () => given || intelScopes(env);
+  const checkScope = scope => { if (!given) return checkIntelScope(scope, env); if (!given.includes(scope)) throw fail('That memory is not open to this caller.', 403); return scope; };
   function clean(input) {
     const text = clip(String(input.text || '').trim(), 1200);
     if (text.length < 3) throw fail('Memory text is required.', 400);
@@ -38,7 +41,8 @@ export function createFacts({ store, env = process.env, now = () => Date.now() }
     return { text, kind, tags, source: clip(input.source || '', 300), ...(status ? { status } : {}) };
   }
 
-  async function add(input, { scope = 'a2z', by = 'operator' } = {}) {
+  // ownOnly: never rewrite another person's item. The same words from someone else count as a mention and leave it as it is.
+  async function add(input, { scope = 'a2z', by = 'operator', ownOnly = false } = {}) {
     checkScope(scope, env);
     const fields = clean(input);
     const stamp = new Date(now()).toISOString();
@@ -49,8 +53,13 @@ export function createFacts({ store, env = process.env, now = () => Date.now() }
       data.items = data.items.filter(item => live(item, now()));
       const hash = sha256(normal(fields.text)).slice(0, 24);
       const same = data.items.find(item => item.hash === hash) ||
-        data.items.find(item => item.kind === fields.kind && jaccard(item.text, fields.text) >= 0.8);
+        data.items.find(item => item.kind === fields.kind && (!ownOnly || item.by === by) && jaccard(item.text, fields.text) >= 0.8);
       if (same) {
+        if (ownOnly && same.by !== by) {
+          same.mentions = (same.mentions || 1) + 1;
+          outcome = { status: 'merged', item: { ...same } };
+          return;
+        }
         Object.assign(same, fields, { hash, updatedAt: stamp, expiresAt: expiresAt ?? same.expiresAt, mentions: (same.mentions || 1) + 1, by });
         outcome = { status: 'merged', item: { ...same } };
         return;
@@ -78,11 +87,14 @@ export function createFacts({ store, env = process.env, now = () => Date.now() }
     return found;
   }
 
-  async function remove(id, { scope = 'a2z' } = {}) {
+  // may(item): checked in the same write, so the item cannot change hands in between.
+  async function remove(id, { scope = 'a2z', may = () => true } = {}) {
     checkScope(scope, env);
     let removed = false;
     await update(store, key(scope), empty, data => {
       const before = data.items.length;
+      const found = data.items.find(item => item.id === id);
+      if (found && !may(found)) throw fail('That item belongs to someone else.', 403);
       data.items = data.items.filter(item => item.id !== id);
       removed = data.items.length < before;
       if (!removed) return false;

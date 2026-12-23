@@ -20,6 +20,16 @@ Backup for Call A2Z and browser speech. Claude and ChatGPT (voice or text) call 
 
 Email drafts: `email_compose` and `email_summarize` save nothing. They read only the caller's own mailbox, and the text goes to Groq like the mail summary. An email being answered cannot add a recipient. In `jose_chat` the user asks for an email, sees the draft, changes it in plain words, then says "save it". Send the same `conversationId` each time; the open draft is held for 30 minutes. `jose_chat` stays read only: the replies carry `emailDraft`, and on "save it" also `suggestedTool` and `suggestedArgs` for the client to call. The dashboard chat and Slack DMs use the same flow and save the draft themselves. Nothing is ever sent.
 
+Shared memory: Donut and Jose use one memory (`lib/shared-memory.mjs`, on the fact store in `lib/intel/memory.mjs`).
+
+- Tools: `memory_search` `{ query, limit? }`, `memory_add` `{ text, kind?, scope, source? }`, `memory_remove` `{ id }`.
+- `me` is private to one person. The person comes from the key. `team` is read by every active person.
+- `memory:read` (every role) lets a person read team items and read and write their own. `memory:team` (administrators and the owner) lets them write team items. A team item is removed by the person who wrote it, or by the owner.
+- A key that names no person (`MCP_KEY`) has no `me`; it is refused.
+- Text that looks like a password, key, card or ID number is refused. Email and message bodies are never stored by themselves.
+- `jose_chat`, the dashboard chat and Slack read it as untrusted data. `jose_chat` stays read only: "remember ..." returns `suggestedTool: memory_add` with `suggestedArgs`. An answer that used an item ends with "From memory: ...".
+- Notes saved with "remember:" in Slack or the dashboard show up as `me` items too.
+
 Saved routines: when one person asks `jose_chat` the same kind of question a second time, Jose plans a small program once and answers from it after that, with fresh data and no model call. It covers free-form questions only; job lookups already need no model.
 
 - A program is data, not code: up to three tools from a fixed read-only list (`CATALOG` in `lib/jose-routines.mjs`), typed arguments, and a text template. It cannot write, send, or call another tool.
