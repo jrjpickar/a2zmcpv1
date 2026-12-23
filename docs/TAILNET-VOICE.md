@@ -1,4 +1,8 @@
-# Jose's voice inside HighLevel, over Tailscale
+# The office voice, over Tailscale
+
+One Kokoro service on the office iMac speaks for two things: Jose calls inside HighLevel, and Donut on each A2Z computer.
+
+## Jose inside HighLevel
 
 The HighLevel page comes from Netlify, which cannot reach the office Mac. So the page asks the Mac for speech itself:
 
@@ -42,3 +46,61 @@ Under the answer, `Kokoro (office Mac) â€¦ ms` means this path worked. `Kokoro â
 ## Undo
 
 Remove `VOICE_TAILNET_URL` in Netlify and redeploy. On the Mac, run `tailscale serve --https=443 off`. Remove the profile or the registry values.
+
+## Donut on each computer
+
+```
+Donut -> Tailscale -> office Mac (Kokoro) ; else Kokoro on that computer ; else the system voice
+```
+
+Each computer has its own key in a pairing file. The office Mac keeps only a hash of it, so one computer can be removed without changing the others. The key goes only to a `*.ts.net` address.
+
+1. **Office Mac:** run `bash deploy/tts/setup-tailnet.sh` once with this version. It restarts the voice service.
+2. **Office Mac:** make a pairing file, then send it with Taildrop. Use the computer's Tailscale name.
+
+   ```bash
+   bash deploy/tts/device-key.sh add andie
+   ```
+
+   ```bash
+   tailscale file cp --name=tailnet-voice.json - andie: < ~/.local/share/a2z-jose-voice/devices/andie/tailnet-voice.json
+   ```
+
+3. **That computer:** Tailscale must be on. Move the file from Downloads into the `.donut` folder. No restart is needed.
+
+   Mac:
+
+   ```bash
+   mkdir -p ~/.donut && mv ~/Downloads/tailnet-voice.json ~/.donut/
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   Move-Item "$HOME\Downloads\tailnet-voice.json" "$HOME\.donut\" -Force
+   ```
+
+4. **Office Mac:** delete the sent copy: `rm ~/.local/share/a2z-jose-voice/devices/andie/tailnet-voice.json`.
+
+Turn it off on one computer with the Donut setting `DONUT_TAILNET_VOICE=0`. Refuse a computer from the office Mac with `device-key.sh remove <name>`; this works at once.
+
+Donut checks the office voice every 20 seconds. A sentence waits at most 0.8 seconds for a check, and 3 to 10 seconds, by length, for the sound. After a failure or a slow answer Donut uses its own voice for a minute. The office has one voice, `am_michael`. If a person chose another Kokoro voice, their own computer makes it when it can. LCP voice answers are always made on the computer itself.
+
+## Limits on the service
+
+- `tailscale serve` only. A request that came through Funnel (public) is refused, and `setup-tailnet.sh` stops if Funnel is on.
+- Every speech request needs a key or a call pass. `/health` needs none; it gives only readiness and voice names.
+- 1,200 characters and 8 KB a request. One at a time, two waiting, three seconds in line. One computer can hold two of the three places.
+- No text or key is logged. Recent audio stays in memory only (32 clips, 8 MB).
+
+## Which computer runs it
+
+The office iMac. Uncached requests, model warm:
+
+| Host | Short sentence | Speed against the sound |
+| --- | --- | --- |
+| iMac over Tailscale, 2026-12-23, busy with other work | 1.9 s, 3.4 s and 5.5 s for 18, 45 and 100 characters | 0.6 to 0.9: faster than speech |
+| iMac over Tailscale, same day, a heavier moment | 3.4 s, 8.6 s and 7.6 s for the same lengths | 0.9 to 2.4: can be slower than speech |
+| A2Z VM (e2-medium, 1 CPU), 2026-12-11, best format | 2.6 s and 4.7 s ([record](KOKORO-NATIVE-VALIDATION.md)) | failed its speed test |
+
+The VM is always on, but it failed. A larger VM costs money and is not measured. The iMac must stay awake: its energy setting lets it sleep after one minute when no program keeps it awake. When it is off, each Donut uses its own voice.

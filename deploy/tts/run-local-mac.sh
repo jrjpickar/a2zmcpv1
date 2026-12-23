@@ -19,5 +19,9 @@ if [[ -s "$runtime_dir/pass-secret" ]]; then
   export TTS_PASS_SECRET
   export TTS_ALLOW_ORIGIN=${TTS_ALLOW_ORIGIN:-https://a2zmcpv1.netlify.app}
 fi
+# One line for each Donut computer, written by device-key.sh: a name and a hash, never the key.
+if [[ -f "$runtime_dir/device-keys" ]]; then
+  export TTS_DEVICE_KEYS="$runtime_dir/device-keys"
+fi
 exec "$runtime_dir/venv/bin/uvicorn" --app-dir "$runtime_dir/service" app:app \
   --host 127.0.0.1 --port "$port" --workers 1 --no-access-log

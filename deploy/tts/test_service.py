@@ -3,18 +3,22 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import os
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
 import wave
+from pathlib import Path
 from unittest.mock import patch
 from contextlib import redirect_stdout
 
 import numpy as np
 from fastapi import HTTPException
 
-from app import Speak, create_app, valid_pass
+from app import Gate, MAX_BODY, Speak, caller, create_app, valid_pass
 from engine import SpeechEngine
 import benchmark
 
@@ -100,7 +104,7 @@ class BlockingEngine:
     def warm(self):
         pass
 
-    def synthesize(self, text, voice):
+    def synthesize(self, text, voice, speed=1.0):
         self.calls += 1
         self.started.set()
         if not self.release.wait(3):
@@ -128,6 +132,84 @@ class PassTests(unittest.TestCase):
         self.assertFalse(valid_pass(good, ""))
         for bad in ["", "..", "x", make_pass(-1), make_pass(3600000), make_pass(60000, "o" * 40), good[:-1], "9" + good, good + "\u00e9"]:
             self.assertFalse(valid_pass(bad, SECRET), bad)
+
+
+DEVICE_KEY = "d" * 64
+
+
+def device_file(folder, *names):
+    path = Path(folder) / "device-keys"
+    path.write_text("".join(name + " " + hashlib.sha256((name + DEVICE_KEY).encode()).hexdigest() + "\n" for name in names))
+    return str(path)
+
+
+class DeviceTests(unittest.TestCase):
+    def test_each_device_has_its_own_key_and_a_removed_one_is_refused_at_once(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"TTS_DEVICE_KEYS": device_file(folder, "andie", "office")}):
+            self.assertEqual(caller("Bearer andie" + DEVICE_KEY), "device:andie")
+            self.assertEqual(caller("Bearer office" + DEVICE_KEY), "device:office")
+            for bad in ["", "Bearer ", "andie" + DEVICE_KEY, "Bearer other" + DEVICE_KEY, "Bearer " + "\u00e9" * 40,
+                        "Bearer " + hashlib.sha256(("andie" + DEVICE_KEY).encode()).hexdigest()]:
+                self.assertIsNone(caller(bad), bad)
+            device_file(folder, "office")
+            self.assertIsNone(caller("Bearer andie" + DEVICE_KEY))
+            os.remove(os.environ["TTS_DEVICE_KEYS"])
+            self.assertIsNone(caller("Bearer office" + DEVICE_KEY))
+
+    def test_the_key_tool_writes_a_pairing_file_that_works_and_prints_no_key(self):
+        tool = Path(__file__).with_name("device-key.sh")
+        if not tool.exists():
+            self.skipTest("device-key.sh is not in this image")
+        with tempfile.TemporaryDirectory() as folder:
+            env = {"PATH": os.environ["PATH"], "HOME": folder, "A2Z_VOICE_DIR": folder, "A2Z_VOICE_URL": "https://mac.tail1.ts.net"}
+
+            def run(*args):
+                return subprocess.run(["bash", str(tool), *args], env=env, capture_output=True, text=True)
+
+            keys = {}
+            for name in ["andie", "office"]:
+                made = run("add", name)
+                self.assertEqual(made.returncode, 0, made.stderr)
+                file = Path(folder) / "devices" / name / "tailnet-voice.json"
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                keys[name] = json.loads(file.read_text())["key"]
+                self.assertNotIn(keys[name], made.stdout + made.stderr + (Path(folder) / "device-keys").read_text())
+            self.assertEqual(run("list").stdout.split(), ["andie", "office"])
+            with patch.dict(os.environ, {"TTS_DEVICE_KEYS": folder + "/device-keys"}):
+                self.assertEqual(caller("Bearer " + keys["office"]), "device:office")
+                self.assertEqual(run("remove", "office").returncode, 0)
+                self.assertIsNone(caller("Bearer " + keys["office"]))
+                self.assertEqual(caller("Bearer " + keys["andie"]), "device:andie")
+            self.assertNotEqual(run("add", "../x").returncode, 0)
+
+
+class GateTests(unittest.IsolatedAsyncioTestCase):
+    async def status(self, method="POST", **headers):
+        passed, sent = [], []
+
+        async def inner(scope, receive, send):
+            passed.append(True)
+
+        async def send(message):
+            sent.append(message)
+
+        raw = [(name.replace("_", "-").encode(), value.encode()) for name, value in headers.items()]
+        await Gate(inner)({"type": "http", "method": method, "headers": raw}, None, send)
+        return 200 if passed else sent[0]["status"]
+
+    async def test_public_large_and_unsized_requests_never_reach_the_service(self):
+        self.assertEqual(await self.status(content_length="40"), 200)
+        self.assertEqual(await self.status(content_length=str(MAX_BODY + 1)), 413)
+        self.assertEqual(await self.status(), 411)
+        self.assertEqual(await self.status(content_length="40", tailscale_funnel_request="?1"), 403)
+        self.assertEqual(await self.status("GET", tailscale_funnel_request="?1"), 403)
+        self.assertEqual(await self.status("GET"), 200)
+
+    async def test_shared_over_tailscale_without_access_settings_is_closed(self):
+        shared = {"content_length": "40", "x_forwarded_for": "100.64.0.9"}
+        self.assertEqual(await self.status(**shared), 401)
+        with patch.dict(os.environ, {"TTS_KEY": "test-key"}):
+            self.assertEqual(await self.status(**shared), 200)
 
 
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -183,6 +265,40 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(first, third)
             self.assertEqual(engine.calls, 2)
             self.assertEqual(app.state.pending, 0)
+
+    async def test_one_device_cannot_take_every_place(self):
+        engine = BlockingEngine()
+        app = create_app(lambda: engine)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"TTS_DEVICE_KEYS": device_file(folder, "andie", "office")}):
+            async with app.router.lifespan_context(app):
+                speak = endpoint(app, "/", "POST")
+
+                def ask(name):
+                    return speak(Speak(text="Hello."), Request(), authorization="Bearer " + name + DEVICE_KEY)
+
+                jobs = [asyncio.create_task(ask("andie")) for _ in range(2)]
+                await asyncio.to_thread(engine.started.wait, 1)
+                with self.assertRaises(HTTPException) as busy:
+                    await ask("andie")
+                self.assertEqual(busy.exception.status_code, 503)
+                jobs.append(asyncio.create_task(ask("office")))
+                await asyncio.sleep(0.02)
+                engine.release.set()
+                self.assertEqual([reply.status_code for reply in await asyncio.gather(*jobs)], [200] * 3)
+                self.assertEqual(app.state.by_device, {})
+
+    async def test_health_names_the_voices_and_speed_is_used(self):
+        model = FakeModel()
+        app = create_app(lambda: SpeechEngine(model=model))
+        async with app.router.lifespan_context(app):
+            self.assertEqual(json.loads((await endpoint(app, "/health", "GET")()).body)["voices"], ["am_michael"])
+            speak, calls = endpoint(app, "/", "POST"), model.calls
+            for speed in [1.0, 1.2, 1.2]:
+                await speak(Speak(text="New words.", speed=speed), Request(), authorization="")
+            self.assertEqual(model.calls, calls + 2)
+        for speed in [0.1, 5]:
+            with self.assertRaises(ValueError):
+                Speak(text="Hi.", speed=speed)
 
     async def test_cancellation_keeps_lock_until_native_inference_finishes(self):
         engine = BlockingEngine()
