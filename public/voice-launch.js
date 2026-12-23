@@ -4,7 +4,8 @@ import { browserKind, chromeLink } from './voice-browser.mjs';
 const launch = new URLSearchParams(location.hash.slice(1)).get('launch') || '';
 const fullLink = location.href;
 history.replaceState(null, '', location.pathname + location.search);
-const call = mountVoice(document.getElementById('voice-panel'), { launch });
+const preset = new URLSearchParams(location.search).get('preset');
+const call = mountVoice(document.getElementById('voice-panel'), { launch, getPreset: () => ['today', 'wtd', 'mtd', '30d', 'ytd'].includes(preset) ? preset : 'mtd' });
 if (!launch) call.unavailable();
 else {
   // The link is only redeemed when Start is pressed, so it is safe to move it to Chrome first.
@@ -23,7 +24,7 @@ else {
       button.textContent = 'Copy link for Chrome';
       button.onclick = async () => {
         try { await navigator.clipboard.writeText(fullLink); button.textContent = 'Copied. Paste it in Chrome.'; }
-        catch { button.textContent = 'Copy failed. Run /call-a2z in Chrome.'; }
+        catch { button.textContent = 'Copy failed. Open a fresh Call Jose link in Chrome.'; }
       };
     }
     note.append(button);

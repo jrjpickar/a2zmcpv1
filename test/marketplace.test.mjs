@@ -156,13 +156,15 @@ test('the frame cookie is partitioned and HttpOnly, and counts only with the pag
 test('a call link from the frame opens one call as that person, once, for two minutes', async t => {
   configure();
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const env = { ...process.env, VOICE_ENABLED: '1', VOICE_ORIGIN: origin, VOICE_APPROVED_REASONING: 'groq', GROQ_API_KEY: 'g', MCP_KEY: 'test-internal-mcp-key', DASHBOARD_KEY: 'test-dashboard-key-0123456789' };
+  const env = { ...process.env, VOICE_ENABLED: '1', VOICE_ORIGIN: 'https://a2zmcpv1.netlify.app', VOICE_APPROVED_REASONING: 'groq', GROQ_API_KEY: 'g', MCP_KEY: 'test-internal-mcp-key', DASHBOARD_KEY: 'test-dashboard-key-0123456789' };
   const store = memoryStore();
-  const call = (body, headers = {}) => voice(new Request(origin + '/api/voice', { method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), { env, store });
+  const privateOrigin = 'https://a2z-mcp.tail24a93f.ts.net';
+  const call = (body, headers = {}, where = body.action === 'launch' ? origin : privateOrigin) => voice(new Request(where + '/api/voice', { method: 'POST', headers: { origin: where, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), { env, store });
   const cookie = (await signIn(contextRequest('staff'))).headers.get('set-cookie').split(';')[0];
   const link = async () => (await (await call({ action: 'launch' }, { cookie, 'x-a2z-session': 'cookie' })).json()).url.split('launch=')[1];
   assert.equal((await call({ action: 'launch' })).status, 401);
-  assert.equal((await call({ action: 'launch' }, { 'x-a2z-key': env.DASHBOARD_KEY })).status, 401, 'a shared key is not a person');
+  assert.equal((await call({ action: 'launch' }, { 'x-a2z-key': env.DASHBOARD_KEY })).status, 200, 'legacy empty-directory dashboard retains its authorized call access');
+  assert.equal((await call({ action: 'start' }, { 'x-a2z-key': env.DASHBOARD_KEY }, origin)).status, 403);
   const launch = await link();
   assert.equal((await call({ action: 'start', launch: launch.slice(0, -2) + 'AA' })).status, 401);
   assert.equal((await call({ action: 'start', launch })).status, 200);

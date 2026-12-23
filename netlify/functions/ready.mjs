@@ -2,12 +2,18 @@ import { json } from './lib/http.mjs';
 import { accessDirectory } from './lib/dashboard-auth.mjs';
 import { coreEnabled, coreSql, readOnly } from './lib/core-store.mjs';
 import { reportReadiness } from './lib/report.mjs';
+import { origin } from './lib/voice/state.mjs';
+import { reasoningProviders } from './lib/voice/providers.mjs';
 
 let probe = null;
 let last = null;
 
 async function dependencies(env, openStore) {
   if (env.REQUIRE_SHARED_MEMORY === '1' && !(env.SUPABASE_URL && (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY))) return false;
+  if (env.VOICE_ENABLED === '1') {
+    try { if (!origin(env).startsWith('https:') || !reasoningProviders(env).length) return false; }
+    catch { return false; }
+  }
   await accessDirectory(env, openStore);
   if (coreEnabled(env)) await readOnly(await coreSql(env), tx => tx`select 1`);
   return true;

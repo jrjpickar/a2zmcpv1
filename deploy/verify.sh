@@ -41,6 +41,21 @@ if [[ -n ${MCP_PUBLIC_ORIGIN:-} ]]; then
     [ "$public_code" = 200 ] && ok "stable public HTTPS readiness" || bad "public readiness HTTP $public_code"
   else bad "MCP_PUBLIC_ORIGIN must be a stable HTTPS origin"; fi
 else echo 'PENDING  Set MCP_PUBLIC_ORIGIN to verify stable public ingress.'; fi
+voice_enabled=$(sed -n 's/^VOICE_ENABLED=//p' .env | tail -n 1)
+if [[ $voice_enabled == 1 ]]; then
+  voice_origin=$(sed -n 's/^VOICE_ORIGIN=//p' .env | tail -n 1)
+  if [[ -z $voice_origin || $voice_origin == https://a2zmcpv1.netlify.app || $voice_origin == https://a2zmcp.netlify.app || $voice_origin =~ ^https://[a-zA-Z0-9.-]+\.trycloudflare\.com$ ]]; then
+    voice_origin=https://a2z-mcp.tail24a93f.ts.net
+  fi
+  if [[ $voice_origin =~ ^https://[a-zA-Z0-9.-]+\.ts\.net$ ]]; then
+    voice_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$voice_origin/voice.html" || true)
+    [ "$voice_code" = 200 ] && ok "Tailscale voice HTTPS page" || bad "Tailscale voice HTTP $voice_code"
+    if [[ -n ${MCP_PUBLIC_ORIGIN:-} && $MCP_PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9.-]+$ && $MCP_PUBLIC_ORIGIN != "$voice_origin" ]]; then
+      public_voice_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H "Origin: $MCP_PUBLIC_ORIGIN" -H 'Content-Type: application/json' --data '{"action":"start"}' "$MCP_PUBLIC_ORIGIN/api/voice" || true)
+      [ "$public_voice_code" = 403 ] && ok "public voice origin rejected" || bad "public voice HTTP $public_voice_code (expected 403)"
+    fi
+  else bad "VOICE_ORIGIN must be private Tailscale HTTPS"; fi
+fi
 case "$(grep -E '^HC_PING_URL=' .env | cut -d= -f2-)" in
   https://hc-ping.com/?*) ok "HC_PING_URL set in .env (value hidden)";;
   *) bad "HC_PING_URL missing or not https://hc-ping.com/...";;

@@ -77,3 +77,9 @@ test('readiness fails closed when a dependency is unavailable and rejects writes
   assert.equal((await ready(new Request(origin + '/ready', { method: 'POST' }), { env, openStore })).status, 405);
   assert.equal((await ready(new Request(origin + '/ready'), { env: { DATA_MODE: 'sample', MCP_KEY: 'short' } })).status, 503);
 });
+
+
+test('readiness rejects enabled voice with an unrecognized public origin', async () => {
+  const env = { MCP_KEY: key, DATA_MODE: 'live', VOICE_ENABLED: '1', VOICE_ORIGIN: 'https://unrelated.example' };
+  assert.equal((await ready(new Request(origin + '/ready'), { env })).status, 503);
+});

@@ -328,7 +328,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     connection = null;
     if (token) void request('end', {}, { keepalive: true }).catch(() => {});
     micIssue = '';
-    disconnect(launch === '' ? 'Call ended. Run /call-a2z for a new link.' : 'Call ended.', true);
+    disconnect(launch === '' ? 'Call ended. Open a fresh Call Jose link.' : 'Call ended.', true);
     history = [];
     get('log').replaceChildren();
     get('timings').textContent = '';
@@ -371,7 +371,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       idle();
     } catch (error) {
       if (connection === controller) {
-        if (error.status === 401 && token) disconnect('Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
+        if (error.status === 401 && token) disconnect('Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
         else if (error.name === 'TimeoutError') status('Voice connection timed out. Try again.', { error: true, help: 'Jose did not answer in time. Check your network, then press ' + (token ? 'Reconnect.' : 'Start call.') });
         else if (error instanceof TypeError) status('Network error. Try connecting again.', { error: true, help: 'The request never reached Jose. Check your Wi-Fi or data connection, then try again.' });
         else status(error.message || 'Connection failed.', { error: true, help: 'If this keeps happening, open a fresh link with /call-a2z in Slack.' });
@@ -629,7 +629,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
-      if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
+      if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
       if (error.name === 'TimeoutError') return disconnect('Voice request timed out. Reconnect to continue.', false, { error: true, help: 'Jose took too long to reply. Press Reconnect to keep going.' });
       if (!error.status) return disconnect('Network error. Reconnect to continue.', false, { error: true, help: 'Your connection dropped. Press Reconnect when you are back online.' });
       if (input.audio && error.code === 'speech_unavailable') {
@@ -839,7 +839,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     if (!started || document.hidden) return;
     const seconds = Math.floor((Math.min(Date.now(), expires) - started) / 1000);
     get('duration').textContent = [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
-    if (token && Date.now() >= expires) disconnect(launch === '' ? 'Session expired. Run /call-a2z again.' : 'Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open a fresh one with /call-a2z in Slack.' });
+    if (token && Date.now() >= expires) disconnect(launch === '' ? 'Session expired. Open a fresh Call Jose link.' : 'Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
   }
   let clock;
   function scheduleClock() {

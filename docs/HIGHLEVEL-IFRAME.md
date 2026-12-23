@@ -31,7 +31,7 @@ HighLevel limits a private app to 5 agencies. A2Z uses one.
 | `GHL_MARKETPLACE_COMPANY_ID`, `GHL_LOCATION_ID` | Agency ID and sub-account ID |
 | `GHL_MARKETPLACE_ALLOWED_USERS` | User IDs who may open it. Not used once the A2Z user directory is managed |
 | `GHL_MARKETPLACE_ADMIN_USERS`, `GHL_MARKETPLACE_MAIL_USERS` | User IDs with admin or mailbox access. Same note |
-| `VOICE_ORIGIN` | Exactly `https://<dashboard>`, or Call Jose is refused |
+| `VOICE_ORIGIN` | Private VM `https://a2z-mcp.tail24a93f.ts.net`; the signed call link opens on Tailscale |
 
 Then deploy, open `https://<dashboard>/api/highlevel/install` in a normal tab, pick the A2Z sub-account, and open the page from the HighLevel menu.
 

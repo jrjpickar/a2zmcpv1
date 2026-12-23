@@ -13,11 +13,15 @@ export const limit = (env, name, fallback, ceiling) => {
 };
 export const safeEqual = (a, b) => a.length === b.length && timingSafeEqual(a, b);
 
+// Existing deployment's private Tailscale Serve ingress. Older public VOICE_ORIGIN values migrate here.
+export const defaultCallOrigin = 'https://a2z-mcp.tail24a93f.ts.net';
 export function origin(env) {
-  const url = new URL(env.VOICE_ORIGIN);
-  if (url.href !== url.origin + '/' || (url.protocol !== 'https:' &&
-    !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) throw new Error('Invalid VOICE_ORIGIN');
-  return url.origin;
+  const url = new URL(env.VOICE_ORIGIN || defaultCallOrigin);
+  const loopback = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (url.href !== url.origin + '/' || !(url.protocol === 'https:' || loopback)) throw new Error('Invalid VOICE_ORIGIN');
+  if (loopback || url.hostname.endsWith('.ts.net')) return url.origin;
+  if (['a2zmcpv1.netlify.app', 'a2zmcp.netlify.app'].includes(url.hostname) || url.hostname.endsWith('.trycloudflare.com')) return defaultCallOrigin;
+  throw new Error('VOICE_ORIGIN must be private Tailscale HTTPS');
 }
 
 // slackId is "TEAM:USER". When the user directory has people (or is managed) it is the only source of Slack-to-person links:
@@ -44,6 +48,10 @@ export function signLaunch(env, payload) {
 // A call link for a person signed in through HighLevel, for frames where the microphone is blocked. Its own secret and label.
 export function signFrameLaunch(env, payload) {
   return createHmac('sha256', env.GHL_SESSION_SECRET).update('a2z-voice-frame-launch-v1.' + payload).digest();
+}
+
+export function signDashboardLaunch(env, payload, owner = false) {
+  return createHmac('sha256', owner ? env.DONUT_KEY : env.DASHBOARD_KEY).update('a2z-voice-dashboard-launch-v1.' + payload).digest();
 }
 
 export function memoryStore() {

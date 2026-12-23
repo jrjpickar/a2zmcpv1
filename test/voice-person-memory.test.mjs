@@ -33,7 +33,8 @@ function fixture() {
   // The city dashboard button: a signed link to the call page, then Start.
   const dashboard = async userId => {
     const { url } = await send(voice, '/api/voice', { action: 'launch' }, { 'x-a2z-session': createMarketplaceSession({ userId, companyId: 'company', activeLocation: 'location' }, env).token });
-    assert.match(url, /^\/voice\.html#launch=/);
+    assert.equal(new URL(url).origin, base);
+    assert.match(url, /\/voice\.html#launch=/);
     return talk((await send(voice, '/api/voice', { action: 'start', launch: url.split('#launch=')[1] })).token);
   };
   const fromSlack = async slackUser => {

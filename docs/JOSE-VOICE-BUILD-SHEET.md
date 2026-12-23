@@ -27,7 +27,7 @@ Set these on Netlify. The VM needs the same values if it also answers Slack.
 | Variable | Value / format | Notes |
 |---|---|---|
 | `VOICE_ENABLED` | `1` | |
-| `VOICE_ORIGIN` | `https://a2zmcpv1.netlify.app` | Exactly the origin in the link, no path |
+| `VOICE_ORIGIN` | `https://a2z-mcp.tail24a93f.ts.net` | Private Tailscale origin, no path |
 | `VOICE_BROWSER_STT_APPROVED` | `1` | Approved by Jesse. Leave `VOICE_WHISPER_URL` and `VOICE_GROQ_STT_APPROVED` unset or 0. |
 | `VOICE_APPROVED_REASONING` | `groq`, `gemini` or `openrouter` | Plus the matching key and model |
 | `MCP_KEY`, `DASHBOARD_KEY` | 16+ characters each | |

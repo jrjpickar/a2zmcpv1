@@ -44,7 +44,7 @@ test('Slack Socket Mode acknowledges /call-a2z with a private launch link', asyn
     terminate() {}
   }
   const env = { SLACK_APP_TOKEN: 'fixture', SLACK_SIGNING_SECRET: 'fixture-secret', VOICE_SLACK_APP_ID: 'A99',
-    VOICE_ENABLED: '1', VOICE_ORIGIN: 'https://ops.a2z.test', VOICE_SLACK_LINKS: '{"T01:U01":"ghl-user"}',
+    VOICE_ENABLED: '1', VOICE_ORIGIN: 'https://a2zmcpv1.netlify.app', VOICE_SLACK_LINKS: '{"T01:U01":"ghl-user"}',
     GHL_MARKETPLACE_COMPANY_ID: 'company', GHL_LOCATION_ID: 'location', GHL_MARKETPLACE_ALLOWED_USERS: 'ghl-user',
     GHL_APP_SHARED_SECRET: 'test-shared-key', GHL_SESSION_SECRET: 'test-session-secret-long-enough-12345' };
   const stop = startSlackSocket({ env, WebSocketImpl: FakeSocket,
@@ -56,6 +56,6 @@ test('Slack Socket Mode acknowledges /call-a2z with a private launch link', asyn
     payload: { command: '/call-a2z', api_app_id: 'A99', team_id: 'T01', user_id: 'U01' } })));
   await new Promise(resolve => setTimeout(resolve, 20)); // the launch handler reads the user directory first
   assert.equal(socket.sent[0].payload.response_type, 'ephemeral');
-  assert.match(socket.sent[0].payload.text, /https:\/\/ops\.a2z\.test\/voice\.html#launch=/);
+  assert.match(socket.sent[0].payload.text, /https:\/\/a2z-mcp\.tail24a93f\.ts\.net\/voice\.html#launch=/);
   assert.match(socket.sent[0].payload.text, /Open Call Jose/);
 });

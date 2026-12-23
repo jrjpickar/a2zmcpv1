@@ -1,8 +1,8 @@
 // JARVIS execution sandbox. Plans run against a throwaway in-memory SQLite copy of A2Z aggregate data,
-// inside a worker thread with a time and memory limit. Only SELECT queries and CREATE VIEW are executed.
+// inside a child process with a time and memory limit. Only SELECT queries and CREATE VIEW are executed.
 // Module, schedule and refresh steps are recorded as staged changes for review. Nothing reaches production.
 import { createHash } from 'node:crypto';
-import { Worker } from 'node:worker_threads';
+import { execFile } from 'node:child_process';
 
 export const modules = ['leads', 'proposals', 'wins', 'labor', 'pipelines', 'workforce', 'runway', 'system', 'mail'];
 export const actions = ['Create View', 'Run Query', 'Update Module', 'Schedule Refresh', 'Trigger Immediate Update'];
@@ -156,14 +156,22 @@ export function sandboxTables(report) {
   };
 }
 
-// Runs inside the worker. CommonJS because eval workers are not modules.
-const workerSource = `
-const { parentPort, workerData } = require('node:worker_threads');
+// A separate process can be killed even while synchronous SQLite is executing native code.
+const sandboxSource = `
+const { readFileSync } = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const { plan, tables, columns, limits } = workerData;
+const { plan, tables, columns, limits } = JSON.parse(readFileSync(0, 'utf8'));
 const db = new DatabaseSync(':memory:');
+db.exec('PRAGMA hard_heap_limit = 67108864');
 const safe = v => typeof v === 'bigint' ? Number(v) : v;
-const rows = (sql, max) => db.prepare(sql).all().slice(0, max).map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, safe(v)])));
+const rows = (sql, max) => {
+  const result = [];
+  for (const row of db.prepare(sql).iterate()) {
+    result.push(Object.fromEntries(Object.entries(row).map(([k, v]) => [k, safe(v)])));
+    if (result.length >= max) break;
+  }
+  return result;
+};
 const out = { steps: [], checks: [], staged: [] };
 try {
   for (const [name, cols] of Object.entries(columns)) {
@@ -213,31 +221,30 @@ try {
 } finally {
   db.close();
 }
-parentPort.postMessage(out);
+process.stdout.write(JSON.stringify(out));
 `;
 
 export function runPlan(plan, tables, { timeoutMs = sandboxLimits.timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(workerSource, {
-      eval: true,
-      workerData: { plan, tables, columns: tableColumns, limits: sandboxLimits },
-      resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },
-      env: {}, stdout: true, stderr: true,
+    const child = execFile(process.execPath, ['--max-old-space-size=64', '--max-semi-space-size=8', '--input-type=commonjs', '-e', sandboxSource], {
+      env: {}, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
+    }, (error, stdout) => {
+      if (error) {
+        const message = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'Sandbox output limit reached.' :
+          error.killed ? 'Sandbox time limit reached (' + timeoutMs / 1000 + ' s). Simplify the SQL.' : 'Sandbox process stopped.';
+        reject(Object.assign(new Error(message), { agentStatus: 422 }));
+        return;
+      }
+      try {
+        const out = JSON.parse(stdout);
+        const passed = !out.error && out.steps.every(step => step.ok) && out.checks.every(check => check.ok);
+        resolve({ ...out, outcome: passed ? 'passed' : 'failed', applied: false });
+      } catch {
+        reject(Object.assign(new Error('Sandbox returned an invalid result.'), { agentStatus: 422 }));
+      }
     });
-    const timer = setTimeout(() => {
-      worker.terminate();
-      reject(Object.assign(new Error('Sandbox time limit reached (' + timeoutMs / 1000 + ' s). Simplify the SQL.'), { agentStatus: 422 }));
-    }, timeoutMs);
-    worker.once('message', out => {
-      clearTimeout(timer);
-      worker.terminate();
-      const passed = !out.error && out.steps.every(step => step.ok) && out.checks.every(check => check.ok);
-      resolve({ ...out, outcome: passed ? 'passed' : 'failed', applied: false });
-    });
-    worker.once('error', error => {
-      clearTimeout(timer);
-      reject(Object.assign(new Error('Sandbox stopped: ' + String(error.message).slice(0, 200)), { agentStatus: 422 }));
-    });
+    child.stdin.on('error', () => {}); // The process may already have been killed by the time limit.
+    child.stdin.end(JSON.stringify({ plan, tables, columns: tableColumns, limits: sandboxLimits }));
   });
 }
 

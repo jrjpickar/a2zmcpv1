@@ -118,15 +118,15 @@ test('mail WebSocket requires a same-origin dashboard session and delivers a sna
   assert.equal(event.mail.stats.unreadIncoming, 6);
 });
 
-test('VM voice starts with a rotating HTTPS tunnel origin and accepts audio-sized requests', async t => {
+test('VM voice starts on private Tailscale HTTPS and accepts audio-sized requests', async t => {
   const { request } = await import('node:http');
   const key = 'dashboard-test-key-0123456789';
   const server = await start({
-    DASHBOARD_KEY: key, VOICE_ENABLED: '1', GROQ_API_KEY: 'test-only',
+    DASHBOARD_KEY: key, VOICE_ENABLED: '1', VOICE_ORIGIN: 'https://ops.example.ts.net', GROQ_API_KEY: 'test-only',
     VOICE_APPROVED_REASONING: 'groq', VOICE_GROQ_STT_APPROVED: '1',
   });
   t.after(server.stop);
-  const host = 'sample-rotating-host.trycloudflare.com';
+  const host = 'ops.example.ts.net';
   async function post(path, data, headers = {}) {
     const body = JSON.stringify(data);
     return new Promise((resolve, reject) => {
@@ -142,7 +142,14 @@ test('VM voice starts with a rotating HTTPS tunnel origin and accepts audio-size
       req.end(body);
     });
   }
-  const session = await post('/api/voice', { action: 'start' });
+  const publicOrigin = { host: 'public.trycloudflare.com', origin: 'https://public.trycloudflare.com' };
+  assert.equal((await post('/api/voice', { action: 'start' }, publicOrigin)).status, 403);
+  const handoff = await post('/api/voice', { action: 'launch' }, publicOrigin);
+  assert.equal(handoff.status, 200);
+  const url = new URL(handoff.body.url);
+  assert.equal(url.origin, 'https://' + host);
+  const launch = new URLSearchParams(url.hash.slice(1)).get('launch');
+  const session = await post('/api/voice', { action: 'start', launch }, { 'x-a2z-key': '' });
   assert.equal(session.status, 200);
   assert.deepEqual(session.body.stt, ['groq']);
   const result = await post('/api/ask', {

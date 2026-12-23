@@ -84,15 +84,21 @@ async function callHeaders() {
   if (highlevelMode) await signInHighLevel();
   return authHeaders();
 }
-mountVoice($('voice-panel'), {
-  getHeaders: callHeaders,
-  getPreset: () => $('range').value,
-  canOpenTab: highlevelMode,
-});
-// Same page, same person and same memory as /call-a2z in Slack. The panel here is the fallback: no HighLevel person, a blocked tab, or no link.
+let voiceMounted = false;
 $('call-brain').onclick = async () => {
-  if (highlevelMode && await openCallPage(callHeaders).catch(() => false)) return;
-  voiceDialog.showModal();
+  const button = $('call-brain');
+  button.disabled = true;
+  try {
+    const result = await openCallPage(callHeaders, () => $('range').value);
+    if (result === true) return;
+    if (result !== 'local' && !location.hostname.endsWith('.ts.net') && !['localhost', '127.0.0.1'].includes(location.hostname)) throw new Error('Allow pop-ups to open Call Jose on Tailscale.');
+    if (!voiceMounted) {
+      mountVoice($('voice-panel'), { getHeaders: callHeaders, getPreset: () => $('range').value, canOpenTab: highlevelMode });
+      voiceMounted = true;
+    }
+    voiceDialog.showModal();
+  } catch (error) { window.alert(error.message || 'Call Jose unavailable.'); }
+  finally { button.disabled = false; }
 };
 $('voice-close').onclick = () => voiceDialog.close();
 voiceDialog.addEventListener('close', () => $('voice-panel').dispatchEvent(new Event('close')));

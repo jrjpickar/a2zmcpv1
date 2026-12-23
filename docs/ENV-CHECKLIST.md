@@ -70,7 +70,7 @@ Set these on both Email Inbox and Operations, then redeploy the Inbox first.
 
 Required:
 - [ ] `VOICE_ENABLED=1` (N).
-- [ ] `VOICE_ORIGIN=https://a2zmcpv1.netlify.app` (N): origin only, no path.
+- [ ] `VOICE_ORIGIN=https://a2z-mcp.tail24a93f.ts.net` (N and VM): private Tailscale origin only, no path.
 - [ ] `SLACK_SIGNING_SECRET` (N, plus VM if the VM answers Slack): same value on every server that creates or opens voice links.
 - [ ] `VOICE_SLACK_APP_ID` (N): starts with `A`.
 - [ ] `VOICE_SLACK_LINKS` (N): `{"TEAMID:MEMBERID":"<GHL user id>"}` on one line.

@@ -10,7 +10,7 @@ import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { memoryRequest, memoryTurn, RECALL_RULE, recallFor } from './lib/voice/person-memory.mjs';
-import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, stateStore, update } from './lib/voice/state.mjs';
+import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, signDashboardLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
 import { capabilityAnswer, continuesDraft, isEmailDraftStart, isNewRequest, newEmailTask, TASK_MS } from './lib/jose-task.mjs';
 import { readDeskGuarded, routeTurn, taskAfterDesk } from './lib/jose-router.mjs';
@@ -34,10 +34,22 @@ function launchIdentity(env, token, directory) {
   if (!match) throw invalidSession();
   let launch;
   try { launch = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8')); } catch { throw invalidSession(); }
+  if (launch?.dashboard) {
+    const owner = launch.dashboard.donut === true;
+    const key = owner ? donutKey(env) : env.DASHBOARD_KEY;
+    if (!key || key.length < 16 || !safeEqual(Buffer.from(match[2], 'base64url'), signDashboardLaunch(env, match[1], owner)) ||
+        launch.origin !== origin(env) || !Number.isSafeInteger(launch.issuedAt) || !Number.isSafeInteger(launch.expires) ||
+        launch.expires <= Date.now() || launch.expires - launch.issuedAt !== 120000 || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
+    const slackUserId = launch.dashboard.slackUserId;
+    if (slackUserId && (!slackAdmins(directory, env).includes(slackUserId) || (directory.userBySlack(slackUserId)?.accessRevokedAt || 0) > launch.issuedAt)) throw invalidSession();
+    if (!owner && !slackUserId && !sharedKeyAllowed(directory, env)) throw invalidSession();
+    return { identity: { admin: true, mailbox: slackMailbox(slackUserId, directory, env), ...(owner && { donut: true }), ...(slackUserId && { slackUserId }) }, launchId: launch.id };
+  }
   const framed = Boolean(launch?.ghl);
   if (!launch || (framed ? (env.GHL_SESSION_SECRET?.length || 0) < 32 : !env.SLACK_SIGNING_SECRET) ||
       !safeEqual(Buffer.from(match[2], 'base64url'), (framed ? signFrameLaunch : signLaunch)(env, match[1]))) throw invalidSession();
   if (launch.expires <= Date.now() || !Number.isSafeInteger(launch.expires) || !/^[a-f0-9]{64}$/.test(launch.id)) throw invalidSession();
+  if (framed && launch.origin !== origin(env)) throw invalidSession();
   const identity = framed ? marketplaceIdentity(launch.ghl, env, directory) : linkedIdentity(env, launch.slackId, directory);
   const revoked = directory?.userByGhl(identity?.userId)?.accessRevokedAt || 0;
   if (!identity || (revoked && (!Number.isSafeInteger(launch.issuedAt) || revoked > launch.issuedAt))) throw invalidSession();
@@ -80,10 +92,14 @@ export function voiceAccess(session, env, directory) {
 // Extraction only picks the job and the change out of the sentence, and Jose reads the result back before anything is written.
 // A slow provider is not worth waiting for: past this budget Jose falls back to its pattern matching.
 const voiceExtract = ctx => async text => {
-  const quick = { ...ctx, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(limit(ctx.env, 'VOICE_EXTRACT_TIMEOUT_MS', 2500, 6000))]) };
-  const { answer } = await reason(quick, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }]);
-  const raw = answer.replace(/^```(?:json)?\s*|\s*```$/g, '');
-  return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new DOMException('Voice extraction timed out', 'TimeoutError')), limit(ctx.env, 'VOICE_EXTRACT_TIMEOUT_MS', 2500, 6000));
+  try {
+    const quick = { ...ctx, signal: AbortSignal.any([ctx.signal, deadline.signal]) };
+    const { answer } = await reason(quick, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }]);
+    const raw = answer.replace(/^```(?:json)?\s*|\s*```$/g, '');
+    return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+  } finally { clearTimeout(timer); }
 };
 
 // While Jose works (Desk calls take a second or two), the caller hears a short acknowledgement instead of silence.
@@ -135,7 +151,7 @@ async function begin(request, body, env, store, openStore, directory) {
   if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
-    if (!claim.modified) throw fault(409, launch.slackId ? 'This Slack link has already been used. Run /call-a2z again.' : 'This call link has already been used. Open a new one from HighLevel.');
+    if (!claim.modified) throw fault(409, launch.slackId ? 'This Slack link has already been used. Run /call-a2z again.' : 'This call link has already been used. Open Call Jose again.');
   }
   await charge(store, env, 'session');
   const expires = Date.now() + limit(env, 'VOICE_SESSION_MINUTES', 10, 15) * 60000;
@@ -423,11 +439,14 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
   fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Jose is disabled.' }, 503);
   try {
-    if (request.headers.get('origin') !== (voiceOrigin ?? origin(env))) throw fault(403, 'Unapproved voice origin.');
+    const requestOrigin = new URL(request.url).origin;
+    if (request.headers.get('origin') !== requestOrigin) throw fault(403, 'Unapproved voice origin.');
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') throw fault(415, 'Expected JSON.');
     const body = JSON.parse(await readBody(request, isAsk ? 550000 : 4096));
     if (!body || typeof body !== 'object') throw fault(400, 'Invalid request.');
     if (isAsk ? body.action !== 'turn' : !['prepare', 'launch', 'start', 'resume', 'end', 'cancel', 'feedback'].includes(body.action)) throw fault(400, 'Invalid voice action.');
+    const target = voiceOrigin ?? origin(env);
+    if (body.action !== 'launch' && requestOrigin !== target) throw fault(403, 'Unapproved voice origin.');
     const directory = await accessDirectory(env, openStore);
     // Authenticate configuration discovery without redeeming the Slack link, opening a session,
     // reading business data, or charging quotas. This lets the browser warm speech before Start.
@@ -440,11 +459,15 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     // Inside a HighLevel frame the microphone can be blocked. A signed-in person gets a two minute, single use link to a normal tab.
     if (body.action === 'launch') {
       const access = await verifiedDashboardAccess(request, env, openStore);
-      if (!access?.userId) throw fault(401, 'Open Call Jose from HighLevel.');
-      const { userId, companyId, activeLocation } = access;
+      if (!access) throw fault(401, 'Dashboard sign-in required.');
+      if (voiceOrigin && env.DATA_MODE === 'sample') return json({ local: true });
+      if (!access.userId && !access.donut && !(access.slackUserId && slackAdmins(directory, env).includes(access.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       const now = Date.now();
-      const payload = Buffer.from(JSON.stringify({ id: digest(nonce()), issuedAt: now, expires: now + 120000, ghl: { userId, companyId, activeLocation } })).toString('base64url');
-      return json({ url: '/voice.html#launch=' + payload + '.' + signFrameLaunch(env, payload).toString('base64url') });
+      const { userId, companyId, activeLocation, slackUserId, donut } = access;
+      const identity = userId ? { ghl: { userId, companyId, activeLocation } } : { dashboard: { slackUserId, donut: Boolean(donut) } };
+      const payload = Buffer.from(JSON.stringify({ id: digest(nonce()), issuedAt: now, expires: now + 120000, origin: target, ...identity })).toString('base64url');
+      const signature = userId ? signFrameLaunch(env, payload) : signDashboardLaunch(env, payload, Boolean(donut));
+      return json({ url: target + '/voice.html#launch=' + payload + '.' + signature.toString('base64url') });
     }
     store ||= stateStore(env);
     if (body.action === 'start') return await begin(request, body, env, store, openStore, directory);

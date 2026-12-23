@@ -245,7 +245,6 @@ async function handle(req, res) {
     const response = await fn(request, {
       openStore,
       ...((path === '/api/voice' || (path === '/api/ask' && headers['x-a2z-voice'])) && { store: voiceStore }),
-      voiceOrigin: url.protocol === 'https:' && /^[a-z0-9-]+\.trycloudflare\.com$/.test(url.host) ? url.origin : undefined,
     });
     // Streamed voice turns (application/x-ndjson) go out as they are produced. Everything else is sent whole.
     if (response.body && response.headers.get('content-type')?.startsWith('application/x-ndjson')) {

@@ -127,7 +127,8 @@ test('signed-in voice resolves an address and keeps the job ID in its session', 
   const { default: voice } = await import('../netlify/functions/voice.mjs');
   const { default: ask } = await import('../netlify/functions/ask.mjs');
   const { memoryStore } = await import('../netlify/functions/lib/voice/state.mjs');
-  const base = 'https://ops.a2z.test';
+  const base = 'https://ops.example.ts.net';
+  const voicePost = (path, body, headers) => new Request(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, ...headers }, body: JSON.stringify(body) });
   const calls = [];
   const ctx = { env: { ...env, VOICE_ENABLED: '1', VOICE_ORIGIN: base, VOICE_APPROVED_REASONING: 'groq',
     GROQ_API_KEY: 'mock', MCP_KEY: 'fixture-mcp-key-123' }, store: memoryStore(),
@@ -136,10 +137,10 @@ test('signed-in voice resolves an address and keeps the job ID in its session', 
       calls.push(JSON.parse(init.body));
       return Response.json({ ...record, facts: [stage] });
     } };
-  const started = await voice(post('/api/voice', { action: 'start' }, signIn('first')), ctx);
+  const started = await voice(voicePost('/api/voice', { action: 'start' }, signIn('first')), ctx);
   assert.equal(started.status, 200);
   const headers = { 'x-a2z-voice': (await started.json()).token };
-  const turn = text => ask(post('/api/ask', { action: 'turn', id: randomUUID(), text, history: [] }, headers), ctx);
+  const turn = text => ask(voicePost('/api/ask', { action: 'turn', id: randomUUID(), text, history: [] }, headers), ctx);
   const first = await (await turn(address)).json();
   assert.equal(first.provider, 'jose');
   assert.equal(first.timings.modelMs, 0);
