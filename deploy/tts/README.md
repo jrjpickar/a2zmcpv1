@@ -12,7 +12,8 @@ For the zero-additional-hosting Mac path, see [Local Mac voice](../../docs/LOCAL
 - Readiness succeeds only after model loading and warm-up. Docker restart policy covers process failures; health reports readiness.
 - Native output must be finite, mono, 24 kHz PCM with valid amplitude. Invalid output is rejected rather than filtered.
 - The app sends each model sentence to speech as soon as it arrives and shows completed text while remaining audio is synthesized. Server speech failure is reported; it does not silently switch speakers or replay a partial answer.
-- No raw transcript or business-data access logs. Only the MCP app calls this private service.
+- No raw transcript or business-data access logs. The MCP app, the call page and paired Donut computers call this private service. See [the office voice](../../docs/TAILNET-VOICE.md).
+- Requests over 8 KB, and requests from the public internet through Tailscale Funnel, are refused before they are read.
 
 ## Resource limits and verification gate
 

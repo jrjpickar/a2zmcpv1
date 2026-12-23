@@ -35,6 +35,7 @@ const { createJarvisMemoryHandler } = await import('../netlify/functions/jarvis-
 const { createExecuteHandler } = await import('../netlify/functions/jarvis-execute.mjs');
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
 const { verifiedDashboardAccess, donutKey, adminCookies } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+const { guessingBlocked, wrongKey } = await import('../netlify/functions/lib/auth-limit.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
 const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
@@ -166,6 +167,8 @@ async function handle(req, res) {
   const url = new URL(req.url, proto + '://' + (req.headers.host || 'localhost'));
   let path = url.pathname;
   const headers = { ...req.headers };
+  // The address for the wrong-key limit (lib/auth-limit.mjs). Set here, so a caller cannot send its own.
+  headers['x-nf-client-connection-ip'] = headers['cf-connecting-ip'] || headers['x-forwarded-for']?.split(',').at(-1)?.trim() || req.socket.remoteAddress || 'unknown';
 
   if (path === '/health') {
     if (!['GET', 'HEAD'].includes(req.method)) return send(res, 405, '', { Allow: 'GET, HEAD' });
@@ -219,7 +222,11 @@ async function handle(req, res) {
   // Optional token-in-URL form for connectors that cannot send an Authorization header.
   const urlToken = /^\/mcp\/([A-Za-z0-9._~-]{16,200})$/.exec(path);
   if (urlToken) {
-    if (env.MCP_URL_TOKEN !== 'on' || !tokenMatches(urlToken[1])) return send(res, 401, JSON.stringify({ error: 'Unauthorized' }), { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer' });
+    const caller = { headers: new Headers({ 'x-nf-client-connection-ip': headers['x-nf-client-connection-ip'] }) };
+    if (guessingBlocked(caller)) return send(res, 429, JSON.stringify({ error: 'Too many wrong keys. Try again in a minute.' }), { 'Content-Type': 'application/json', 'Retry-After': '60' });
+    const good = env.MCP_URL_TOKEN === 'on' && tokenMatches(urlToken[1]);
+    if (!good) wrongKey(caller, urlToken[1]);
+    if (!good) return send(res, 401, JSON.stringify({ error: 'Unauthorized' }), { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer' });
     headers.authorization = 'Bearer ' + token;
     path = '/mcp';
   }

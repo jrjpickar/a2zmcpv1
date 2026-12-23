@@ -18,11 +18,15 @@
 //     events   kind call|msg from message type (TYPE_CALL / TYPE_SMS), dir inbound|outbound, status message status or meta.call.status,
 //              body only for msg, ts dateAdded, line = business number: from when outbound, to when inbound, only when the message has it
 //              (not verified against live GHL: no live calls are allowed in this workspace), else null
+//     assignedTo  assignedTo (GHL user id) -> { id, display }, display from the GHL users API or null when that is unavailable.
+//              null = GHL says nobody is assigned, or the list was asked for unassigned only. No assignedTo field from GHL: left out (unknown).
+//              Filter: the search parameter assignedTo (a user id, or "unassigned"), as documented by HighLevel. "me" = the signed-in person.
+//              Scopes: conversations.readonly (search), conversations/message.readonly (messages), users.readonly (names only)
 //   ops_slack_channels   source: A2Z_SLACK_CHANNELS config (no Slack call).  channels[{ id, label|null }]
 //   ops_conversation_lines   source: GHL phone-system numbers (Version 2021-07-28, PIT scope phonenumbers.read)
 //     name  friendlyName | name | null   number  phoneNumber
 import { ExposedError, readJson, required } from './http.mjs';
-import { fail } from './ops-read.mjs';
+import { fail, fetchGhlUsers } from './ops-read.mjs';
 
 const GHL = 'https://services.leadconnectorhq.com';
 const text = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -124,25 +128,52 @@ export function callOutcome(status, dir) {
   return null;
 }
 
-export async function opsConversations(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {
+// undefined = no filter. "me" needs a linked person; it never falls back to everyone's threads.
+function assigneeFilter(value, user) {
+  if (value === undefined) return undefined;
+  const wanted = String(value).trim();
+  if (/^me$/i.test(wanted)) {
+    if (!user?.ghlUserId) throw new ExposedError('This sign-in is not linked to a GHL user, so "me" cannot be resolved.');
+    return user.ghlUserId;
+  }
+  if (/^unassigned$/i.test(wanted)) return 'unassigned';
+  if (!/^[\w-]{6,100}$/.test(wanted)) throw new RangeError('assignedTo must be a GHL user id, me or unassigned');
+  return wanted;
+}
+// The assigned user id, null when nobody is assigned, undefined when GHL did not say.
+function assigneeOf(conversation, wanted) {
+  if (conversation.assignedTo === undefined) return wanted === 'unassigned' ? null : wanted;
+  return text(conversation.assignedTo);
+}
+
+export async function opsConversations(args, env, { fetchImpl = fetch, now = Date.now(), user } = {}) {
   const limit = args.limit === undefined ? 10 : args.limit;
   if (!Number.isInteger(limit) || limit < 1 || limit > 15) throw new RangeError('limit must be a whole number from 1 to 15');
+  const wanted = assigneeFilter(args.assignedTo, user);
   const signal = AbortSignal.timeout(14000);
+  let scope = 'conversations.readonly'; // the scope the failing call needs, for the error text
   try {
-    const found = await ghl(env, '/conversations/search?' + new URLSearchParams({ locationId: location(env), limit: String(limit), sort: 'desc', sortBy: 'last_message_date' }), '2021-04-15', fetchImpl, signal);
+    const found = await ghl(env, '/conversations/search?' + new URLSearchParams({ locationId: location(env), limit: String(limit), sort: 'desc', sortBy: 'last_message_date', ...(wanted && { assignedTo: wanted }) }), '2021-04-15', fetchImpl, signal);
     if (!Array.isArray(found?.conversations)) throw new Error('Invalid conversations');
-    const threads = await Promise.all(found.conversations.slice(0, limit).map(async conversation => {
+    // A row that names someone else means the filter was not applied. Drop it rather than show another person's thread as a match.
+    const rows = found.conversations.slice(0, limit).filter(row => !wanted || (assigneeOf(row ?? {}, wanted) ?? 'unassigned') === wanted);
+    const ids = rows.map(row => assigneeOf(row ?? {}, wanted));
+    // Names are a nicety: without users.readonly the threads still come back, with display null and assigneesResolved false.
+    const people = ids.some(Boolean) ? fetchGhlUsers(env, fetchImpl, AbortSignal.any([signal, AbortSignal.timeout(5000)])).then(users => new Map(users.map(row => [row.id, row.display])), () => null) : null;
+    scope = 'conversations/message.readonly';
+    const threads = await Promise.all(rows.map(async (conversation, index) => {
       const id = text(conversation?.id);
       if (!id) throw new Error('Invalid conversation');
       const data = await ghl(env, '/conversations/' + encodeURIComponent(id) + '/messages?limit=20', '2021-04-15', fetchImpl, signal);
       const list = Array.isArray(data?.messages) ? data.messages : Array.isArray(data?.messages?.messages) ? data.messages.messages : null;
       if (!list) throw new Error('Invalid messages');
       const unread = Number.isFinite(Number(conversation.unreadCount)) && conversation.unreadCount !== null && conversation.unreadCount !== '' ? Number(conversation.unreadCount) > 0 : null;
-      return { id, name: text(conversation.fullName) || text(conversation.contactName), phone: phoneLike(conversation.phone), unread,
+      const assignee = ids[index];
+      return { id, ...(assignee !== undefined && { assignedTo: assignee && { id: assignee, display: (await people)?.get(assignee) ?? null } }), name: text(conversation.fullName) || text(conversation.contactName), phone: phoneLike(conversation.phone), unread,
         events: list.map(mapEvent).filter(Boolean) };
     }));
-    return live('ghl-conversations', { threads }, now);
-  } catch (error) { throw fail('Conversations', error, 'conversations.readonly and conversations/message.readonly'); }
+    return live('ghl-conversations', { threads, assigneesResolved: people ? Boolean(await people) : true }, now);
+  } catch (error) { throw fail('Conversations', error, scope); }
 }
 
 export async function opsConversationLines(args, env, { fetchImpl = fetch, now = Date.now() } = {}) {

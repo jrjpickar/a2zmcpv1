@@ -65,9 +65,10 @@ export async function askVoice(ctx, question, history, priorPreset, hints = {}) 
   const custom = (await Promise.all([warmVoiceInstructions(ctx.env, ctx.openStore), ctx.personal])).filter(Boolean).join('\n\n');
   const rules = (hints.capabilities ? ' What you can do right now: ' + hints.capabilities : '') +
     (hints.source === 'dispatch' ? ' The caller is asking about the dispatch board. Answer only from dispatchToday and say so if it does not hold what they asked for. Do not claim Estimating Desk results.' : '') +
+    (hints.memoryRule || '') +
     ' Words the caller typed or said in this call were received. Never say you received a text, Slack message or email unless a result in this conversation shows it.';
   const answer = await reason(ctx, [{ role: 'system', content: (custom ? VOICE_SYSTEM + '\n\n' + custom + '\nKeep spoken answers short.' : VOICE_SYSTEM) + rules }, ...history, {
-    role: 'user', content: JSON.stringify({ operatingReport: metrics, question, ...(hints.source ? { source: hints.source } : {}) }),
+    role: 'user', content: JSON.stringify({ operatingReport: metrics, question, ...(hints.source ? { source: hints.source } : {}), ...(hints.remembered ? { remembered: hints.remembered } : {}) }),
   }], { onSentence: ctx.onSentence, maxTokens: /\b(detail|details|explain|longer|breakdown|step.by.step)\b/i.test(question) ? 256 : 128 });
   return { ...answer, preset, timings: { mcpMs, reasoningMs: Math.round(performance.now() - reasoningStart) } };
 }

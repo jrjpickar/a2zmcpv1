@@ -23,7 +23,7 @@ export function createSlackEventsHandler({ env = process.env, fetchImpl = fetch,
       seen.set(payload.event_id, Date.now());
       if (seen.size > 500) seen.delete(seen.keys().next().value);
     }
-    const work = JSON.stringify({ event: payload.event });
+    const work = JSON.stringify({ id: payload.event_id, event: payload.event });
     try {
       if (dispatch) await dispatch(work);
       else {

@@ -1,7 +1,7 @@
 // Donut updates: the check tool, the download route and the release script. Sample keys, people and files only.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHash, createPublicKey, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -120,15 +120,26 @@ test('a person cannot list, upload, publish or withdraw', async () => {
   }
 });
 
-test('beta reaches beta only, moves to stable unchanged, and older or repeated builds are refused', async () => {
+test('one channel: every client gets the newest release it can accept, and older or repeated builds are refused', async () => {
   const t = await rig();
   await t.ship(t.zip('a', { version: '0.3.0', build: 2 }));
   const b = t.zip('b', { version: '0.4.0', build: 3 });
-  await t.ship(b, { channel: 'beta' });
+  // A release that was signed and published as beta before there was one channel.
+  const key = createPrivateKey({ key: readFileSync(t.keyFile), passphrase: PASSWORD });
+  const old = JSON.stringify({ ...JSON.parse(preview(t.ready(b)).record.payload), channel: 'beta' });
+  const signed = { payload: old, signature: sign(null, Buffer.from(old), key).toString('base64') };
+  await assert.rejects(t.owner('POST', {}, { action: 'publish', ...signed }), /one release channel/, 'nothing new goes out as beta');
+  t.store.items.get('config:donut-releases').data.releases.push({ ...signed, withdrawnAt: null });
+  const bytes = readFileSync(b.file), { sha256 } = JSON.parse(old);
+  for (let part = 0; part * PART_SIZE < bytes.length; part++) t.parts.set(sha256 + '/' + part, bytes.subarray(part * PART_SIZE, (part + 1) * PART_SIZE));
   const build = async channel => (await t.check(t.dana.key, { channel })).result.structuredContent.latest.build;
-  assert.equal(await build('stable'), 2); assert.equal(await build('beta'), 3);
+  assert.equal(await build('stable'), 2, 'an installed app that says stable rejects a beta payload, so it is never handed one');
+  assert.equal(await build(undefined), 2); assert.equal(await build('beta'), 3);
   await t.ship(b);
-  assert.equal(await build('stable'), 3);
+  for (const channel of ['stable', 'beta', undefined]) {
+    const { latest, payload } = (await t.check(t.dana.key, { channel })).result.structuredContent;
+    assert.deepEqual([latest.build, latest.channel, JSON.parse(payload).channel], [3, 'stable', 'stable']);
+  }
   await assert.rejects(t.ship(b), /not newer/);
   await assert.rejects(t.ship(t.zip('c', { version: '0.4.0', build: 3 })), /not newer/);
   await assert.rejects(t.ship(t.zip('d', { version: '0.3.9', build: 4 })), /older than a published version/);

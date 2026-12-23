@@ -1,5 +1,5 @@
 // The view page for brain_snapshot (MCP Apps). Static HTML that holds no data of its own: it renders the structuredContent
-// the tool returned. It makes no network requests; Refresh calls brain_snapshot again through the host. Owner connections and people in BRAIN_SNAPSHOT_USERS.
+// the tool returned. It makes no network requests; Refresh calls brain_snapshot again through the host. Owner connections and people with the Brain grant.
 export const BRAIN_MCP_URI = 'ui://a2z/brain.html';
 export const MIME_MCP_APP = 'text/html;profile=mcp-app';
 

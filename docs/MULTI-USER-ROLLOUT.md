@@ -62,7 +62,7 @@ Onboard:
 2. Add them to the Desk access list, Inbox team and Dispatch as those systems require. Jose does not do this.
 3. They run `/call-a2z` in Slack and open the link.
 
-Change: edit `roles` / `deskAdmin` in the same panel. Effect starts within 60 seconds (directory cache) and ends live calls at the next turn.
+Change: edit `roles` / `deskAdmin` in the same panel. Effect starts within 5 seconds (directory cache) and ends live calls at the next turn.
 
 Offboard: set `active: false` there. Their next voice request returns 401/403, new links are refused, Desk writes stop. Then also remove them from Desk, Inbox, Dispatch and the GHL env lists. Inbox MCP mail is not stopped by Inbox offboarding.
 

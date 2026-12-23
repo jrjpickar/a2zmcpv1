@@ -1,3 +1,4 @@
+import { acceptsWorker, signWorker } from './worker-auth.mjs';
 import { issueAdminLink } from './admin-session.mjs';
 import { loadDirectory, slackAdmins, slackAllowed, UNLINKED_SLACK } from './users.mjs';
 import { readPrefs, savePrefs } from './person-prefs.mjs';
@@ -28,9 +29,9 @@ export function verifySlack(headers, body, secret, now = Date.now()) {
   const expected = 'v0=' + createHmac('sha256', secret).update('v0:' + stamp + ':' + body).digest('hex');
   return safeEqual(expected, signature);
 }
-// The events endpoint hands work to the background worker with this signature (no extra secret to manage).
-export const workerSignature = (secret, body) => createHmac('sha256', secret).update('a2z-slack-worker:' + body).digest('hex');
-export const verifyWorker = (secret, body, signature) => Boolean(secret) && safeEqual(workerSignature(secret, body), String(signature || ''));
+// The events endpoint hands work to the background worker with this signature (no extra secret to manage). It holds the time and lasts 5 minutes.
+export const workerSignature = (secret, body, now) => signWorker(secret, 'slack', body, now);
+export const verifyWorker = (secret, body, signature, now) => acceptsWorker(secret, 'slack', body, signature, now);
 
 export async function slackApi(token, method, payload, fetchImpl = fetch) {
   const response = await fetchImpl('https://slack.com/api/' + method, {

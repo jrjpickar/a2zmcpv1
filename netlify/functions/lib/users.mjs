@@ -28,6 +28,14 @@ export const slackOn = user => Boolean(user?.active && user.slackUserId && !user
 // Company numbers for a Slack sender: the same grant as opening the app. People an admin has not saved in the editor yet keep what they had.
 export const seesNumbers = person => !person || !person.accessManaged || canOpenApp(person);
 
+// brain_snapshot for one person (read only). An admin turns it on in People. Also a role, for the same reason as slack-off.
+export const BRAIN = 'brain';
+
+// What the directory lets a person do right now. Same rule as the dashboard sign-in: the env lists count until an admin saves the person.
+const listed = (value, id) => Boolean(id) && String(value || '').split(',').map(item => item.trim()).includes(id);
+export const currentAccess = (person, env) => Object.fromEntries([['admin', env.GHL_MARKETPLACE_ADMIN_USERS], ['mailbox', env.GHL_MARKETPLACE_MAIL_USERS]]
+  .map(([role, value]) => [role, person.roles.includes(role) || (!person.accessManaged && listed(value, person.ghlUserId))]));
+
 export function newUid(bytes = randomBytes(10)) {
   return 'u_' + [...bytes.subarray(0, 10)].map(byte => BASE32[byte & 31]).join('');
 }
@@ -124,12 +132,13 @@ export function initialUsers(env, existing = usersFromEnv(env)) {
   return parseUsers(people);
 }
 
-export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false } = {}) {
+// fresh: read the store now, not the copy of a few seconds ago. For checks that must see a person turned off at once.
+export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false, fresh = false } = {}) {
   const signature = env.A2Z_USERS || '';
   const previous = caches.get(env);
   const matches = previous?.signature === signature && previous.hasStore === Boolean(openStore);
   if (matches && previous.until > now && previous.error && strict) throw previous.error;
-  if (matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
+  if (!fresh && matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
   if (matches && previous.pending && (!strict || previous.strict)) return previous.pending;
   const entry = { signature, hasStore: Boolean(openStore), strict, verified: true };
   entry.pending = (async () => {

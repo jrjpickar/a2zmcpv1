@@ -15,6 +15,9 @@ export default async (request, context = {}) => {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
   const access = (await verifiedDashboardAccess(request, env, context.openStore));
   if (!access) return json({ error: 'Dashboard key required' }, 401);
+  // A browser names the page that sent a write. Another site's page is refused. A script sends no Origin and needs the key.
+  const origin = request.headers.get('origin');
+  if (request.method !== 'GET' && origin && origin !== new URL(request.url).origin) return json({ error: 'Origin rejected.' }, 403);
   try {
     const text = await request.text();
     if (text.length > 4000) return json({ error: 'Payload too large' }, 413);

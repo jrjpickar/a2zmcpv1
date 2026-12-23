@@ -129,7 +129,9 @@ test('Groq summaries keep the mailbox page bounded and handle retries without lo
   await assert.rejects(run, error => error.retryAfter === 9);
   await assert.rejects(run, /Incomplete summary/);
   const result = await run();
-  assert.deepEqual(result, { summarized: 1, summary: 'Confirm crew availability.', nextCursor: '42:9' });
+  const { hidden, ...summary } = result;
+  assert.deepEqual(summary, { summarized: 1, summary: 'Confirm crew availability.', nextCursor: '42:9' });
+  assert.equal(hidden.total, 0);
   assert.deepEqual(await run(), result);
   assert.equal(completions, 3);
 });

@@ -1,7 +1,8 @@
 // Donut app updates. The server only offers signed releases; it never reaches a user's computer.
 // A release is a payload (exact JSON text) signed off this server with Ed25519. Donut holds the public keys, checks the
 // signature over the payload text, and trusts nothing else in a reply. So this server, or anyone who gets into it, cannot
-// make Donut run its own file. Files are kept in 4 MB parts, which fits Netlify's reply limit and lets a download resume.
+// make Donut run its own file. There is one release channel: every release is published as stable and offered to everyone.
+// Files are kept in 4 MB parts, which fits Netlify's reply limit and lets a download resume.
 import { sign, verify } from 'node:crypto';
 import { ExposedError } from './http.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
@@ -9,6 +10,7 @@ import { update } from './jarvis-memory.mjs';
 
 export const APP_ID = 'com.localcareprops.donut';
 export const PLATFORMS = ['darwin-x64', 'darwin-arm64', 'win32-x64'];
+// 'beta' stays readable: old signed releases and old clients still say it. Nothing new can be published as beta.
 export const CHANNELS = ['stable', 'beta'];
 export const PART_SIZE = 4_000_000;
 const MAX_SIZE = 600_000_000, MAX_RELEASES = 200;
@@ -87,7 +89,8 @@ export async function listReleases(store) {
   return entries.map(entry => ({ ...parsePayload(entry.payload), payload: entry.payload, signature: entry.signature, withdrawnAt: entry.withdrawnAt ?? null }));
 }
 
-// Beta also gets stable releases, whichever build is newer.
+// The newest live release this client can accept. A client that says stable (or nothing) rejects a payload signed as beta, so it is
+// never handed one of the old beta releases. A client that says beta accepts both. Every new release is stable, so both get the same one.
 export const latestRelease = (releases, { platform, channel }) => releases
   .filter(r => r.platform === platform && !r.withdrawnAt && (r.channel === 'stable' || channel === 'beta'))
   .sort((a, b) => b.build - a.build || (a.channel === 'stable' ? -1 : 1))[0] ?? null;
@@ -99,6 +102,7 @@ export async function putPart(store, files, { sha256, part, bytes }) {
 
 export async function publishRelease(store, files, { payload, signature }) {
   const r = parsePayload(payload);
+  if (r.channel !== 'stable') throw new RangeError('There is one release channel now. Run prepare again; it signs the release as stable.');
   if (typeof signature !== 'string' || Buffer.from(signature, 'base64').length !== 64) throw new RangeError('The signature is missing.');
   const parts = [...Array(partCount(r.size)).keys()];
   for (let i = 0; i < parts.length; i += 8) {
@@ -108,7 +112,7 @@ export async function publishRelease(store, files, { payload, signature }) {
   await update(store, STORE_KEY, fresh, state => {
     const all = state.releases.map(entry => ({ ...parsePayload(entry.payload), withdrawnAt: entry.withdrawnAt })).filter(item => item.platform === r.platform);
     const twin = all.filter(item => same(item, r));
-    // The one allowed repeat: a beta file moves to stable unchanged.
+    // The one allowed repeat: a file published as beta before there was one channel is published again as stable, unchanged.
     const promoted = twin.length === 1 && twin[0].channel === 'beta' && r.channel === 'stable' && twin[0].sha256 === r.sha256 && twin[0].version === r.version && !twin[0].withdrawnAt;
     if (!promoted) {
       if (all.some(item => item.build >= r.build)) throw new RangeError('Build ' + r.build + ' is not newer than the builds already published for ' + r.platform + '.');
@@ -149,7 +153,7 @@ export const donutUpdateAction = {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   inputSchema: { type: 'object', additionalProperties: false, required: ['version', 'build', 'platform'], properties: {
     version: { type: 'string', maxLength: 20 }, build: { type: 'integer', minimum: 1 },
-    platform: { type: 'string', enum: PLATFORMS }, channel: { type: 'string', enum: CHANNELS } } },
+    platform: { type: 'string', enum: PLATFORMS }, channel: { type: 'string', enum: CHANNELS, description: 'What this Donut can accept. There is one release channel, so both get the same releases.' } } },
   scope: 'owner:admin', risk: 'read', mcp: true, chatOnly: true, ownerOnly: true, enabled: () => true,
   granted: (_env, { user } = {}) => updateAccess(user),
   run: async ({ version, build, platform, channel = 'stable' }, { env, openStore, user }) => {
@@ -159,7 +163,7 @@ export const donutUpdateAction = {
     try { releases = await listReleases(await (openStore || (() => openJarvisStore(env)))()); }
     catch { throw new ExposedError('Donut release data could not be read. Try again later.'); }
     const latest = latestRelease(releases, { platform, channel });
-    if (!latest) throw new ExposedError('No Donut release is published for ' + platform + ' (' + channel + ').');
+    if (!latest) throw new ExposedError('No Donut release is published for ' + platform + '.');
     const { payload, signature, withdrawnAt: _, ...release } = latest;
     return { updateAvailable: latest.build > build, belowMinimum: compareVersions(version, latest.minimumVersion) < 0,
       currentWithdrawn: releases.some(r => same(r, { platform, build }) && r.withdrawnAt), latest: release,

@@ -45,7 +45,7 @@ test('server: /health, bearer auth on /mcp, Streamable HTTP JSON responses, no t
   assert.equal(init.result.serverInfo.name, 'a2z-mcp');
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', method: 'notifications/initialized' }, auth)).status, 202);
   const list = await (await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, auth)).json();
-  assert.deepEqual(list.result.tools.map(tool => tool.name), ['a2z_operating_report', 'metric_history', 'whoami']);
+  assert.deepEqual(list.result.tools.map(tool => tool.name), ['a2z_operating_report', 'metric_history', 'whoami', 'memory_search', 'memory_add', 'memory_remove']);
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, {}, '/mcp/' + token)).status, 401, 'URL token is off by default');
   assert.equal((await fetch(server.base + '/')).status, 401);
   assert.ok(!server.output().includes(token));
@@ -57,6 +57,8 @@ test('server: optional URL token form when MCP_URL_TOKEN=on', async t => {
   const list = await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, {}, '/mcp/' + token);
   assert.equal(list.status, 200);
   assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, {}, '/mcp/wrong-token-0123456789')).status, 401);
+  for (let i = 0; i < 30; i++) await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, {}, '/mcp/wrong-token-number-' + i);
+  assert.equal((await rpc(server.base, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, {}, '/mcp/' + token)).status, 429, 'key guessing in the address is limited too');
   await new Promise(r => setTimeout(r, 100));
   assert.ok(!server.output().includes(token), 'token URLs are masked in logs');
   assert.match(server.output(), /\/mcp\/\*\*\*/);

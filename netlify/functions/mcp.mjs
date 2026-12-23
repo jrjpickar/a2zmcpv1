@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
 import { authorized, json } from './lib/http.mjs';
 import { donutKey } from './lib/dashboard-auth.mjs';
 import { keyAuth } from './lib/user-keys.mjs';
@@ -26,6 +27,7 @@ const expired = (expires, now) => {
   const at = Date.parse(typeof expires === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(expires) ? expires + 'T23:59:59.999Z' : expires);
   return !Number.isFinite(at) || at < now; // an unreadable date fails closed
 };
+export const bearer = request => /^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
 export function scopesFor(request, env, now = Date.now()) {
   if (authorized(request, env.MCP_KEY, 'authorization')) return { scopes: Object.assign(new Set(['*']), { caller: 'key' }), user: { id: 'admin-key', display: null, role: null, ghlUserId: null } };
   // DONUT_KEY (owner key, 32+ hex) as the bearer: every tool, and the Jose Desk tools act as ESTIMATING_DASHBOARD_USER_ID,
@@ -92,9 +94,12 @@ const auditLine = line => console.log(JSON.stringify(line));
 export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine, now = Date.now } = {}) => {
   const origin = request.headers.get('origin');
   if (origin && origin !== new URL(request.url).origin && !String(env.MCP_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).includes(origin)) return json({ error: 'Origin rejected' }, 403);
+  const tooMany = () => json({ error: 'Too many wrong keys. Try again in a minute.' }, 429, { 'Retry-After': '60' });
+  if (guessingBlocked(request)) return tooMany();
   // Env keys and tokens first (no storage). Then an admin-made per-person key (a2z_...), which lives in the store and follows the user directory.
   const auth = scopesFor(request, env) || await keyAuth(request, { env, openStore: openStore || (() => openJarvisStore(env)) });
   if (!auth) {
+    wrongKey(request, bearer(request));
     return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
   }
   const { scopes, user } = auth;
@@ -119,7 +124,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     if (!msg || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || !validId ||
         (msg.params !== undefined && (!msg.params || typeof msg.params !== 'object' || Array.isArray(msg.params)))) return fail(-32600, 'Invalid request', 400);
     if (msg.id === undefined) return new Response(null, { status: 202 });
-    // Owner-only tools need the owner key. A tool with granted() also opens to the people it names (brain_snapshot, BRAIN_SNAPSHOT_USERS).
+    // Owner-only tools need the owner key. A tool with granted() also opens to the people it names (brain_snapshot: People or BRAIN_SNAPSHOT_USERS).
     const who = { user, person: scopes.person, caller: scopes.caller };
     const grantedTo = entry => typeof entry.granted === 'function' && entry.granted(env, who) === true;
     const permitted = entry => !entry.ownerOnly ? allowed(entry, scopes) : scopes.owner === true ? allowed(entry, scopes) : grantedTo(entry);

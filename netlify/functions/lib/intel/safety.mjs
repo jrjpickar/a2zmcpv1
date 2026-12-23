@@ -10,6 +10,8 @@ const secretPatterns = [
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, /\bgithub_pat_[A-Za-z0-9_]{30,}\b/g, // GitHub
   /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT (Supabase service keys)
+  /\ba2z_[A-Za-z0-9_-]{30,}/g, // our own MCP keys
+  /\bpit-[0-9a-f-]{30,}/gi, // HighLevel private integration token
   /\btvly-[A-Za-z0-9_-]{16,}\b/g, // Tavily
   /\b1\/\/[0-9A-Za-z_-]{30,}\b/g, // Google OAuth refresh token
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,

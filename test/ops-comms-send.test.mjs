@@ -7,7 +7,7 @@ import mcp from '../netlify/functions/mcp.mjs';
 import { actions, ROLES, SCOPES } from '../netlify/functions/lib/actions.mjs';
 import { setCoreClientForTests } from '../netlify/functions/lib/core-store.mjs';
 import { mapBids, mapChangeOrders, mapDispatchJobs } from '../netlify/functions/lib/ops-read.mjs';
-import { callOutcome, mapEvent, opsSlackFeed, slackAllowlist } from '../netlify/functions/lib/ops-comms.mjs';
+import { callOutcome, mapEvent, opsConversations, opsSlackFeed, slackAllowlist } from '../netlify/functions/lib/ops-comms.mjs';
 import { smsSend, tenDigits } from '../netlify/functions/lib/ops-send.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -67,10 +67,10 @@ test('new scopes: sms for every role, slack write for every role but viewer, no 
     for (const scope of ['mail:read', 'mail:draft', 'desk:write']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
   }
   for (const role of ['viewer', 'dispatcher', 'estimator']) for (const scope of ['ops:slack:read', 'ops:conv:read']) assert.ok(!ROLES[role].includes(scope), role + ' must not hold ' + scope);
-  assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write']);
-  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read']);
-  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read']);
-  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write']);
+  assert.deepEqual(ROLES.viewer, ['report:read', 'ops:read', 'ops:sms:write', 'memory:read']);
+  assert.deepEqual(ROLES.dispatcher, ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
+  assert.deepEqual(ROLES.estimator, ['report:read', 'core:read', 'desk:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
+  assert.deepEqual(ROLES.comms, ['ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write']);
   assert.deepEqual(ROLES.admin, SCOPES);
   assert.deepEqual(await list(T.old, sendEnv), ['a2z_operating_report', 'metric_history', 'whoami']);
   assert.ok((await list(KEY, baseEnv)).includes('whoami'));
@@ -279,6 +279,47 @@ test('ops_conversations: a failed thread read is an error, not a shorter list; s
   assert.equal((await call(T.adm, 'ops_conversations', { limit: 0 }, { env: commsEnv, fetchImpl: ghlConv() })).result.isError, true);
 });
 
+// A GHL that applies the documented assignedTo search parameter (or, with ignoreFilter, does not).
+const ghlAssigned = ({ users = true, ignoreFilter = false, searchStatus = 200, messageStatus = 200, seen = [] } = {}) => async url => {
+  const target = new URL(url); seen.push(target.pathname + target.search);
+  const rows = [{ id: 'a1', fullName: 'One Sample', assignedTo: 'ghl-comms' }, { id: 'a2', fullName: 'Two Sample', assignedTo: 'ghl-other' }, { id: 'a3', fullName: 'Three Sample', assignedTo: null }, { id: 'a4', fullName: 'Four Sample' }];
+  if (target.pathname === '/conversations/search') {
+    const want = target.searchParams.get('assignedTo');
+    return searchStatus !== 200 ? new Response('x', { status: searchStatus })
+      : Response.json({ conversations: ignoreFilter || !want ? rows : rows.filter(row => (row.assignedTo || 'unassigned') === want) });
+  }
+  if (target.pathname.endsWith('/messages')) return messageStatus !== 200 ? new Response('x', { status: messageStatus }) : Response.json({ messages: [] });
+  if (target.pathname === '/users/') return users ? Response.json({ users: [{ id: 'ghl-comms', name: 'Cam Sample', email: 'cam@example.test' }] }) : new Response('x', { status: 401 });
+  throw new Error('unexpected ' + target.pathname);
+};
+const freshEnv = () => ({ ...commsEnv, GHL_LOCATION_ID: 'loc-' + Math.random().toString(36).slice(2) }); // fresh GHL user cache
+const threadsOf = async (args, options, context = {}) => opsConversations(args, freshEnv(), { fetchImpl: ghlAssigned(options), user: { ghlUserId: 'ghl-comms' }, ...context });
+
+test('ops_conversations: assignedTo names the person, null is unassigned, and unknown is left out', async () => {
+  const { threads, assigneesResolved } = await threadsOf({});
+  assert.deepEqual(threads.map(thread => thread.assignedTo), [{ id: 'ghl-comms', display: 'Cam Sample' }, { id: 'ghl-other', display: null }, null, undefined]);
+  assert.ok(!('assignedTo' in threads[3])); assert.equal(assigneesResolved, true);
+  const nameless = await threadsOf({}, { users: false });
+  assert.deepEqual([nameless.threads.length, nameless.threads[0].assignedTo, nameless.assigneesResolved], [4, { id: 'ghl-comms', display: null }, false], 'no users.readonly: threads still come, without names');
+});
+
+test('ops_conversations: filter by a user id, me or unassigned', async () => {
+  const ids = async (args, options, context) => (await threadsOf(args, options, context)).threads.map(thread => thread.id);
+  const seen = [];
+  assert.deepEqual(await ids({ assignedTo: 'ghl-other' }, { seen }), ['a2']);
+  assert.equal(new URL('https://x' + seen[0]).searchParams.get('assignedTo'), 'ghl-other');
+  assert.deepEqual(await ids({ assignedTo: 'me' }), ['a1']);
+  assert.deepEqual(await ids({ assignedTo: 'unassigned' }), ['a3', 'a4']);
+  assert.deepEqual((await ids({ assignedTo: 'me' }, { ignoreFilter: true })).filter(id => id === 'a2' || id === 'a3'), [], "someone else's thread is never shown as a match");
+  await assert.rejects(ids({ assignedTo: 'me' }, {}, { user: { ghlUserId: null } }), /not linked/);
+  await assert.rejects(ids({ assignedTo: 'a b&c' }), /GHL user id, me or unassigned/);
+});
+
+test('ops_conversations: a refusal names the exact HighLevel scope to add', async () => {
+  await assert.rejects(threadsOf({}, { searchStatus: 401 }), error => /conversations\.readonly/.test(error.message) && !/message\.readonly/.test(error.message));
+  await assert.rejects(threadsOf({}, { messageStatus: 401 }), /conversations\/message\.readonly/);
+});
+
 test('call outcomes: missed, voicemail, no answer; unknown status stays null', () => {
   assert.equal(callOutcome('completed', 'in'), 'answered');
   assert.equal(callOutcome('no-answer', 'in'), 'missed');
@@ -415,7 +456,7 @@ test('sms_send: per-user rate limit, 6 a minute and 40 an hour; another person i
   assert.equal(other.result.structuredContent.sent, true);
 });
 
-test('sms_send: idempotencyKey makes a retry a no-op; a definite upstream failure allows a retry; a timeout does not', async () => {
+test('sms_send: idempotencyKey makes a retry a no-op; a refusal allows a retry; a timeout or server error does not', async () => {
   const sent = [];
   const store = fakeStore();
   const opts = { fetchImpl: smsFetch({ sent }), openStore: async () => store };
@@ -426,11 +467,19 @@ test('sms_send: idempotencyKey makes a retry a no-op; a definite upstream failur
   assert.equal(sent.length, 1);
   assert.equal((await sms({ idempotencyKey: 'key-0002-abcd' }, opts)).result.structuredContent.duplicate, false, 'a new key sends');
   assert.equal(sent.length, 2);
-  // GHL answers 500: nothing was sent, the key is free again
-  const failing = smsFetch({ sendStatus: 500 });
-  const store2 = fakeStore();
-  assert.equal((await sms({}, { fetchImpl: failing, openStore: async () => store2 })).result.isError, true);
-  assert.equal((await sms({}, { fetchImpl: smsFetch({ sent }), openStore: async () => store2 })).result.structuredContent.sent, true);
+  // GHL refuses with a 4xx: nothing was sent, the key is free again
+  for (const sendStatus of [400, 422, 429]) {
+    const refused = fakeStore();
+    assert.equal((await sms({}, { fetchImpl: smsFetch({ sendStatus }), openStore: async () => refused })).result.isError, true);
+    assert.equal((await sms({}, { fetchImpl: smsFetch({ sent }), openStore: async () => refused })).result.structuredContent.sent, true, String(sendStatus));
+  }
+  // 408 and 5xx: GHL may have sent it before the error, so the same key never sends again
+  for (const sendStatus of [408, 500, 502, 504]) {
+    const unclear = fakeStore(), second = [];
+    assert.match((await sms({}, { fetchImpl: smsFetch({ sendStatus }), openStore: async () => unclear })).result.content[0].text, /may or may not have been sent/);
+    const retry = (await sms({}, { fetchImpl: smsFetch({ sent: second }), openStore: async () => unclear })).result.structuredContent;
+    assert.deepEqual([retry.sent, retry.outcomeUnknown, second.length], [false, true, 0], String(sendStatus));
+  }
   // a timeout leaves the outcome unknown: the key stays, and a retry does not send a second text
   const store3 = fakeStore();
   const timedOut = async (url, init) => { if (new URL(url).pathname === '/conversations/messages') throw Object.assign(new Error('t'), { name: 'TimeoutError' }); return smsFetch()(url, init); };
