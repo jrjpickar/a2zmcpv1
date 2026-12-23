@@ -16,6 +16,7 @@ import { isEmailDraftStart, capabilityAnswer } from './jose-task.mjs';
 import { contactsFor, readDeskGuarded, routeTurn } from './jose-router.mjs';
 import { draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
+import { noteQuestion, routineAnswer, routineCommand, runRoutineCommand } from './jose-routines.mjs';
 import { createLookupCache, scopeOf } from './lookup-cache.mjs';
 import { ExposedError } from './http.mjs';
 
@@ -73,11 +74,17 @@ async function emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail
     suggestedArgs: { ...rest, ...(cc && { cc }), ...(mail.tool === 'email_create_draft' ? (replyToId ? { replyToId } : {}) : { id: randomUUID() }) } };
 }
 
-async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox, mail, conversationId }) {
+async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, ask, mailbox, mail, conversationId, routines }) {
   fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   // mailbox=false for a person: Jose's mail paths read the default mailbox, which is not theirs.
   const access = { admin: true, mailbox: mailbox !== false && Boolean(env.MCP_MAIL_TOKEN) };
   const writesOn = env.MCP_DESK_WRITE === 'on' && Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);
+  const storeOf = openStore || (() => openJarvisStore(env));
+  if (routineCommand(text)) {
+    if (!routines) return { reply: 'Routines belong to one person. Sign in with your own key to use them.' };
+    try { return await runRoutineCommand(text, { store: await storeOf(), userId: routines.userId }); }
+    catch { throw new ExposedError('I could not reach your saved routines. Try again in a moment.'); }
+  }
   const drafted = await emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail, conversationId, access });
   if (drafted) return drafted;
   if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
@@ -103,14 +110,23 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   if (!ask && (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16)) {
     throw new ExposedError('Free-form chat is not set up on this server (no approved reasoning provider). Desk lookups still work: ask about a job by address or name.');
   }
+  // The second time one person asks the same kind of question it becomes a routine, and later asks need no model (jose-routines.mjs).
+  // Trouble with routines is never shown: the question is answered the normal way.
+  const person = routines && !jobId && !route?.rewrite ? await Promise.resolve().then(storeOf).then(store => ({ store, userId: routines.userId }), () => null) : null;
+  if (person) {
+    const saved = await routineAnswer(request, { ...person, ctx: { ...routines.ctx, env, fetchImpl, openStore, signal }, canBuild: reasoningProviders(env).some(([name]) => name === 'groq') }).catch(() => null);
+    signal.throwIfAborted();
+    if (saved) return saved;
+  }
   const run = ask || (await import('./voice/brain.mjs')).askVoice;
   const result = await run({ env, signal, fetchImpl, openStore, beforeReasoning: async () => signal.throwIfAborted() }, request, [], 'mtd',
     { source: route?.source, capabilities: capabilityAnswer(env, access) });
   if (!result?.answer) throw new ExposedError('Jose did not return an answer. Nothing was written.');
+  if (person) await noteQuestion(request, person).catch(() => {});
   return { reply: result.answer };
 }
 
-export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox, mail } = {}) {
+export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox, mail, routines } = {}) {
   const started = performance.now();
   let status = 'ok';
   try {
@@ -125,7 +141,7 @@ export async function joseChat(args, { env, fetchImpl, openStore, actor, caller 
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.')), timeoutMs); });
     let out;
-    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask, mailbox, mail, conversationId: { id: conversationId, open: Boolean(args.conversationId) } }), late]); }
+    try { out = await Promise.race([answer(text, { env, fetchImpl, openStore, actor, jobId: args.jobId, signal, ask, mailbox, mail, conversationId: { id: conversationId, open: Boolean(args.conversationId) }, routines }), late]); }
     catch (error) {
       if (error instanceof ExposedError || error instanceof RangeError) throw error;
       if (signal.aborted) throw new ExposedError('Jose did not answer within ' + Math.round(timeoutMs / 1000) + ' seconds. Nothing was written. Try again.');

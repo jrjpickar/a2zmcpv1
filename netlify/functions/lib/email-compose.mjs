@@ -17,13 +17,14 @@ export const composeReady = env => Boolean(env.GROQ_API_KEY?.trim() && env.MCP_M
 const oneLine = value => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 const plain = value => String(value ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/[\u2013\u2014]/g, '-').trim();
 
-async function groqJson(system, input, { env, fetchImpl, openStore, maxTokens }) {
+// One JSON answer from Groq. A failed, cut off or unreadable answer throws; it is never used in part.
+export async function groqJson(system, input, { env, fetchImpl, openStore, maxTokens, timeoutMs = 20000 }) {
   const model = groqModelName(env.GROQ_MODEL);
   const request = withBackupKeys(fetchImpl, { env, openStore: openStore || (() => openJarvisStore(env)) });
   let response;
   try {
     response = await request('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
       headers: { Authorization: 'Bearer ' + env.GROQ_API_KEY.trim(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, temperature: 0.2, max_completion_tokens: maxTokens, ...groqReasoningOptions(model), response_format: { type: 'json_object' },
         messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(input) }] }),
