@@ -132,7 +132,7 @@ export function initialUsers(env, existing = usersFromEnv(env)) {
   return parseUsers(people);
 }
 
-// fresh: read the store now, not the copy of up to a minute ago. For checks that must see a person turned off at once.
+// fresh: read the store now, not the copy of a few seconds ago. For checks that must see a person turned off at once.
 export async function loadDirectory({ env = process.env, openStore, now = Date.now(), strict = false, fresh = false } = {}) {
   const signature = env.A2Z_USERS || '';
   const previous = caches.get(env);

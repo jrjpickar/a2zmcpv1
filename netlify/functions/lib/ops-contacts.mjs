@@ -179,7 +179,8 @@ function writable(env, user) {
   if (!sendEnabled(env)) throw new ExposedError('Writing is off. Set MCP_SEND=on to enable it.');
   if (!user?.id) throw new ExposedError('Changing a task needs a named user.');
 }
-// A plain HTTP answer means HighLevel refused. A timeout or a broken connection leaves the outcome unknown, and says so.
+// A 4xx answer means HighLevel refused. A timeout, a broken connection, 408 or 5xx leaves the outcome unknown (it may have saved first), and says so.
+const unclear = error => { const code = status(error); return !code || code === 408 || code >= 500; };
 const writeError = (error, unknown) => (error instanceof RangeError || error instanceof ExposedError ? error
   : new ExposedError(unknown ? 'HighLevel did not answer, so the task may or may not have been saved. Look at the contact before you try again.' : fail('Task save', error, 'contacts.write').message + ' Nothing was changed.'));
 
@@ -213,7 +214,7 @@ export async function opsTaskSave(args, env, { fetchImpl = fetch, now = Date.now
     await store.setJSON(record, { state: 'saved', print, task, at: new Date(now).toISOString() }).catch(() => {});
     return { ok: true, written: true, task };
   } catch (error) {
-    const unknown = sent && !status(error);
+    const unknown = sent && unclear(error);
     if (unknown) await store.setJSON(record, { state: 'unknown', print, at: new Date(now).toISOString() }).catch(() => {});
     else await store.delete(record).catch(() => {}); // refused before or by HighLevel: the same key may be used again
     throw writeError(error, unknown);
@@ -235,5 +236,5 @@ export async function opsTaskComplete(args, env, { fetchImpl = fetch, user, any 
     sent = true;
     const saved = (await ghl('/contacts/' + encodeURIComponent(contactId) + '/tasks/' + encodeURIComponent(taskId) + '/completed', { method: 'PUT', body: { completed: args.completed } }))?.task;
     return { ok: true, written: true, task: mapTask({ ...before, completed: args.completed, ...saved }, shown) };
-  } catch (error) { throw writeError(error, sent && !status(error)); }
+  } catch (error) { throw writeError(error, sent && unclear(error)); }
 }

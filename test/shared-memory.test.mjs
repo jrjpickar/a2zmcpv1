@@ -6,7 +6,7 @@ import { createJarvisHandler } from '../netlify/functions/jarvis.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { createMarketplaceSession } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { addNote } from '../netlify/functions/lib/person-prefs.mjs';
-import { citeMemory, looksSecret, rememberRequest } from '../netlify/functions/lib/shared-memory.mjs';
+import { citeMemory, createSharedMemory, looksSecret, rememberRequest } from '../netlify/functions/lib/shared-memory.mjs';
 import { clearUsersCache } from '../netlify/functions/lib/users.mjs';
 import { createKey, revokeKey } from '../netlify/functions/lib/user-keys.mjs';
 
@@ -68,12 +68,22 @@ test('team items: everyone reads, only an administrator writes, and only the wri
   assert.deepEqual(await t.call(DONUT_KEY, 'memory_remove', { id: item.id }), { removed: true });
 });
 
+test('only the same words are one item: a near match or another alphabet is kept apart; service tokens do not share a name', async () => {
+  const t = await rig(), add = text => t.call('dana', 'memory_add', { text, scope: 'me' });
+  for (const text of ['Do not book concrete crew with Delta on Fridays', 'Do book concrete crew with Delta on Fridays', 'Ворота открыты в шесть', 'Счёт отправлен вчера']) assert.equal((await add(text)).status, 'added', text);
+  assert.equal((await add('do NOT book concrete crew with Delta on Fridays.')).status, 'merged');
+  const make = writer => createSharedMemory({ store: t.store, env: t.env, who: null, writer, rights: { team: true } });
+  const { item } = await make('token:make').add({ text: 'Trucks leave at five', scope: 'team' });
+  await assert.rejects(make().remove({ id: item.id }), /someone else/);
+  assert.deepEqual(await make('token:make').remove({ id: item.id }), { removed: true });
+});
+
 test('secrets, bad input, a revoked key and a removed person are refused', async () => {
   const t = await rig(), before = t.store.items.size;
-  for (const text of ['The gate password is hunter22', 'password: hunter2222', 'use gsk_abcdefghijklmnopqrstuvwx', 'key a2z_' + 'x'.repeat(43), 'token pit-01234567-89ab-cdef-0123-456789abcdef', 'His SSN 123-45-6789', 'card 4111 1111 1111 1111']) {
+  for (const text of ['The gate password is hunter22', 'password: hunter2222', 'use gsk_abcdefghijklmnopqrstuvwx', 'key a2z_' + 'x'.repeat(43), 'token pit-01234567-89ab-cdef-0123-456789abcdef', 'His SSN 123-45-6789', 'wifi password hunter22', 'hunter22 is the gate password', 'SSN 123456789', 'routing 121000358 account 1234567890', 'card 4111 1111 1111 1111']) {
     assert.match((await t.call('dana', 'memory_add', { text, scope: 'me' })).error, /do not store passwords/, text);
   }
-  assert.equal(looksSecret('The passcode sign at the gate was replaced'), false);
+  for (const fine of ['The passcode sign at the gate was replaced', 'the login page is slow on phones', 'The pin is hidden under the mat']) assert.equal(looksSecret(fine), false, fine);
   for (const args of [{ text: 'fine text' }, { text: 'fine text', scope: 'all' }, { text: 'x'.repeat(1201), scope: 'me' }, { text: 'fine text', scope: 'me', kind: 'nope' }, { text: 'fine text', scope: 'me', source: 'eve' }]) assert.ok((await t.call('dana', 'memory_add', args)).error);
   assert.equal(t.store.items.size, before);
   await revokeKey(t.store, t.keys.eve.id);
@@ -120,7 +130,7 @@ test('"remember ..." in jose_chat writes nothing and hands over the memory_add c
   const shared = await say(MCP_KEY, 'remember that trucks leave at five');
   assert.match(shared.reply || shared.error, /does not name a person|not linked/); assert.equal(shared.suggestedTool, undefined);
   assert.equal(rememberRequest('remember when we won Oak St?'), null);
-  assert.deepEqual(rememberRequest('Remember trucks leave at five for everyone.'), { text: 'trucks leave at five', scope: 'team' });
+  assert.deepEqual(rememberRequest('Remember I need to buy chairs for the office'), { text: 'I need to buy chairs for the office', scope: 'me' });
   assert.equal(citeMemory('Yes [M9].', []).text, 'Yes.');
 });
 
@@ -133,7 +143,8 @@ test('dashboard and Slack chat with Jose read the same memory', async () => {
   const env = { ...t.env, DASHBOARD_KEY: 'test-dashboard-key-0123456789', GHL_APP_SHARED_SECRET: 'fixture-app-secret', GHL_SESSION_SECRET: 'fixture-session-secret-0123456789abcdef', GHL_MARKETPLACE_COMPANY_ID: 'co', GHL_LOCATION_ID: 'loc' };
   const handler = createJarvisHandler({ env, fetchImpl: t.fetchImpl, openStore: async () => t.store, readSystems: async () => ({}) });
   const ask = async userId => { const from = t.prompts.length; const response = await handler(new Request('https://ops.test/api/jarvis', { method: 'POST', headers: { origin: 'https://ops.test', 'content-type': 'application/json', 'x-a2z-session': createMarketplaceSession({ userId, companyId: 'co', activeLocation: 'loc' }, env).token },
-    body: JSON.stringify({ role: 'main', prompt: 'where do we get the concrete saw rental' }) })); assert.equal(response.status, 200, await response.clone().text()); return JSON.stringify(t.prompts.slice(from)); };
+    body: JSON.stringify({ role: 'main', prompt: 'where do we get the concrete saw rental' }) })); assert.equal(response.status, 200, await response.clone().text()); for (const { messages } of t.prompts.slice(from)) assert.doesNotMatch(messages[0].content, /Delta Tools/, 'never in the instructions'); return JSON.stringify(t.prompts.slice(from)); };
+  for (const about of ['bills', 'rules', 'days', 'dates']) await addNote(t.store, 'u_aaaaaaaaaa', 'concrete saw rental ' + about); // notes must not push the team's item out
   const dana = await ask('g-dana'), eve = await ask('g-eve');
   assert.match(dana, /Delta Tools/); assert.match(dana, /Maple/);
   assert.match(eve, /Delta Tools/); assert.doesNotMatch(eve, /Maple/);

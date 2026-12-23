@@ -117,6 +117,19 @@ test('complete: writes only a change; the right and MCP_SEND are both needed; an
   assert.match((await t.call('dana', 'ops_task_save', args)).error, /may or may not/);
   assert.match((await t.call('dana', 'ops_task_save', args)).error, /result is not known/);
   assert.equal(t.writes().length, before + 1, 'an unknown save is never sent twice');
+  for (const code of [408, 500, 502, 504]) {
+    const g = await rig(), save = { ...args, idempotencyKey: 'key-gateway-' + code };
+    Object.assign(g.broken, { 'POST /contacts/contact-1/tasks': code, 'PUT ': code });
+    assert.match((await g.call('dana', 'ops_task_save', save)).error, /may or may not/, String(code));
+    assert.match((await g.call('dana', 'ops_task_save', save)).error, /result is not known/);
+    assert.equal(g.writes().length, 1);
+    assert.match((await g.call('dana', 'ops_task_complete', done)).error, /may or may not/);
+  }
+  const refused = await rig(), again = { ...args, idempotencyKey: 'key-refused-1' };
+  refused.broken['POST /contacts/contact-1/tasks'] = 422;
+  assert.match((await refused.call('dana', 'ops_task_save', again)).error, /Nothing was changed/);
+  delete refused.broken['POST /contacts/contact-1/tasks'];
+  assert.equal((await refused.call('dana', 'ops_task_save', again)).written, true, 'a refused save may be tried again');
   const off = await rig({ MCP_SEND: '' });
   for (const name of ['ops_task_save', 'ops_task_complete']) assert.equal((await off.call('ann', name, done)).error, 'Unknown tool');
   for (const role of ['viewer', 'dispatcher', 'estimator', 'comms']) assert.ok(!ROLES[role].includes('ops:tasks:any'));

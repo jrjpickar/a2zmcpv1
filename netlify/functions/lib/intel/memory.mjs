@@ -16,7 +16,7 @@ const DEFAULT_TTL = { task: 120, outcome: 180, research: 180, todo: 365 };
 const MAX_ITEMS = 1000;
 const key = scope => 'facts/' + scope;
 const empty = () => ({ items: [] });
-const normal = text => String(text).toLowerCase().replace(/\s+/g, ' ').replace(/[^\w ]/g, '').trim();
+const normal = text => { const plain = String(text).normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim(); return plain.replace(/[^\p{L}\p{M}\p{N}_ ]/gu, '').trim() || plain; };
 
 export function ttlDays(kind, env = process.env) {
   let overrides = {};
@@ -41,7 +41,7 @@ export function createFacts({ store, env = process.env, now = () => Date.now(), 
     return { text, kind, tags, source: clip(input.source || '', 300), ...(status ? { status } : {}) };
   }
 
-  // ownOnly: never rewrite another person's item. The same words from someone else count as a mention and leave it as it is.
+  // ownOnly: only the same words are the same item (a near match can say the opposite), and another person's item is never rewritten. The same words from someone else count as a mention and leave it as it is.
   async function add(input, { scope = 'a2z', by = 'operator', ownOnly = false } = {}) {
     checkScope(scope, env);
     const fields = clean(input);
@@ -53,7 +53,7 @@ export function createFacts({ store, env = process.env, now = () => Date.now(), 
       data.items = data.items.filter(item => live(item, now()));
       const hash = sha256(normal(fields.text)).slice(0, 24);
       const same = data.items.find(item => item.hash === hash) ||
-        data.items.find(item => item.kind === fields.kind && (!ownOnly || item.by === by) && jaccard(item.text, fields.text) >= 0.8);
+        !ownOnly && data.items.find(item => item.kind === fields.kind && jaccard(item.text, fields.text) >= 0.8);
       if (same) {
         if (ownOnly && same.by !== by) {
           same.mentions = (same.mentions || 1) + 1;

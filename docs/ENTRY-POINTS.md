@@ -29,6 +29,7 @@ A route whose secret is not set refuses. Keys are compared in constant time. No 
 | Scheduled functions | Netlify's scheduler | no public address |
 | Deploy previews (`netlify/preview-functions`) | the preview key | made-up data only; no real secret is read |
 | VM `server/index.mjs` | the same routes, plus `/login` and `/live` | will not start without `MCP_AUTH_TOKEN`; login 20 tries a minute; `/live` needs the session cookie and the same origin |
+| VM `/mcp/<key>` | `MCP_AUTH_TOKEN` in the address | only with `MCP_URL_TOKEN=on` (off by default); the server's log masks it, but a proxy or browser history can keep it |
 | VM Slack socket | Slack | outgoing connection with `SLACK_APP_TOKEN` |
 | `edge/` worker | Jose | `EDGE_KEY` bearer; reads only |
 | `jose/runtime.mjs` | the dashboard relay | `JOSE_TOKEN` bearer (32+), listens on localhost |
@@ -41,4 +42,5 @@ HighLevel sends no webhooks to this repo, so its December 2026 webhook key chang
 ## Limits
 
 - 30 different wrong keys from one address in a minute close `/mcp`, `/api/donut/release`, the admin unlock and every `x-a2z-key` check for that address until the minute ends (`lib/auth-limit.mjs`). The count is per running instance.
-- A revoked or expired personal key, or the key of a person who is turned off, is refused at the next call. Dashboard sessions of a person who is turned off can last up to 60 seconds more on another instance.
+- A revoked or expired personal key, or the key of a person who is turned off, is refused at the next call. Dashboard sessions of a person who is turned off can last up to 5 seconds more on another instance.
+- An `MCP_TOKENS` entry is a service credential. It does not follow the People list: turning a person off does not stop it. Revoke or remove the entry.

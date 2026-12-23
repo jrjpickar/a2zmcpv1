@@ -20,8 +20,14 @@ export const MAX_TEXT = 1200;
 const TEAM = 'team', NOTE = 'note:';
 const mine = id => 'me-' + createHash('sha256').update('memory-person:' + id).digest('hex').slice(0, 40);
 // "The gate password is hunter22" has no key shape, so the words are checked too.
-const SPOKEN_SECRET = /\b(?:pass(?:word|code|phrase)|login|api key|secret key|access key|pin(?: code| number)?|social security(?: number)?|ssn|card number|cvv|routing number|account number)\b[^.\n]{0,30}?(?:\bis\b|\bare\b|=|:)\s*\S+|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){15,16}\b/i;
-export const looksSecret = text => containsSecret(text) || SPOKEN_SECRET.test(String(text));
+const SPOKEN_SECRET = [
+  /\b(?:pass(?:word|code|phrase)|api key|secret key|access key|social security(?: number)?|ssn|card number|cvv|routing number|account number)\b[^.\n]{0,30}?(?:\bis\b|\bare\b|=|:)\s*\S+/i,
+  /\b(?:pass(?:word|code|phrase)|log-?in|api key|secret key|access key|pin)\b[^.\n]{0,30}?(?<![\w-])(?=[\w!@#$%^&*-]*\d)[\w!@#$%^&*-]{4,}/i, // "wifi password hunter22"
+  /(?<![\w-])(?=[\w!@#$%^&*-]*\d)[\w!@#$%^&*-]{4,}\s+(?:is|was)\b[^.\n]{0,30}?\b(?:pass(?:word|code|phrase)|log-?in|key code|pin)\b/i, // "hunter22 is the gate password"
+  /\b(?:ssn|social security|routing|account)\b\D{0,20}\d[\d -]{5,}/i,
+  /\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){15,16}\b/,
+];
+export const looksSecret = text => containsSecret(text) || SPOKEN_SECRET.some(pattern => pattern.test(String(text)));
 const REFUSED = 'I do not store passwords, keys, card or ID numbers. Nothing was saved.';
 
 // { id, uid, name } or null when the caller names no one. id is the directory uid, or the HighLevel id for a named token outside the directory.
@@ -34,10 +40,10 @@ export function memoryPerson({ user, person, owner }, directory) {
 }
 
 // who: from memoryPerson, or null. rights: { team: may write team items, owner: may remove any team item }.
-export function createSharedMemory({ store, env, who, directory = who?.directory, rights = {}, now = Date.now }) {
+export function createSharedMemory({ store, env, who, directory = who?.directory, writer, rights = {}, now = Date.now }) {
   const own = who ? mine(who.id) : null;
   const facts = createFacts({ store, env, now, scopes: [TEAM, ...(own ? [own] : [])] });
-  const by = who?.id || 'admin-key';
+  const by = who?.id || writer || 'admin-key'; // a service token writes under its own name
   const nameOf = id => (id === who?.id ? who.name : directory?.userByUid(id)?.name) || null;
   const show = item => ({ id: item.id, text: item.text, kind: item.kind, by: nameOf(item.by), source: SOURCES.includes(item.source) ? item.source : null,
     scope: item.scope === TEAM ? 'team' : 'me', updatedAt: item.updatedAt });
@@ -54,7 +60,7 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
   async function find(query, limit, options) {
     const saved = await notes(options), wanted = new Set(tokenize(query));
     const hits = await facts.search(query, { limit, scopes: saved ? undefined : [TEAM] });
-    const fromNotes = (saved || []).map(note => ({ ...note, score: tokenize(note.text).filter(word => wanted.has(word)).length })).filter(note => note.score);
+    const fromNotes = (options?.notes === false ? [] : saved || []).map(note => ({ ...note, score: tokenize(note.text).filter(word => wanted.has(word)).length })).filter(note => note.score);
     return [...hits, ...fromNotes].filter(item => !looksSecret(item.text)).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, limit);
   }
 
@@ -87,10 +93,10 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
       return guard(() => facts.remove(id, { scope: TEAM, may: item => rights.owner === true || item.by === by }));
     },
     // For Jose's answers: the few items that share real words with the question. Empty when nothing fits.
-    async recall(question, limit = 4) {
+    async recall(question, { limit = 4, notes: withNotes = true } = {}) {
       const words = new Set(tokenize(question));
       const shared = item => new Set(tokenize(item.text).filter(word => words.has(word))).size;
-      return (await find(String(question).slice(0, 300), 12, { always: false })).filter(item => shared(item) >= Math.min(2, words.size)).slice(0, limit).map(show);
+      return (await find(String(question).slice(0, 300), 12, { always: false, notes: withNotes })).filter(item => shared(item) >= Math.min(2, words.size)).slice(0, limit).map(show);
     },
   };
 }
@@ -102,7 +108,7 @@ export async function memoryFor(ctx) {
   const who = memoryPerson(ctx, directory);
   // A person key whose person is gone was already refused at the door; this is the second lock.
   if (ctx.user?.keyId && !who) throw new ExposedError('Your sign-in is no longer active.');
-  return createSharedMemory({ store: await ctx.openStore(), env: ctx.env, who, directory, rights: { team: has('memory:team'), owner: ctx.owner === true } });
+  return createSharedMemory({ store: await ctx.openStore(), env: ctx.env, who, directory, writer: ctx.user?.id && ctx.user.id !== 'admin-key' ? 'token:' + ctx.user.id : undefined, rights: { team: has('memory:team'), owner: ctx.owner === true } });
 }
 
 // Remembered text as data for a model: labelled, cleaned, and never part of the instructions.
@@ -118,14 +124,13 @@ export const memoryLine = items => 'From memory: ' + items.map(item => '"' + ite
 
 // "Remember that the gate code changed" / "remember for the team: ..." -> { text, scope } or null. A question ("remember when we...?") is not one.
 const REMEMBER = /^\s*(?:(?:hey |hi )?jose[,:\s]+)?(?:(?:please|can you|could you)[,\s]+)*(?:remember|don'?t forget|keep in mind|make a note|note)\b(?:\s+(?:this|that))?(?:\s*[,:-])?\s*/i;
-const FOR_TEAM = /^(?:for |to )?(?:the |our |my )?(?:whole |entire )?(?:team|everyone|everybody|all of us|company|office)\b(?:\s*[,:-]\s*|\s+(?:that\s+|to\s+)?)/i;
-const TEAM_END = /[,\s]+for (?:the |our |my )?(?:whole |entire )?(?:team|everyone|everybody|all of us|company|office)[.!\s]*$/i;
+// Team only when it is said first and set apart: "for the team: ...". "Buy chairs for the office" is a personal note.
+const FOR_TEAM = /^for (?:the |our |my )?(?:whole |entire )?(?:team|everyone|everybody|all of us|company|office)(?:\s*[,:-]\s*|\s+that\s+)/i;
 export function rememberRequest(message) {
   const start = REMEMBER.exec(message);
   if (!start || /\?\s*$/.test(message)) return null;
   let text = message.slice(start[0].length), scope = 'me';
-  if (/^for\s/i.test(text) && FOR_TEAM.test(text) || /^(?:for )(?:the )?team/i.test(text)) { text = text.replace(FOR_TEAM, ''); scope = 'team'; }
-  else if (TEAM_END.test(text)) { text = text.replace(TEAM_END, ''); scope = 'team'; }
+  if (FOR_TEAM.test(text)) { text = text.replace(FOR_TEAM, ''); scope = 'team'; }
   text = text.replace(/^(?:that|this)\s+/i, '').trim();
   return text.length >= 3 ? { text: text.slice(0, MAX_TEXT), scope } : null;
 }
