@@ -21,7 +21,7 @@ class HostTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         (self.root / "Microsoft/Windows/Start Menu/Programs/Startup").mkdir(parents=True)
-        self.calls, self.serve, self.funnel, self.started = [], "No serve config", "", []
+        self.calls, self.serve, self.config, self.funnel, self.started = [], "No serve config", {}, "", []
         for change in [patch.object(host, "ROOT", self.root), patch.dict(os.environ, {"APPDATA": folder.name}), patch.object(host, "tailscale", self.tailscale),
                        patch.object(host, "healthy", lambda port=0: bool(self.started)), patch.object(host.subprocess, "Popen", lambda *args, **options: self.started.append(args))]:
             change.start()
@@ -31,7 +31,7 @@ class HostTests(unittest.TestCase):
         self.calls.append(args)
         if args[:2] == ("serve", "--bg"):
             self.serve = SHARED
-        out = self.funnel if args[0] == "funnel" else self.serve if args == ("serve", "status") else ""
+        out = self.funnel if args[0] == "funnel" else self.serve if args == ("serve", "status") else json.dumps(self.config) if args == ("serve", "status", "--json") else ""
         return subprocess.CompletedProcess(args, 0, out, "")
 
     def quiet(self, action):
@@ -55,8 +55,18 @@ class HostTests(unittest.TestCase):
         self.speed(True)
         self.funnel = "https://pc.tail1.ts.net (Funnel on)"
         self.refused()
-        self.funnel, self.serve = "", "https://pc.tail1.ts.net\n|-- / proxy http://127.0.0.1:3000"
-        self.refused()
+        self.funnel = ""
+        for config in [{"TCP": {"443": {"HTTPS": True}}, "Web": {"pc.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}},
+                       {"TCP": {"443": {"TCPForward": "127.0.0.1:22"}}}]:
+            self.config = config
+            self.refused()
+
+    def test_shares_on_other_ports_and_this_voice_itself_are_no_obstacle(self):
+        self.speed(True)
+        self.config = {"TCP": {"2222": {"TCPForward": "127.0.0.1:22"}}}
+        self.quiet(host.share)
+        self.config = {"TCP": {"2222": {"TCPForward": "127.0.0.1:22"}, "443": {"HTTPS": True}}, "Web": {"pc.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8880"}}}}}
+        self.assertFalse(host.port_taken())
 
     def test_share_is_private_starts_at_sign_in_and_stop_undoes_it(self):
         self.speed(True)

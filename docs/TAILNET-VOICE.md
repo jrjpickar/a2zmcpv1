@@ -116,7 +116,7 @@ py -3.12 windows-host.py share
 py -3.12 device-key.py add andie backup
 ```
 
-`share` starts the service at sign-in and shares it with the tailnet only. It stops if Funnel is on or the PC already shares something else. `windows-host.py stop` undoes it. The PC must be signed in and awake. If a file will not load during the install (`DLL load failed`), install the Microsoft Visual C++ x64 runtime and run it again.
+`share` starts the service at sign-in and shares it with the tailnet only. It stops if Funnel is on or the PC already shares something else on port 443. Shares on other ports stay. `windows-host.py stop` undoes it. The PC must be signed in and awake. If a file will not load during the install (`DLL load failed`), install the Microsoft Visual C++ x64 runtime and run it again.
 
 A second Mac uses `install-local-mac.sh` and `setup-tailnet.sh`. It also needs the login service `com.a2z.jose.voice` and a `tts-key` file, which the installer does not make yet.
 

@@ -154,6 +154,17 @@ def run():
                 time.sleep(1)
 
 
+def port_taken():
+    """True when port 443 shares anything but this voice. Shares on other ports stay as they are."""
+    try:
+        current = json.loads(tailscale("serve", "status", "--json").stdout or "{}") or {}
+    except ValueError:
+        raise SystemExit("Tailscale gave an answer this tool does not know. Nothing was changed.")
+    web = [item for name, item in (current.get("Web") or {}).items() if name.endswith(":443")]
+    proxies = [handler.get("Proxy") for item in web for handler in (item.get("Handlers") or {}).values()]
+    return ("443" in (current.get("TCP") or {}) or bool(web)) and proxies != ["http://127.0.0.1:%d" % PORT]
+
+
 def share():
     try:
         passed = json.loads((ROOT / "speed.json").read_text())["passed"] is True
@@ -165,9 +176,8 @@ def share():
         raise SystemExit("Turn Tailscale on first. Nothing was changed.")
     if "Funnel on" in tailscale("funnel", "status").stdout:
         raise SystemExit("Funnel is on, so this computer shares something with the public internet. Turn it off first. Nothing was changed.")
-    current = tailscale("serve", "status").stdout
-    if current.strip() and "No serve config" not in current and "127.0.0.1:%d" % PORT not in current:
-        raise SystemExit("This computer already shares something else. Nothing was changed.\n" + current)
+    if port_taken():
+        raise SystemExit("This computer already shares something else on port 443. Nothing was changed.\n" + tailscale("serve", "status").stdout)
     # %USERPROFILE% keeps names with other alphabets out of the file.
     base = str(ROOT).replace(str(Path.home()), "%USERPROFILE%", 1)
     command = 'start "" "%s\\venv\\Scripts\\pythonw.exe" "%s\\service\\windows-host.py" run' % (base, base)
