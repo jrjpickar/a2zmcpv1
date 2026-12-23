@@ -4,7 +4,7 @@ import { createHash, createHmac } from 'node:crypto';
 import test from 'node:test';
 import mcp from '../netlify/functions/mcp.mjs';
 import bridge from '../netlify/functions/call-bridge.mjs';
-import { CALL_RATE, CALL_TTL, fromTwilio } from '../netlify/functions/lib/ops-call.mjs';
+import { CALL_RATE, CALL_TTL, callKey, fromTwilio, personId } from '../netlify/functions/lib/ops-call.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -32,8 +32,8 @@ function world({ lines = [line('+15035550100')], contacts = [{ id: 'c1', contact
     const out = await response.json();
     return out.error || out.result.isError ? { error: out.error?.message || out.result.content[0].text } : out.result.structuredContent;
   };
-  const ring = (token, form = {}, { sign = AUTH, now = NOON, e = env } = {}) => {
-    const url = 'https://ops.example/api/calls/bridge?c=' + token, body = new URLSearchParams({ CallSid: 'CA1', ...form });
+  const ring = (token, form = {}, { sign = AUTH, now = NOON, e = env, who = 'dan' } = {}) => {
+    const url = 'https://ops.example/api/calls/bridge?p=' + personId(who) + '&c=' + token, body = new URLSearchParams({ CallSid: 'CA1', ...form });
     const text = url + [...body.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(x => x.join('')).join('');
     return bridge(new Request(url, { method: 'POST', body: String(body), headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': createHmac('sha1', sign).update(text).digest('base64') } }), { env: e, openStore: async () => store, now });
   };
@@ -48,13 +48,14 @@ test('a call: preview calls nobody, one yes rings the staff phone, and the clien
   assert.doesNotMatch(await (await w.ring(seen.confirmToken, { Digits: '1' })).text(), /<Dial/, 'a preview alone never connects');
   const started = await w.call(T.dan, 'ops_call_start', { confirmToken: seen.confirmToken });
   assert.equal(started.status, 'ringing_you');
-  assert.deepEqual([w.calls[0].To, w.calls[0].From, w.calls[0].Url], ['+15035550177', '+15035550100', 'https://ops.example/api/calls/bridge?c=' + seen.confirmToken]);
+  assert.deepEqual([w.calls[0].To, w.calls[0].From, w.calls[0].Url], ['+15035550177', '+15035550100', 'https://ops.example/api/calls/bridge?p=' + personId('dan') + '&c=' + seen.confirmToken]);
   const ask = await (await w.ring(seen.confirmToken)).text();
-  assert.match(ask, /<Gather/); assert.doesNotMatch(ask, /<Dial|5550123/, 'a voicemail hears no full number and connects nobody');
+  assert.match(ask, /<Gather/); assert.match(ask, /\?p=[a-f0-9]{32}&amp;c=/); assert.doesNotMatch(ask, /<Dial|5550123/, 'a voicemail hears no full number and connects nobody');
   assert.doesNotMatch(await (await w.ring(seen.confirmToken, { Digits: '5' })).text(), /<Dial/);
   const joined = await (await w.ring(seen.confirmToken, { Digits: '1' })).text();
   assert.match(joined, /<Dial callerId="\+15035550100"[^>]*><Number>\+15035550123<\/Number>/); assert.doesNotMatch(joined, /record/i);
   assert.doesNotMatch(await (await w.ring(seen.confirmToken, { Digits: '1' })).text(), /<Dial/, 'connects once');
+  assert.doesNotMatch(JSON.stringify(await w.store.getWithMetadata(callKey(personId('dan')))), /555/, 'the numbers leave the store');
   assert.doesNotMatch(w.audits.join(''), /5550123|5550177/); assert.ok(!w.audits.join('').includes(seen.confirmToken));
 });
 
@@ -79,10 +80,13 @@ test('calls are refused for shared keys, viewers, strangers, opt-outs, a missing
   assert.match((await ask(KEY)).error, /signed-in person/);
   assert.ok((await ask(T.vera)).error);
   assert.match((await ask(T.dan, { to: '5035550999' })).error, /No HighLevel contact/);
-  for (const to of ['911', '+442071234567', '9005550123', '5035550123,5035550124']) assert.ok((await ask(T.dan, { to })).error, to);
+  for (const to of ['911', '+442071234567', '9005550123', '8765550123', '4165550123', '5035550123,5035550124']) assert.ok((await ask(T.dan, { to })).error, to);
   for (const off of [{ MCP_SEND: '' }, { TWILIO_AUTH_TOKEN: '' }, { URL: '' }, { URL: 'http://ops.example' }]) assert.ok((await ask(T.dan, undefined, { e: { ...env, ...off } })).error, JSON.stringify(off));
   const one = async (setup, args) => world(setup).call(T.dan, 'ops_call_preview', { to: '5035550123', ...args });
   assert.match((await one({ contacts: [{ id: 'c1', phone: '5035550123', dndSettings: { Call: { status: 'active' } } }] })).error, /opted out/);
+  assert.match((await one({ contacts: [{ id: 'c1', phone: '5035550123', dndSettings: { Call: { status: 'permanent' } } }] })).error, /opted out/);
+  assert.match((await one({ contacts: [{ id: 'c1', phone: '+44 503 555 0123' }] })).error, /No HighLevel contact/, 'a foreign number with the same ending is another person');
+  assert.match((await one({ phone: '+1 876 555 0177' })).error, /not a US number/);
   assert.match((await one({ phone: null })).error, /profile has no US phone/);
   assert.match((await one({ phone: '5035550123' })).error, /your own phone/);
   assert.match((await one({ phone: '5035550100' })).error, /A2Z number itself/);
@@ -107,7 +111,10 @@ test('the bridge answers only Twilio, and only while the call is open', async ()
   await w.call(T.dan, 'ops_call_start', { confirmToken });
   assert.equal((await w.ring(confirmToken, { Digits: '1' }, { sign: 'wrong-secret' })).status, 403);
   assert.equal((await w.ring('short')).status, 403);
-  assert.equal((await bridge(new Request('https://ops.example/api/calls/bridge?c=' + confirmToken), { env })).status, 405);
+  assert.equal((await w.ring(confirmToken, {}, { e: { ...env, URL: 'https://other.example' } })).status, 403);
+  assert.match(await (await w.ring(confirmToken)).text(), /<Gather/);
+  assert.doesNotMatch(await (await w.ring(confirmToken, { Digits: '1' }, { who: 'eli' })).text(), /<Dial/);
+  assert.equal((await bridge(new Request('https://ops.example/api/calls/bridge?p=' + personId('dan') + '&c=' + confirmToken), { env })).status, 405);
   assert.doesNotMatch(await (await w.ring(confirmToken, { Digits: '1' }, { now: NOON + CALL_TTL + 1 })).text(), /<Dial/);
   assert.doesNotMatch(await (await w.ring(confirmToken, { Digits: '1' }, { e: { ...env, MCP_SEND: '' } })).text(), /<Dial/);
   // The worked example in Twilio's own documentation.

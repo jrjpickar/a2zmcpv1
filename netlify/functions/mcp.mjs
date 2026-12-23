@@ -175,7 +175,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
           return respond({ content: [{ type: 'text', text }], structuredContent: data });
         } catch (error) {
           record(false);
-          if (signal.aborted) { outcome = 'timeout'; return toolError('Tool deadline exceeded. Try a narrower request.'); }
+          if (signal.aborted) { outcome = 'timeout'; return toolError(entry.risk === 'write' ? 'The A2Z server took too long, so this may or may not have happened. Check before you try again.' : 'Tool deadline exceeded. Try a narrower request.'); }
           const message = (error instanceof ExposedError || error instanceof RangeError) ? error.message
             : entry.chatOnly ? 'That request failed. Nothing was written.'
             : entry.scope?.startsWith('ops:') ? (entry.risk === 'write' ? 'Send failed. Nothing was sent.' : 'Ops data unavailable')

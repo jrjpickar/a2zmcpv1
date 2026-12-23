@@ -9,13 +9,22 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ExposedError, readJson, required } from './http.mjs';
 import { fail, fetchGhlUsers } from './ops-read.mjs';
-import { contactPhone, hash, inQuietHours, sendEnabled, take, tenDigits } from './ops-send.mjs';
+import { hash, inQuietHours, sendEnabled, take, tenDigits } from './ops-send.mjs';
 
 const GHL = 'https://services.leadconnectorhq.com', TWILIO = 'https://api.twilio.com/2010-04-01/Accounts/';
 export const CALL_RATE = Object.freeze({ perMinute: 3, perHour: 30 });
 export const CALL_TTL = 120000; // the yes, and the time to press 1, must be fresh
 const TOKEN = /^[\w-]{43}$/, SID = /^AC[a-f0-9]{32}$/i;
-export const callKey = token => 'ops-call/' + hash(token);
+// One record per person, replaced by their next preview, so old phone numbers do not pile up. It keeps only the hash of the token.
+export const personId = id => hash(id).slice(0, 32);
+export const callKey = id => 'ops-call/person/' + id;
+export const bridgeUrl = (site, id, token) => site + '/api/calls/bridge?p=' + id + '&c=' + token;
+// +1 is shared with Canada and the Caribbean, where a call can cost much more. Only US numbers, and no premium numbers.
+const NOT_US = new Set(('900 976 242 246 264 268 284 345 441 473 649 658 664 721 758 767 784 809 829 849 868 869 876 ' +
+  '204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 387 403 416 418 428 431 437 438 450 460 468 474 506 514 519 548 579 581 584 587 600 604 613 622 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905').split(' '));
+const callable = digits => !NOT_US.has(digits.slice(0, 3));
+// Stricter than for texts: a foreign number that only ends in the same 10 digits is another person.
+function usPhone(contact) { try { return /^\s*\+(?!1)/.test(contact?.phone || '') ? '' : tenDigits(contact?.phone); } catch { return ''; } }
 const hidden = digits => '***-***-' + digits.slice(-4);
 
 // The registered public address. Never taken from the request, so a forged Host cannot send Twilio elsewhere.
@@ -49,7 +58,7 @@ export async function opsCallPreview(args, env, { fetchImpl = fetch, now = Date.
   only(args, ['to', 'from']);
   twilio(env);
   const who = person(user), to = tenDigits(args.to);
-  if (/^(?:900|976)/.test(to)) throw new RangeError('That number cannot be called from here');
+  if (!callable(to)) throw new RangeError('That number cannot be called from here');
   const wanted = args.from === undefined ? null : '+1' + tenDigits(args.from);
   const headers = { Authorization: 'Bearer ' + required(env, 'GHL_PIT_TOKEN'), Version: '2021-07-28', Accept: 'application/json' };
   const locationId = env.GHL_LOCATION_ID?.trim() || 'QUcu2PEAxPV1sQm1GQCq';
@@ -58,11 +67,12 @@ export async function opsCallPreview(args, env, { fetchImpl = fetch, now = Date.
     fetchGhlUsers(env, fetchImpl, AbortSignal.timeout(8000)).catch(error => { throw fail('HighLevel users', error, 'users.readonly'); }),
     readJson(GHL + '/contacts/?' + new URLSearchParams({ locationId, query: to, limit: '10' }), { headers, signal: AbortSignal.timeout(8000) }, { fetchImpl }).catch(error => { throw fail('HighLevel contacts', error, 'contacts.readonly'); }),
   ]);
-  const matches = (Array.isArray(found?.contacts) ? found.contacts : []).filter(contact => contact?.id && contactPhone(contact) === to);
+  const matches = (Array.isArray(found?.contacts) ? found.contacts : []).filter(contact => contact?.id && usPhone(contact) === to);
   if (!matches.length) throw new ExposedError('No HighLevel contact has that number. Nobody was called.');
-  if (matches.some(contact => contact.dnd === true || String(contact.dndSettings?.Call?.status || '').toLowerCase() === 'active')) throw new ExposedError('That contact opted out of calls (do not disturb). Nobody was called.');
+  if (matches.some(contact => contact.dnd === true || ['active', 'permanent'].includes(String(contact.dndSettings?.Call?.status || '').toLowerCase()))) throw new ExposedError('That contact opted out of calls (do not disturb). Nobody was called.');
   let own;
   try { own = tenDigits(staff.find(row => row.id === who.ghlUserId)?.phone || ''); } catch { throw new ExposedError('Your HighLevel profile has no US phone number. Add the phone you want to be rung on, then try again.'); }
+  if (!callable(own)) throw new ExposedError('The phone in your HighLevel profile is not a US number. Nobody was called.');
   if (own === to) throw new ExposedError('That is your own phone number. Nobody was called.');
   if (!lines.length) throw new ExposedError('The A2Z Twilio account has no number that can call. Nobody was called.');
   const usual = env.A2Z_CALL_FROM?.trim(), line = wanted ? lines.find(row => row.number === wanted) : lines.find(row => row.number === usual) || (lines.length === 1 ? lines[0] : null);
@@ -70,7 +80,7 @@ export async function opsCallPreview(args, env, { fetchImpl = fetch, now = Date.
   if ('+1' + own === line.number) throw new ExposedError('Your phone in HighLevel is the A2Z number itself. Put your own phone in your HighLevel profile, then try again.');
 
   const token = randomBytes(32).toString('base64url'), names = [...new Set(matches.map(contact => String(contact.contactName || contact.name || [contact.firstName, contact.lastName].filter(Boolean).join(' ') || '').trim()).filter(Boolean))];
-  try { await (await openStore()).setJSON(callKey(token), { state: 'previewed', who: who.id, to: '+1' + to, from: line.number, own: '+1' + own, until: now + CALL_TTL }, { onlyIfNew: true }); }
+  try { await (await openStore()).setJSON(callKey(personId(who.id)), { state: 'previewed', token: hash(token), who: who.id, to: '+1' + to, from: line.number, own: '+1' + own, until: now + CALL_TTL }); }
   catch { throw new ExposedError('Calling is unavailable: state store error. Nobody was called.'); }
   return { ok: true, name: names.length === 1 ? names[0].slice(0, 120) : null, to: '+1' + to, from: line, yourPhone: hidden(own), expiresInSeconds: CALL_TTL / 1000,
     warnings: inQuietHours(env, now) ? ['It is outside normal calling hours (Pacific).'] : [], confirmToken: token,
@@ -82,14 +92,14 @@ export async function opsCallStart(args, env, { fetchImpl = fetch, now = Date.no
   const { base, headers } = twilio(env), who = person(user);
   const again = () => new ExposedError('This call was already started, or the yes is too old. Start again from the call button. Nobody was called now.');
   if (typeof args.confirmToken !== 'string' || !TOKEN.test(args.confirmToken)) throw new RangeError('confirmToken must come from ops_call_preview');
-  const key = callKey(args.confirmToken);
+  const id = personId(who.id), key = callKey(id), token = hash(args.confirmToken);
   let store, call;
   try {
     store = await openStore();
     const held = await store.getWithMetadata(key), row = held?.data;
-    if (!row || row.state !== 'previewed' || row.who !== who.id || !(row.until > now)) throw again();
-    const id = 'ops-call/rate/' + hash(who.id).slice(0, 24);
-    if (!(await take(store, id + '/m/' + Math.floor(now / 60000), CALL_RATE.perMinute)) || !(await take(store, id + '/h/' + Math.floor(now / 3600000), CALL_RATE.perHour))) {
+    if (!row || row.state !== 'previewed' || row.token !== token || row.who !== who.id || !(row.until > now)) throw again();
+    const rate = 'ops-call/rate/' + id;
+    if (!(await take(store, rate + '/m/' + Math.floor(now / 60000), CALL_RATE.perMinute)) || !(await take(store, rate + '/h/' + Math.floor(now / 3600000), CALL_RATE.perHour))) {
       throw new ExposedError('Rate limit: at most ' + CALL_RATE.perMinute + ' calls a minute and ' + CALL_RATE.perHour + ' an hour per person. Nobody was called.');
     }
     call = { ...row, state: 'started', until: now + CALL_TTL };
@@ -98,12 +108,12 @@ export async function opsCallStart(args, env, { fetchImpl = fetch, now = Date.no
     if (error instanceof ExposedError) throw error;
     throw new ExposedError('Calling is unavailable: state store error. Nobody was called.');
   }
-  note?.({ hash: hash('ops_call_start\u0000' + call.to + '\u0000' + key).slice(0, 8) });
+  note?.({ hash: hash('ops_call_start\u0000' + call.to + '\u0000' + token).slice(0, 8) });
   // From here the token is used up, whatever happens, so a retry can never place a second call.
   let response, data;
   try {
     response = await fetchImpl(base + '/Calls.json', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000), headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ To: call.own, From: call.from, Url: publicUrl(env) + '/api/calls/bridge?c=' + args.confirmToken, Method: 'POST', Timeout: '25' }) });
+      body: new URLSearchParams({ To: call.own, From: call.from, Url: bridgeUrl(publicUrl(env), id, args.confirmToken), Method: 'POST', Timeout: '25' }) });
     data = await response.json().catch(() => ({}));
   } catch { throw new ExposedError('Twilio did not confirm the call, so your phone may or may not ring. Wait a moment before you try again.'); }
   if (!response.ok) {

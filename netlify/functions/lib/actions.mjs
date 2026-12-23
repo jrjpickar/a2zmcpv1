@@ -24,6 +24,7 @@ import { reportToolMeta } from './dashboard-widget.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { opsConversationLines, opsConversationMark, opsConversations, opsSlackChannels, opsSlackFeed, slackAllowlist } from './ops-comms.mjs';
 import { slackLinkedFor } from './slack-user-tokens.mjs';
+import { callsReady, opsCallPreview, opsCallStart } from './ops-call.mjs';
 import { sendEnabled, slackPost, slackReply, smsSend } from './ops-send.mjs';
 import { opsContact, opsContactsSearch, opsTaskComplete, opsTaskSave, opsTasksList } from './ops-contacts.mjs';
 import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
@@ -31,13 +32,13 @@ import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail
 
 export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
   'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'memory:team',
-  'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:tasks:any', 'ops:conv:write'];
+  'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:tasks:any', 'ops:call:write', 'ops:conv:write'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
 // No role but admin holds mail:read, mail:draft or desk:write. On an admin-made person key the mail scopes come from the person's Mailbox
 // switch in People, not from the role (user-keys.mjs): on = both, for their own mailbox only; off = none, admin included. Every role holds ops:sms:write; every role but viewer holds ops:slack:write (usable only once that person's Slack is linked). Only admin has every scope.
-// Read marks (ops:conv:write): only roles that can read the texts.
+// Calls (ops:call:write): every role but viewer. Read marks (ops:conv:write): only roles that can read the texts.
 // Contacts and tasks: every role but viewer. ops:tasks:any (change a task assigned to someone else) is for administrators and the owner only.
-const CONTACTS = ['ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write'];
+const CONTACTS = ['ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:call:write'];
 export const ROLES = Object.freeze({
   viewer: ['report:read', 'ops:read', 'ops:sms:write', 'memory:read'],
   dispatcher: ['report:read', 'core:read', 'ops:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', ...CONTACTS],
@@ -315,8 +316,20 @@ actions.push(
     'ops:sms:write', ghlReady, (args, { env, fetchImpl, user, openStore, now, note }) => smsSend(args, env, { fetchImpl, user, openStore: openStore || (() => openJarvisStore(env)), now, note })),
 );
 
-// Read marks in HighLevel. Rules: ops-comms.mjs.
+// Calls through the A2Z Twilio account, and read marks in HighLevel. Rules: ops-call.mjs, ops-comms.mjs.
 actions.push(
+  {
+    name: 'ops_call_preview', description: 'Step 1 of a phone call to one HighLevel contact. Calls nobody. Returns the name, the A2Z number it comes from, the last digits of the phone the signed-in person is rung on, and a confirmToken for 2 minutes. With needsFrom, ask which of lines to use. Needs MCP_SEND=on.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: schema({ to: { type: 'string', maxLength: 20 }, from: { type: 'string', maxLength: 20 } }, ['to']), scope: 'ops:call:write', risk: 'read', mcp: true, chatOnly: true, enabled: callsReady,
+    run: (args, { env, fetchImpl, user, openStore, now }) => opsCallPreview(args, env, { fetchImpl, user, now, openStore: openStore || (() => openJarvisStore(env)) }),
+  },
+  {
+    name: 'ops_call_start', description: 'Step 2: place the call. Show the person who will be called and wait for their yes before EVERY call. Takes only the confirmToken from ops_call_preview, which works once. Their own phone rings first; the contact is called after they press 1. Needs MCP_SEND=on.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    inputSchema: schema({ confirmToken: { type: 'string', maxLength: 64 } }, ['confirmToken']), scope: 'ops:call:write', risk: 'write', mcp: true, enabled: callsReady,
+    run: (args, { env, fetchImpl, user, openStore, now, note }) => opsCallStart(args, env, { fetchImpl, user, now, note, openStore: openStore || (() => openJarvisStore(env)) }),
+  },
   {
     name: 'ops_conversation_mark', description: 'Mark one HighLevel conversation read (read true) or unread (read false). Everyone who shares that inbox sees the change. Sends nothing to the contact. Needs MCP_SEND=on.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

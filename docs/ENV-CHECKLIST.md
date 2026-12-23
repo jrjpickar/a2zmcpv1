@@ -138,7 +138,9 @@ Models and limits (optional; the code sets defaults and caps):
 
 ## 10. Billing and status tiles (optional)
 
-- [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (N).
+- [ ] `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` (N): account balance, and calls from Donut. See [CALLS.md](CALLS.md).
+- [ ] `A2Z_CALL_FROM` (N, optional): `+1` and 10 digits. The usual number for calls when the account has more than one.
+- [ ] `A2Z_PUBLIC_URL` (VM only): the public https address, for the Slack sign-in and calls. Netlify sets `URL` itself.
 - [ ] `NETLIFY_ACCESS_TOKEN`, `ESTIMATING_NETLIFY_SITE_ID`, `DISPATCH_NETLIFY_SITE_ID`, `LEDGER_NETLIFY_SITE_ID` (N).
 - [ ] `NETLIFY_CREDITS_REMAINING`, `NETLIFY_CREDITS_AS_OF` (N): date as `YYYY-MM-DD`.
 - [ ] `MAKE_ZONE` (e.g. `us2.make.com`), `MAKE_ORG_ID`, `MAKE_API_TOKEN` (N).
