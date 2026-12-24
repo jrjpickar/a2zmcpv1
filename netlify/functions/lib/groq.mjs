@@ -1,6 +1,8 @@
 // One Groq chat completion over aggregate metrics. No crew names, phones or contact data are sent.
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const DEFAULT_MODEL = 'openai/gpt-oss-120b';
+// Jose's second model (voice/providers.mjs). Groq counts its limits apart from the default model's.
+export const BACKUP_MODEL = 'openai/gpt-oss-20b';
 // The one place that decides the Groq model. Blank, or the retired 20b default, means 120b. Any other value set on purpose wins.
 export const groqModelName = value => { const name = value?.trim(); return !name || name === 'openai/gpt-oss-20b' ? DEFAULT_MODEL : name; };
 export function groqReasoningOptions(model) {

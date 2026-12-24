@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { groqModelName, groqReasoningOptions } from '../groq.mjs';
+import { BACKUP_MODEL, groqModelName, groqReasoningOptions } from '../groq.mjs';
 import { fault, limit } from './state.mjs';
 
 export async function readBody(request, maximum) {
@@ -65,10 +65,14 @@ export function voicePass(env, expires) {
 }
 
 export function reasoningProviders(env) {
-  // Jose speaks through Groq openai/gpt-oss-120b. VOICE_GROQ_MODEL pins Jose alone; GROQ_MODEL is shared with the mail and report summaries.
-  const groq = groqModelName(env.VOICE_GROQ_MODEL?.trim() || env.GROQ_MODEL);
+  // Jose runs on openai/gpt-oss-120b and openai/gpt-oss-20b. VOICE_GROQ_MODEL picks the first one for Jose alone and is used as written,
+  // so 20b can lead. GROQ_MODEL is shared with the mail and report summaries. Groq limits each model separately, so the second model
+  // still answers when the first is limited. VOICE_GROQ_BACKUP_MODEL names another second model, or "off" for none.
+  const groq = env.VOICE_GROQ_MODEL?.trim() || groqModelName(env.GROQ_MODEL);
+  const second = env.VOICE_GROQ_BACKUP_MODEL?.trim() || (groq === BACKUP_MODEL ? groqModelName('') : BACKUP_MODEL);
   return [
-    ['groq', env.GROQ_API_KEY, groq, 'https://api.groq.com/openai/v1/chat/completions', groqReasoningOptions(groq)],
+    ...[groq, second].filter((model, i, list) => model !== 'off' && list.indexOf(model) === i)
+      .map(model => ['groq', env.GROQ_API_KEY, model, 'https://api.groq.com/openai/v1/chat/completions', groqReasoningOptions(model)]),
     ['gemini', env.GEMINI_API_KEY, env.VOICE_GEMINI_MODEL, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {}],
     ['openrouter', env.OPENROUTER_API_KEY, env.VOICE_OPENROUTER_MODEL, 'https://openrouter.ai/api/v1/chat/completions', {}],
   ].filter(([name, key, model]) => key && model && env.VOICE_APPROVED_REASONING?.split(',').map(item => item.trim()).includes(name));
@@ -89,7 +93,7 @@ async function requestProvider(ctx, url, options, { timeoutMs } = {}) {
     const wait = Number(response.headers.get('retry-after')) * 1000;
     // A long rate limit is reported at once. Waiting it out would hold the caller in silence.
     throw Object.assign(fault(response.status === 429 ? 429 : 502, 'Voice provider unavailable.'),
-      { retryable: (response.status >= 500 || response.status === 429) && !(wait > 1500), retryMs: wait > 0 ? wait : 300 });
+      { retryable: (response.status >= 500 || response.status === 429) && !(wait > 1500), retryMs: wait > 0 ? wait : 300, waitMs: wait > 0 ? wait : 0, httpStatus: response.status });
   }
   return response;
 }
@@ -163,7 +167,7 @@ export async function transcribe(ctx, wav, modes) {
 async function streamedAnswer(response, onSentence, signal) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffered = '', answer = '', pending = '', bytes = 0, complete = false;
+  let buffered = '', answer = '', pending = '', bytes = 0, complete = false, usage = null;
   const send = async text => { if (text.trim()) await onSentence(text.trim()); };
   const frame = async value => {
     const payload = value.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
@@ -171,6 +175,7 @@ async function streamedAnswer(response, onSentence, signal) {
     if (payload === '[DONE]') { complete = true; return; }
     const data = JSON.parse(payload);
     if (data.error) throw new Error('Provider stream error');
+    usage = data.usage || data.x_groq?.usage || usage;
     const choice = data.choices?.[0];
     const text = choice?.delta?.content;
     if (typeof text === 'string') {
@@ -206,16 +211,57 @@ async function streamedAnswer(response, onSentence, signal) {
     signal.throwIfAborted();
     if (!complete || !answer.trim()) throw new Error('Incomplete provider stream');
     await send(pending);
-    return answer.trim();
+    return { answer: answer.trim(), usage };
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
 
-export async function reason(ctx, messages, { onSentence, maxTokens = 256 } = {}) {
+// A limited model rests until the provider said it may be asked again, so later turns go straight to one that can answer.
+// Per process and per configuration.
+const resting = new WeakMap();
+const restsOf = env => { if (!resting.has(env)) resting.set(env, new Map()); return resting.get(env); };
+const MAX_WAIT_MS = 6000; // a short limit is waited out inside the turn, a longer one is reported with its time
+const count = value => (Number.isFinite(value) ? value : 0);
+// Numbers only: no prompt, answer, caller or key.
+function logModel(provider, model, status, usage, response) {
+  const left = response?.headers?.get('x-ratelimit-remaining-tokens');
+  const tokens = usage && { in: count(usage.prompt_tokens), cached: count(usage.prompt_tokens_details?.cached_tokens), out: count(usage.completion_tokens) };
+  console.info(JSON.stringify({ event: 'jose_model', provider, model, status, ...tokens, ...(left && { tokensLeft: Number(left) }) }));
+  return tokens || null;
+}
+function limitFault(ms) {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  return Object.assign(fault(429, 'Jose reached the AI usage limit. Try again in ' + (seconds > 90 ? 'about ' + Math.ceil(seconds / 60) + ' minutes.' : seconds + (seconds === 1 ? ' second.' : ' seconds.'))), { retryAfter: seconds });
+}
+
+// light: a small job such as picking an address out of a sentence. It prefers the small model, which leaves the large one's limit
+// for answers, and it never waits for a limit because its caller has a fallback.
+export async function reason(ctx, messages, { onSentence, maxTokens = 256, light = false } = {}) {
   const providers = reasoningProviders(ctx.env);
   if (!providers.length) throw fault(503, 'Configure an approved voice reasoning provider.');
+  if (light) providers.sort((a, b) => Number(b[2] === BACKUP_MODEL) - Number(a[2] === BACKUP_MODEL));
+  const rests = restsOf(ctx.env);
+  const waitFor = ([name, , model]) => Math.max(0, (rests.get(name + '|' + model) || 0) - Date.now());
+  for (let waited = false; ; waited = true) {
+    const awake = providers.filter(item => !waitFor(item));
+    if (awake.length) {
+      try { return await reasonOnce(ctx, messages, awake, rests, { onSentence, maxTokens }); }
+      catch (error) { if (error.status !== 429) throw error; }
+    }
+    const ms = Math.min(...providers.map(waitFor));
+    if (waited || light || ms > MAX_WAIT_MS) throw limitFault(ms);
+    await new Promise(resolve => {
+      const done = () => { clearTimeout(timer); ctx.signal.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, ms + 50);
+      ctx.signal.addEventListener('abort', done, { once: true });
+    });
+    ctx.signal.throwIfAborted();
+  }
+}
+
+async function reasonOnce(ctx, messages, providers, rests, { onSentence, maxTokens }) {
   return tryProviders(ctx, providers.map(([provider, key, model, url, options]) => async () => {
     let delivered = false;
     const send = async text => { delivered = true; await onSentence(text); };
@@ -231,15 +277,18 @@ export async function reason(ctx, messages, { onSentence, maxTokens = 256 } = {}
         }),
       });
       if (onSentence && response.headers.get('content-type')?.includes('text/event-stream')) {
-        return { provider, answer: await streamedAnswer(response, send, ctx.signal) };
+        const { answer, usage } = await streamedAnswer(response, send, ctx.signal);
+        return { provider, model, answer, usage: logModel(provider, model, 200, usage, response) };
       }
       const data = JSON.parse(await readBody(response, 128000));
       const answer = data.choices?.[0]?.message?.content?.trim();
       if (!answer) throw new Error('Empty response');
       const bounded = answer.slice(0, 1600);
       if (onSentence) await send(bounded);
-      return { provider, answer: bounded };
+      return { provider, model, answer: bounded, usage: logModel(provider, model, 200, data.usage, response) };
     } catch (error) {
+      if (error.httpStatus) logModel(provider, model, error.httpStatus);
+      if (error.status === 429) rests.set(provider + '|' + model, Date.now() + Math.min(600000, error.waitMs || 2000));
       if (delivered) error.partialAnswer = true;
       throw error;
     }

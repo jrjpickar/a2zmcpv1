@@ -98,9 +98,10 @@ Models and limits (optional; the code sets defaults and caps):
 ## 6. AI providers
 
 - [ ] `GROQ_API_KEY` (N, VM): summaries, JARVIS and voice. `GROQ_MODEL`, `GROQ_MAX_TOKENS` are optional.
-- [ ] Groq model: `openai/gpt-oss-120b` everywhere. A blank value or the old `openai/gpt-oss-20b` in `GROQ_MODEL`, `VOICE_GROQ_MODEL`, `JARVIS_GROQ_MODEL` or `INTEL_GROQ_LARGE_MODEL` also means 120b. Any other value wins.
+- [ ] Groq model: `openai/gpt-oss-120b` everywhere. A blank value or the old `openai/gpt-oss-20b` in `GROQ_MODEL`, `JARVIS_GROQ_MODEL` or `INTEL_GROQ_LARGE_MODEL` also means 120b. Any other value wins.
 - [ ] `A2Z_VAULT_KEY` (N, VM): secret, 64 hex characters (`openssl rand -hex 32`). Seals the backup Groq keys the owner adds on the Alerts page. Same value on Netlify and the VM when they share Supabase. If it is lost or changed, saved backup keys cannot be read: remove them and add them again. Backup keys take over when Groq refuses, limits or fails the main `GROQ_API_KEY`, which must stay set. Keys from the same Groq organization share its limits, so use another organization for more capacity.
-- [ ] `VOICE_GROQ_MODEL` (N, VM): the voice model. Wins over `GROQ_MODEL`. Default `openai/gpt-oss-120b`.
+- [ ] `VOICE_GROQ_MODEL` (N, VM): Jose's first model. Wins over `GROQ_MODEL` and is used as written, so `openai/gpt-oss-20b` works here. Default `openai/gpt-oss-120b`.
+- [ ] `VOICE_GROQ_BACKUP_MODEL` (N, VM): optional. Jose's second model, asked when the first is limited or down. Default: the other one of 120b and 20b. `off` uses one model. Groq limits each model separately. The log line `jose_model` shows the model, tokens and status of each call.
 - [ ] `JARVIS_GROQ_MODEL`, `JARVIS_GROQ_BACKUP_MODEL` (N): optional. The chat default is `openai/gpt-oss-120b`; a set value wins.
 - [ ] `SLACK_REVIEW_CHANNEL` (N or VM): optional. Channel ID for the Monday call review. Unset means no post. Uses `SLACK_BOT_TOKEN`.
 - [ ] `REPORT_STALE_MS` (N, VM): optional. On Netlify, unset keeps one source's last good value for 15 minutes when that source times out. `0` turns it off.

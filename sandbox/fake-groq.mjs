@@ -16,7 +16,7 @@ export async function fixtureFetch(url, init = {}) {
       { action: 'Schedule Refresh', schedule: '0 2 * * *' }, { action: 'Trigger Immediate Update', module: 'pipelines' }],
     validation: [{ check: 'Rows exist', query: 'SELECT * FROM won_by_pipeline' }] } }, 650);
   if (/independent A2Z QC/.test(system)) return reply({ approved: true, findings: 'The view answers the request and the check proves it has rows.' }, 280);
-  const history = body.messages.length - 2;
+  const history = body.messages.length - (/operatingReport/.test(body.messages[1]?.content) ? 3 : 2);
   const prompt = user.startsWith('Metrics JSON:') ? user.split('\n\nQuestion: ').at(-1) : (JSON.parse(user).request || JSON.parse(user).question || '');
   return reply('Fixture reply ' + count + '. History turns: ' + history + '. Request: ' + String(prompt).slice(0, 80), 210);
 }

@@ -89,9 +89,10 @@ test('audio traverses local failure, Groq STT, real sample MCP, Gemini fallback,
   assert.equal(result.provider, 'gemini');
   assert.deepEqual(result.audio, { type: 'audio/mpeg', base64: 'AQID' });
   assert.deepEqual(Object.keys(result.timings), ['mcpMs', 'reasoningMs', 'sttMs', 'sttBy', 'ttsMs']);
-  assert.equal(f.calls.length, 5);
+  assert.equal(f.calls.length, 6, 'local STT, Groq STT, Groq 120b, Groq 20b, Gemini, TTS');
   const messages = JSON.parse(f.calls[3].options.body).messages;
-  const report = JSON.parse(messages.at(-1).content).operatingReport;
+  assert.deepEqual(Object.keys(JSON.parse(messages.at(-1).content)), ['question']);
+  const report = JSON.parse(messages[1].content).operatingReport;
   assert.equal(report.mode, 'sample');
   assert.ok(report.dispatchToday.bookedJobLabels.length > 0);
   assert.equal(report.dispatchToday.crew, undefined);
@@ -111,7 +112,7 @@ test('accepted turns are capped across sessions and reconnect preserves the dupl
   assert.equal((await f.call('resume', {}, first)).status, 200);
   assert.equal((await f.call('turn', turn, first)).status, 409);
   assert.equal((await f.call('turn', turn, second)).status, 429);
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 3, 'Groq 120b, Groq 20b, Gemini: one accepted turn');
 });
 
 test('interrupt aborts an in-flight model call in the same instance', async () => {

@@ -138,7 +138,8 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   }
   const run = ask || (await import('./voice/brain.mjs')).askVoice;
   const result = await run({ env, signal, fetchImpl, openStore, beforeReasoning: async () => signal.throwIfAborted() }, request, [], 'mtd',
-    { source: route?.source, capabilities: capabilityAnswer(env, access), ...(remembered.length && { remembered: memoryData(remembered), memoryRule: MEMORY_RULE }) });
+    { source: route?.source, capabilities: capabilityAnswer(env, access), ...(remembered.length && { remembered: memoryData(remembered), memoryRule: MEMORY_RULE }) })
+    .catch(error => { throw error?.status === 429 && error.retryAfter ? new ExposedError(error.message) : error; });
   if (!result?.answer) throw new ExposedError('Jose did not return an answer. Nothing was written.');
   if (person) await noteQuestion(request, person).catch(() => {});
   const cited = citeMemory(result.answer, remembered);

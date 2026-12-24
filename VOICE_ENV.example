@@ -16,8 +16,10 @@ MCP_KEY=
 VOICE_APPROVED_REASONING=
 GROQ_API_KEY=
 GROQ_MODEL=
-# Voice only. Wins over GROQ_MODEL. Blank uses openai/gpt-oss-120b.
+# Voice only. Wins over GROQ_MODEL and is used as written: openai/gpt-oss-120b or openai/gpt-oss-20b. Blank uses 120b.
 VOICE_GROQ_MODEL=openai/gpt-oss-120b
+# The second model, asked when the first is limited or down. Blank uses the other one of the two. "off" uses one model only.
+VOICE_GROQ_BACKUP_MODEL=
 GEMINI_API_KEY=
 VOICE_GEMINI_MODEL=
 OPENROUTER_API_KEY=

@@ -41,6 +41,9 @@ function period(text, previous) {
   return previous;
 }
 
+// The last exchange is kept nearly whole. Older ones only need their gist.
+const trimHistory = history => history.map((item, i) => ({ ...item, content: item.content.slice(0, i >= history.length - 2 ? 600 : 240) }));
+
 export async function askVoice(ctx, question, history, priorPreset, hints = {}) {
   // The caller has already authorized this session. This allowlisted read-only call
   // still passes through the existing MCP handler and its MCP_KEY check.
@@ -58,17 +61,21 @@ export async function askVoice(ctx, question, history, priorPreset, hints = {}) 
   const mcpMs = Math.round(performance.now() - started);
   const metrics = compact(result);
   if (result.kpis.workforce) {
-    metrics.dispatchToday = { ...metrics.workforce, bookedJobLabels: [...new Set(result.kpis.workforce.crew.map(member => member.job))].slice(0, 30) };
+    const { workforce } = metrics;
+    delete metrics.workforce; // the same numbers, sent once
+    metrics.dispatchToday = { ...workforce, bookedJobLabels: [...new Set(result.kpis.workforce.crew.map(member => member.job))].slice(0, 30) };
   }
   const reasoningStart = performance.now();
   await ctx.beforeReasoning();
   const custom = (await Promise.all([warmVoiceInstructions(ctx.env, ctx.openStore), ctx.personal])).filter(Boolean).join('\n\n');
+  // Fixed text first, then what changes per question: Groq reuses an identical start, and reused tokens do not count toward its limits.
   const rules = (hints.capabilities ? ' What you can do right now: ' + hints.capabilities : '') +
+    ' Words the caller typed or said in this call were received. Never say you received a text, Slack message or email unless a result in this conversation shows it.' +
     (hints.source === 'dispatch' ? ' The caller is asking about the dispatch board. Answer only from dispatchToday and say so if it does not hold what they asked for. Do not claim Estimating Desk results.' : '') +
-    (hints.memoryRule || '') +
-    ' Words the caller typed or said in this call were received. Never say you received a text, Slack message or email unless a result in this conversation shows it.';
-  const answer = await reason(ctx, [{ role: 'system', content: (custom ? VOICE_SYSTEM + '\n\n' + custom + '\nKeep spoken answers short.' : VOICE_SYSTEM) + rules }, ...history, {
-    role: 'user', content: JSON.stringify({ operatingReport: metrics, question, ...(hints.source ? { source: hints.source } : {}), ...(hints.remembered ? { remembered: hints.remembered } : {}) }),
+    (hints.memoryRule || '');
+  const answer = await reason(ctx, [{ role: 'system', content: (custom ? VOICE_SYSTEM + '\n\n' + custom + '\nKeep spoken answers short.' : VOICE_SYSTEM) + rules },
+    { role: 'user', content: JSON.stringify({ operatingReport: metrics }) }, ...trimHistory(history), {
+    role: 'user', content: JSON.stringify({ question, ...(hints.source ? { source: hints.source } : {}), ...(hints.remembered ? { remembered: hints.remembered } : {}) }),
   }], { onSentence: ctx.onSentence, maxTokens: /\b(detail|details|explain|longer|breakdown|step.by.step)\b/i.test(question) ? 256 : 128 });
   return { ...answer, preset, timings: { mcpMs, reasoningMs: Math.round(performance.now() - reasoningStart) } };
 }
