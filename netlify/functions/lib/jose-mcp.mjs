@@ -14,6 +14,7 @@ import { callerMailbox, isPersonCaller } from './caller-mailbox.mjs';
 import { memoryFor } from './shared-memory.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { composeReady } from './email-compose.mjs';
+import { joseToolMeta } from './jose-widget.mjs';
 
 const string = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -98,7 +99,18 @@ export const joseActions = [
     },
   },
   {
-    name: 'jose_chat',
+    name: 'jose_open',
+    description: 'Open Jose in the chat: a small window where the user talks to him directly. Use it when the user asks to open, show or talk to Jose without a question. The window is the answer, so say no more than one short line.',
+    annotations: { ...hints, openWorldHint: false }, inputSchema: schema({}), meta: joseToolMeta,
+    scope: 'desk:read', risk: 'read', mcp: true, chatOnly: true, enabled: env => deskConfigured(env) || edgeConfigured(env),
+    run: async (_args, ctx) => {
+      await operatorFor(ctx.env, ctx);
+      const first = isPersonCaller(ctx) && ctx.user?.display ? ' ' + ctx.user.display.split(/\s+/)[0] : '';
+      return { opened: true, reply: 'Hey' + first + ', this is Jose. What do you need?' };
+    },
+  },
+  {
+    name: 'jose_chat', meta: joseToolMeta,
     description: 'Talk to Jose in plain words and get his reply: job questions, awarded jobs, dispatch and the operating numbers. This is the way to chat with Jose. ' +
       'Read only: it never writes. If the message asks to change something (new lead, change order, estimate, cost sheet, proposal, stage), it is refused with a read-back, ' +
       'and the change is done with jose_desk_preview, then jose_desk_confirm after the user says confirm. ' +

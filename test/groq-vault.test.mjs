@@ -189,3 +189,30 @@ test('an edited HighLevel context is refused', () => {
   for (let i = 1; i < 256; i++) { const edited = Buffer.from(body); edited[20] ^= i; try { decryptHighLevelContext(pack(edited), secret); accepted++; } catch { /* refused */ } }
   assert.equal(accepted, 0);
 });
+
+test('Jose uses every Groq account for both models, and when all are limited he reports the shortest wait', async () => {
+  const { reason } = await import('../netlify/functions/lib/voice/providers.mjs');
+  const w = world({ VOICE_APPROVED_REASONING: 'groq' });
+  for (const [label, key] of [['One', ONE], ['Two', TWO]]) assert.ok((await w.call('owner', { action: 'add', label, key })).status < 300);
+  const asked = [], name = { [MAIN]: 'main', [ONE]: 'one', [TWO]: 'two' };
+  let answers = () => 0;
+  const fetchImpl = withBackupKeys(async (_url, init) => {
+    const account = name[new Headers(init.headers).get('authorization').slice(7)], model = JSON.parse(init.body).model.split('-').at(-1), wait = answers(account, model);
+    asked.push(account + ' ' + model);
+    return wait ? new Response('', { status: 429, headers: { 'retry-after': String(wait) } }) : Response.json({ choices: [{ message: { content: 'ok' } }] });
+  }, { env: w.env, openStore: w.openStore });
+  const ask = () => reason({ env: w.env, signal: new AbortController().signal, fetchImpl }, []);
+  answers = account => (account === 'main' ? 40 : 0);
+  assert.equal((await ask()).model, 'openai/gpt-oss-120b', 'another account keeps 120b going');
+  assert.equal((await ask()).model, 'openai/gpt-oss-120b');
+  assert.deepEqual(asked, ['main 120b', 'one 120b', 'one 120b'], 'the limited account is left alone');
+  asked.length = 0;
+  answers = (account, model) => (model === '120b' ? 40 : account === 'two' ? 0 : 40);
+  assert.equal((await ask()).model, 'openai/gpt-oss-20b');
+  assert.equal(asked.at(-1), 'two 20b');
+  resetVaultState(); asked.length = 0;
+  answers = account => ({ main: 50, one: 20, two: 90 })[account];
+  w.env = { ...w.env }; // a fresh process
+  const again = withBackupKeys(async (_url, init) => new Response('', { status: 429, headers: { 'retry-after': String(answers(name[new Headers(init.headers).get('authorization').slice(7)])) } }), { env: w.env, openStore: w.openStore });
+  await assert.rejects(reason({ env: w.env, signal: new AbortController().signal, fetchImpl: again }, []), error => error.status === 429 && error.retryAfter >= 19 && error.retryAfter <= 20);
+});

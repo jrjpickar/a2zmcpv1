@@ -8,6 +8,9 @@ import { actions, allowed, mcpTool, ROLES, SCOPES } from './lib/actions.mjs';
 import { readResource, resources } from './lib/dashboard-widget.mjs';
 import { brainResources, readBrainResource } from './lib/brain-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
+import { joseResources, readJoseResource } from './lib/jose-widget.mjs';
+import { ACCESS_PREFIX, challenge, oauthAuth, oauthReady, RESOURCE_PATH } from './lib/oauth.mjs';
+import { compact } from './lib/groq.mjs';
 import { DONUT_INSTRUCTIONS } from './lib/donut-mcp.mjs';
 import { ExposedError } from './lib/http.mjs';
 import { admit, executionDeadline, recordTool, validateArguments, waitForTool } from './lib/mcp-runtime.mjs';
@@ -88,19 +91,39 @@ async function readMessage(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+// profile "jose" (/mcp/jose): the tools a chat needs to talk to Jose, act through him and share his memory. Same scopes and checks.
+const JOSE_TOOLS = new Set(['a2z_operating_report', 'whoami', 'memory_search', 'memory_add', 'memory_remove', 'email_create_draft', 'a2z_mail_create_draft']);
+const inProfile = (entry, profile) => profile !== 'jose' || entry.name.startsWith('jose_') || JOSE_TOOLS.has(entry.name);
+// In that profile the model reads a short result. The full report still reaches the dashboard widget, in _meta, which the model does not see.
+function shape(name, args, data, profile) {
+  if (profile === 'jose' && name === 'a2z_operating_report' && !args.section && !args.summary && data?.kpis) {
+    const brief = { ...compact(data), generatedAt: data.generatedAt };
+    return { content: [{ type: 'text', text: JSON.stringify(brief) }], structuredContent: brief, _meta: { 'a2z/report': data } };
+  }
+  if (profile === 'jose' && name === 'jose_chat') {
+    const { reply, truncated, pending, ...rest } = data;
+    const extra = Object.fromEntries(Object.entries({ ...rest, ...(truncated && { truncated }) }).filter(([, value]) => value !== null && !(Array.isArray(value) && !value.length)));
+    return { content: [{ type: 'text', text: reply + '\n\n' + JSON.stringify(extra) }], structuredContent: data };
+  }
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+}
+
 // One line per tools/call: when, who, which tool, whether it worked. No arguments, results, tokens or keys.
 const auditLine = line => console.log(JSON.stringify(line));
 
-export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine, now = Date.now } = {}) => {
+export default async (request, { env = process.env, fetchImpl = fetch, openStore, audit = auditLine, now = Date.now, profile } = {}) => {
   const origin = request.headers.get('origin');
   if (origin && origin !== new URL(request.url).origin && !String(env.MCP_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).includes(origin)) return json({ error: 'Origin rejected' }, 403);
   const tooMany = () => json({ error: 'Too many wrong keys. Try again in a minute.' }, 429, { 'Retry-After': '60' });
   if (guessingBlocked(request)) return tooMany();
   // Env keys and tokens first (no storage). Then an admin-made per-person key (a2z_...), which lives in the store and follows the user directory.
-  const auth = scopesFor(request, env) || await keyAuth(request, { env, openStore: openStore || (() => openJarvisStore(env)) });
+  const stores = { env, openStore: openStore || (() => openJarvisStore(env)) };
+  const signIn = profile === 'jose' && oauthReady(env), site = new URL(request.url).origin;
+  const auth = scopesFor(request, env) || await keyAuth(request, stores) || (signIn ? await oauthAuth(bearer(request), site + RESOURCE_PATH, stores) : null);
   if (!auth) {
-    wrongKey(request, bearer(request));
-    return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
+    // An expired chat app token is normal, and many people share that app's address, so it is not counted as a guess.
+    if (!(signIn && bearer(request).startsWith(ACCESS_PREFIX))) wrongKey(request, bearer(request));
+    return json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': signIn ? challenge(site) : 'Bearer' });
   }
   const { scopes, user } = auth;
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
@@ -128,7 +151,8 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     const who = { user, person: scopes.person, caller: scopes.caller };
     const grantedTo = entry => typeof entry.granted === 'function' && entry.granted(env, who) === true;
     const permitted = entry => !entry.ownerOnly ? allowed(entry, scopes) : scopes.owner === true ? allowed(entry, scopes) : grantedTo(entry);
-    const tools = actions.filter(entry => entry.mcp && entry.enabled(env) && permitted(entry));
+    const tools = actions.filter(entry => entry.mcp && inProfile(entry, profile) && entry.enabled(env) && permitted(entry));
+    const joseView = tools.some(entry => entry.name === 'jose_open');
     const brainView = scopes.owner === true || tools.some(entry => entry.name === 'brain_snapshot');
     const version = msg.params?.protocolVersion;
     switch (msg.method) {
@@ -138,10 +162,10 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
       case 'ping': return respond({});
       case 'tools/list': return respond({ tools: tools.map(mcpTool) });
       // The dashboard widget. Open to any caller that passed authentication; it holds no data of its own.
-      case 'resources/list': return respond({ resources: [...resources(env), ...(brainView ? brainResources : [])] });
+      case 'resources/list': return respond({ resources: [...resources(env), ...(joseView ? joseResources : []), ...(brainView ? brainResources : [])] });
       case 'resources/templates/list': return respond({ resourceTemplates: [] });
       case 'resources/read': {
-        const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (brainView ? readBrainResource(msg.params.uri) : null)) : null;
+        const content = typeof msg.params?.uri === 'string' ? (readResource(msg.params.uri, env) || (joseView ? readJoseResource(msg.params.uri) : null) || (brainView ? readBrainResource(msg.params.uri) : null)) : null;
         return content ? respond({ contents: [content] }) : fail(-32002, 'Resource not found');
       }
       case 'tools/call': {
@@ -172,7 +196,7 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
           if (Buffer.byteLength(text) > 1048576) { record(false); return toolError('Result exceeds the size limit. Narrow the query.'); }
           outcome = 'ok';
           record(true);
-          return respond({ content: [{ type: 'text', text }], structuredContent: data });
+          return respond(profile ? shape(entry.name, args, data, profile) : { content: [{ type: 'text', text }], structuredContent: data });
         } catch (error) {
           record(false);
           if (signal.aborted) { outcome = 'timeout'; return toolError(entry.risk === 'write' ? 'The A2Z server took too long, so this may or may not have happened. Check before you try again.' : 'Tool deadline exceeded. Try a narrower request.'); }

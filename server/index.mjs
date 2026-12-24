@@ -72,7 +72,7 @@ const intelWorker = createIntelWorker({ env, openStore });
 routes['/api/intel'] = createIntelHandler({ env, openStore, dispatch: async body => {
   void intelWorker(JSON.parse(body)).catch(() => console.error('Intel background job failed.'));
 } });
-const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384,
+const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis': 16384, '/api/jarvis-memory': 8192, '/api/jarvis-execute': 16384, '/mcp': 16384, '/mcp/jose': 16384,
   '/api/donut/release': 4_000_000 };
 
 // Same response headers as netlify.toml.
@@ -231,7 +231,7 @@ async function handle(req, res) {
     path = '/mcp';
   }
 
-  if (path === '/mcp' && !admitMcpIngress(req, res)) return send(res, 429, JSON.stringify({ error: 'MCP request limit reached' }), { 'Content-Type': 'application/json', 'Retry-After': '5' });
+  if ((path === '/mcp' || path === '/mcp/jose') && !admitMcpIngress(req, res)) return send(res, 429, JSON.stringify({ error: 'MCP request limit reached' }), { 'Content-Type': 'application/json', 'Retry-After': '5' });
   if (path === '/api/slack/events' && env.SLACK_APP_TOKEN) return send(res, 404, '');
   const fn = routes[path];
   if (fn) {
