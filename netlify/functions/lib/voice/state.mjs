@@ -105,12 +105,21 @@ export async function update(store, key, mutate) {
   throw fault(503, 'Voice storage is busy. Try again.');
 }
 
-export async function charge(store, env, kind) {
+// Counts one call or one question against today's shared limit. When the limit is reached, each saved backup Groq key adds the same
+// amount again, so the day always has a hard end. Returns true when the main allowance is used up and the backup keys should answer.
+export async function charge(store, env, kind, countBackups = async () => 0) {
   const isTurn = kind === 'turn';
-  const maximum = isTurn ? limit(env, 'VOICE_DAILY_TURNS', 100, 10000) : limit(env, 'VOICE_DAILY_SESSIONS', 50, 2000);
-  const day = new Date().toISOString().slice(0, 10);
-  return update(store, 'quota/' + day + '/' + kind, (count = 0) => {
-    if (count >= maximum) throw fault(429, 'Daily voice usage limit reached.');
+  const normal = isTurn ? limit(env, 'VOICE_DAILY_TURNS', 100, 10000) : limit(env, 'VOICE_DAILY_SESSIONS', 50, 2000);
+  const key = 'quota/' + new Date().toISOString().slice(0, 10) + '/' + kind;
+  const add = maximum => update(store, key, (count = 0) => {
+    if (count >= maximum) throw Object.assign(fault(429, 'Daily voice usage limit reached.'), { dailyLimit: true });
     return count + 1;
   });
+  try { await add(normal); return false; }
+  catch (error) {
+    const backups = error.dailyLimit ? await countBackups() : 0;
+    if (!backups) throw error;
+    await add(normal * (1 + backups));
+    return true;
+  }
 }

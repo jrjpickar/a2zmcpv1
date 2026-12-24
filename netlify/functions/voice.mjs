@@ -146,7 +146,7 @@ function validateWav(wav) {
   }
 }
 
-async function begin(request, body, env, store, openStore, directory) {
+async function begin(request, body, env, store, openStore, directory, countBackups) {
   const launch = body.launch ? launchIdentity(env, body.launch, directory) : null;
   const identity = launch?.identity || await verifiedDashboardAccess(request, env, openStore);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
@@ -158,7 +158,7 @@ async function begin(request, body, env, store, openStore, directory) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
     if (!claim.modified) throw fault(409, launch.slackId ? 'This Slack link has already been used. Run /call-a2z again.' : 'This call link has already been used. Open Call Jose again.');
   }
-  await charge(store, env, 'session');
+  await charge(store, env, 'session', countBackups);
   const expires = Date.now() + limit(env, 'VOICE_SESSION_MINUTES', 10, 15) * 60000;
   const session = { expires, issuedAt: Date.now(), turns: [], active: null };
   if (identity.userId) {
@@ -247,7 +247,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     return { audio: null, audioChunks: sent, audioComplete: complete, ...(unspoken && { unspoken }), ttsFirstMs: firstMs };
   }
   try {
-    await charge(store, env, 'turn');
+    if (await charge(store, env, 'turn', fetchImpl.countBackups)) ctx.fetchImpl = fetchImpl = fetchImpl.backupFirst;
     await currentTurn();
     const started = performance.now();
     const transcriptionSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
@@ -488,7 +488,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       return json({ url: target + '/voice.html#launch=' + payload + '.' + signature.toString('base64url') });
     }
     store ||= stateStore(env);
-    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory);
+    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory, fetchImpl.countBackups);
     const token = request.headers.get('x-a2z-voice') || '';
     if (!issueKey.test(token)) throw invalidSession();
     const key = 'session/' + digest(token);

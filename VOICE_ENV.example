@@ -52,6 +52,7 @@ VOICE_EXTERNAL_TTS_URL=
 VOICE_EXTERNAL_TTS_KEY=
 
 # Daily counters reset at UTC midnight. Failed accepted turns also count.
+# Each saved backup Groq key adds the same amount again. Past the normal limit the backup keys answer first.
 VOICE_DAILY_SESSIONS=50
 VOICE_DAILY_TURNS=100
 VOICE_SESSION_MINUTES=10

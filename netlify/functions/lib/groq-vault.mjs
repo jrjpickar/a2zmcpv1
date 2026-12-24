@@ -110,7 +110,7 @@ const switches = status => status === 401 || status === 403 || status === 429 ||
 // The caller's own time limit still applies to all tries together. With no backup key, the first response is returned as is.
 export function withBackupKeys(fetchImpl, { env = process.env, openStore = () => openJarvisStore(env), now = Date.now } = {}) {
   if (!vaultReady(env)) return fetchImpl;
-  return async (url, init) => {
+  const wrap = backupFirst => async (url, init) => {
     let target;
     try { target = new URL(String(url)); } catch { return fetchImpl(url, init); }
     const main = env.GROQ_API_KEY?.trim();
@@ -133,15 +133,16 @@ export function withBackupKeys(fetchImpl, { env = process.env, openStore = () =>
       else if (response.status < 500) resting.set(slot(key), now() + (response.status === 429 ? rest(response) : 600000));
       return false;
     };
-    const mainFirst = awake(main);
+    let others = backupFirst ? await backups(env, openStore, now()) : null;
+    const mainFirst = !others?.length && awake(main);
     if (mainFirst && await attempt(main, init)) return response;
-    const others = await backups(env, openStore, now());
+    others ??= await backups(env, openStore, now());
     for (const key of others.filter(awake)) {
       if (init?.signal?.aborted) break;
       headers.set('authorization', 'Bearer ' + key);
       if (await attempt(key, { ...init, headers: Object.fromEntries(headers), redirect: 'error' })) return response;
     }
-    // Main was resting and no backup could answer: ask main after all.
+    // Main was resting or held back, and no backup could answer: ask main after all.
     if (!mainFirst && !init?.signal?.aborted && await attempt(main, init)) return response;
     if (response?.status === 429 && others.length) {
       // Every account is limited. Report the one that is free first, not the one that happened to be asked last.
@@ -154,4 +155,6 @@ export function withBackupKeys(fetchImpl, { env = process.env, openStore = () =>
     if (response) return response;
     throw error;
   };
+  // Past the normal daily call limits, voice.mjs uses backupFirst: the backup keys answer and the main key is the last resort.
+  return Object.assign(wrap(false), { backupFirst: wrap(true), countBackups: async () => (await backups(env, openStore, now())).length });
 }

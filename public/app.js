@@ -1184,8 +1184,10 @@ async function refresh() {
     $('auth').hidden = true;
     $('dashboard').hidden = false;
     const { mode, range } = report;
-    const dates = range.from === range.to ? range.from : range.from + ' to ' + range.to;
-    $('status').textContent = (mode === 'sample' ? 'Sample data · ' : '') + dates + ' · Pacific';
+    const day = value => new Date(value + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const dates = range.from === range.to ? day(range.from) : day(range.from) + ' to ' + day(range.to);
+    $('status').textContent = (mode === 'sample' ? 'Sample · ' : '') + dates;
+    $('status').title = range.from + ' to ' + range.to + ', Pacific time';
     $('status').dataset.state = mode === 'sample' ? 'sample' : 'live';
     alertBadge();
     select(selected, true, worker);
