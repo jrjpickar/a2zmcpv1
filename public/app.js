@@ -1596,7 +1596,15 @@ mountBehavior(behaviorPanel, authHeaders);
 
 const peoplePanel = document.createElement('section');
 peoplePanel.className = 'people';
-const people = mountPeople(peoplePanel, authHeaders, { onCount: count => adminMenu.setCount('people', count) });
+const people = mountPeople(peoplePanel, authHeaders, {
+  onCount: count => adminMenu.setCount('people', count),
+  renew: async () => {
+    if (!highlevelMode) return false;
+    highlevelSession = null;
+    await signInHighLevel();
+    return true;
+  },
+});
 
 // Owner only. The server decides who the owner is and refuses everyone else; this only hides the panel.
 const groqPanel = document.createElement('details');

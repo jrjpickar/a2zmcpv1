@@ -13,6 +13,7 @@ import { findJobs as edgeFindJobs, readTexts as edgeReadTexts } from './edge.mjs
 import { scopeOf, staleNote, wantsFresh } from './lookup-cache.mjs';
 import { deskRead } from './jose-desk-read.mjs';
 import { addressQueries, sameAddress } from './jose-task.mjs';
+import { isMailFollowUp, isMailRead, mailReadTurn } from './jose-mail-read.mjs';
 import { forgetContact, saveContact, savedContacts } from './jose-learning.mjs';
 import { capabilityAnswer, capabilities, classifyFailure, continuesDraft, emailTurn, externalMessageClaim, FAILURE_WORDS, guardCheck, guardRecord, isDispatchQuestion,
   isEmailDraftStart, isNewRequest, matchContacts, nameKey, newEmailTask, parseLookup, pickMostRecent, TASK_MS } from './jose-task.mjs';
@@ -205,14 +206,18 @@ export async function routeTurn(text, deps) {
       return { answer: removed ? 'Done. I forgot the address for ' + forget + '.' : "I don't have a saved address for " + forget + '.', task, source: 'email' };
     } catch { return { answer: "I couldn't reach my saved addresses. Try again in a moment.", task, source: 'email' }; }
   }
-  if (CAPABILITY_QUESTION.test(t) && !isEmailDraftStart(t)) return { answer: capabilityAnswer(deps.env, deps.access), task };
+  // Calls only (deps.readMail). Before the capability and draft checks: "can you read my emails?" and "the latest email from Lacy" are questions about the inbox.
+  if (deps.readMail && (isMailFollowUp(t, task) || isMailRead(t, { draftOpen: task?.action === 'draft_email' }))) return mailReadTurn(t, deps, task);
+  if (CAPABILITY_QUESTION.test(t) && !isEmailDraftStart(t)) return { answer: capabilityAnswer(deps.env, deps.access, { readMail: deps.readMail }), task };
   const external = externalMessageClaim(t);
   if (external) return externalRoute(external, t, deps, task, now);
 
   // An email task in progress keeps short answers ("to Art Jr."). A different explicit request ends it.
   const emailOpen = task?.action === 'draft_email';
   if (isEmailDraftStart(t) || (emailOpen && (!isNewRequest(t) || continuesDraft(t)))) return emailRoute(t, deps, task, now);
-  const carried = emailOpen && isNewRequest(t) ? null : task;
+  // An email list ends when the talk moves on, so "the first one" then means a job, not an email.
+  const listOpen = task?.action === 'read_email';
+  const carried = listOpen || (emailOpen && isNewRequest(t)) ? null : task;
 
   if (isDispatchQuestion(t)) return { skipDesk: true, source: 'dispatch', task: { ...(carried || {}), action: 'lookup', source: 'dispatch', updatedAt: now } };
   const parsed = parseLookup(t);
@@ -224,7 +229,7 @@ export async function routeTurn(text, deps) {
   if (!isNewRequest(t) && (parsed.contractor || parsed.person) && (deps.session?.deskContext?.joseNeedsJob || carried?.action === 'change_order')) {
     return contractorStep(t, deps, carried, now);
   }
-  return null;
+  return listOpen ? { task: null } : null;
 }
 
 // Remember what Jose is waiting for after the Desk handler answered, so a short reply lands on the right task.

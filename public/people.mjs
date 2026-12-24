@@ -45,16 +45,23 @@ const newUid = () => 'u_' + [...crypto.getRandomValues(new Uint8Array(10))].map(
 const initials = name => (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('') || '?';
 const hue = uid => 'tone-' + [...uid].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6;
 
-export function mountPeople(root, headers, { onCount = () => {} } = {}) {
-  let records = {}, permissions = {}, version = 0, slack = { people: [] }, ghl = { people: [] }, connected = null;
-  let selected = null, draft = null, filter = 'all', dirty = false, busy = false, notes = [], removed = [], prefsReady = false, turn = 0;
-
-  async function call(path, body) {
-    const response = await fetch(path, { cache: 'no-store', headers: headers(body ? { 'Content-Type': 'application/json' } : {}), ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+// Changing your own access ends your session on purpose. renew() signs in again, and the refused request (401, so nothing ran) is sent once more.
+export function peopleCall(headers, renew = async () => false, fetchImpl = (...args) => fetch(...args)) {
+  return async (path, body) => {
+    const send = () => fetchImpl(path, { cache: 'no-store', headers: headers(body ? { 'Content-Type': 'application/json' } : {}), ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    let response = await send();
+    if (response.status === 401 && await renew().catch(() => false)) response = await send();
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'That did not work (HTTP ' + response.status + ').');
     return data;
-  }
+  };
+}
+
+export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
+  let records = {}, permissions = {}, version = 0, slack = { people: [] }, ghl = { people: [] }, connected = null;
+  let selected = null, draft = null, filter = 'all', dirty = false, busy = false, notes = [], removed = [], prefsReady = false, turn = 0;
+
+  const call = peopleCall(headers, renew);
 
   // ---------- frame ----------
   const status = el('p', { className: 'people-status' });

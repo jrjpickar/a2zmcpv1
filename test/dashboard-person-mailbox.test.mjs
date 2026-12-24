@@ -260,6 +260,29 @@ test('calls: contacts and drafts use the signed-in mailbox, and a forged one cha
   assert.equal(w.calls.length, count);
 });
 
+test('calls: reading email opens only the caller\'s own mailbox, and the answer is not kept with the call', async () => {
+  const w = world();
+  const begin = async id => {
+    const { token, error } = await (await w.post(voice, '/api/voice', w.session(id), { action: 'start' })).json();
+    assert.ok(token, error);
+    return async text => (await w.post(ask, '/api/ask', { 'x-a2z-voice': token, 'x-a2z-mailbox': 'benny@example.test' }, { action: 'turn', id: randomUUID(), text, history: [], mailbox: 'benny@example.test' })).json();
+  };
+  const saved = [], write = w.options.store.setJSON;
+  w.options.store.setJSON = (key, value, ...rest) => { saved.push(structuredClone(value)); return write.call(w.options.store, key, value, ...rest); };
+  const ana = await begin('g-ana');
+  assert.deepEqual(secrets(await ana('Read me the latest email')), ['secret of ana@example.test']);
+  assert.ok(w.calls.length && w.calls.every(call => call.mailbox === 'ana@example.test' && !call.body), JSON.stringify(w.calls));
+  assert.equal(w.prompts.length, 0, 'no model saw the mail');
+  assert.ok(saved.length);
+  const kept = saved.filter(value => value.trace);
+  assert.ok(kept.length);
+  for (const value of kept) assert.doesNotMatch(JSON.stringify([value.lastAnswer, value.trace]), /secret of/);
+  // No address in HighLevel: refused with the reason, nothing opened.
+  const count = w.calls.length;
+  assert.match((await (await begin('g-cy'))('check my email')).answer, /can't read your email\..*no email/);
+  assert.equal(w.calls.length, count);
+});
+
 test('a Slack sender gets their own mailbox, and the answer stays out of channels', async () => {
   const w = world({ extra: { SLACK_BOT_TOKEN: 'xoxb-fixture', SLACK_SIGNING_SECRET: 'fixture' } });
   const said = [];

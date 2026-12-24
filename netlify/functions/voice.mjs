@@ -4,6 +4,7 @@ import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
 import { accessDirectory, donutKey, marketplaceIdentity, verifiedDashboardAccess, slackMailbox } from './lib/dashboard-auth.mjs';
 import { json } from './lib/http.mjs';
 import { signInMailbox } from './lib/caller-mailbox.mjs';
+import { isMailRead } from './lib/jose-mail-read.mjs';
 import { loadPersonText } from './lib/person-prefs.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
@@ -288,16 +289,17 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const now = Date.now();
     const openTask = session.task && now - (session.task.updatedAt || 0) < TASK_MS ? session.task : null;
     const unanswered = session.unanswered && now - session.unanswered.at < UNANSWERED_MS ? session.unanswered : null;
-    const carried = unanswered && openTask?.action !== 'draft_email' && !isEmailDraftStart(transcript) && (!isNewRequest(transcript) || continuesDraft(transcript));
+    const drafting = isEmailDraftStart(transcript) && !isMailRead(transcript);
+    const carried = unanswered && !isMailRead(transcript) && openTask?.action !== 'draft_email' && !isEmailDraftStart(transcript) && (!isNewRequest(transcript) || continuesDraft(transcript));
     if (carried) session.task = newEmailTask(now, unanswered.text);
-    if (carried || isEmailDraftStart(transcript)) await update(store, key, current => current.active === body.id ? { ...current, unanswered: { text: carried ? unanswered.text : transcript.slice(0, 300), at: now } } : current);
+    if (carried || drafting) await update(store, key, current => current.active === body.id ? { ...current, unanswered: { text: carried ? unanswered.text : transcript.slice(0, 300), at: now } } : current);
     const names = (directory?.users || []).map(person => person.name).filter(Boolean);
     const callerRepeated = repeatsCaller(transcript, session.lastHeard);
     const learn = { env, openStore };
     // Counts and a masked trace of the last few turns. Flagged turns are kept for the weekly review, the rest end with the call.
     const learned = (answer, extra = {}) => ({ unanswered: null, lastNote: extra.note || null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, extra.memory ? '[memory request]' : openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact || extra.memory ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
     const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
-      mailbox: () => signInMailbox(access, env, { directory, fetchImpl }) };
+      mailbox: () => signInMailbox(access, env, { directory, fetchImpl }), readMail: true, onWait: text => emit?.({ type: 'ack', text }) };
     const person = who.uid ? directory.userByUid(who.uid) : null;
     const memory = { openStore: async () => (openStore ? openStore() : openJarvisStore(env)), env, person, directory, admin: access.admin };
     // "Remember ..." belongs to the person. An open email or bid keeps its own words ("note: protect the floor").
@@ -320,7 +322,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       return out.result;
     };
     const confirming = Boolean(session.pending) && CONFIRM.test(transcript);
-    const desk = route?.answer !== undefined ? { answer: route.answer, routed: true }
+    const desk = route?.answer !== undefined ? { answer: route.answer, routed: true, private: Boolean(route.private) }
       : skipDesk ? null
       : lookup ? await read(lookup)
       : await joseDesk(request, (session.deskActor ?? null) === operator ? session.pending : null, {
@@ -332,7 +334,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         } : null,
       });
     if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
-    const firm = desk ? avoidRepeat(desk.answer, session.lastAnswer, transcript) : null;
+    const firm = desk && !desk.private ? avoidRepeat(desk.answer, session.lastAnswer, transcript) : null;
     if (firm?.repeated) desk.answer = firm.answer;
     if (desk?.reason) diagnostics.record('lookup_' + desk.reason, { user, source: route?.source || 'estimating', reason: desk.reason });
     if (route?.source && isNewRequest(transcript) && session.pending) diagnostics.record('task_switch', { user, source: route.source });
@@ -350,7 +352,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const storageStarted = performance.now();
       // A new request about something else sets any held preview aside, so a later "confirm" cannot confirm it by mistake.
       const aside = Boolean(route?.source) && isNewRequest(transcript);
-      const learnt = learned(desk.answer, { memory: Boolean(kept), note: kept?.note, fact: Boolean(desk.verified || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
+      const learnt = learned(desk.answer, { memory: Boolean(kept), note: kept?.note, fact: Boolean(desk.verified || desk.private || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
+      if (desk.private) learnt.lastAnswer = ''; // email text is not kept with the call
       await saveState(current => {
         const held = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
         return { ...current,
@@ -393,7 +396,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         if (sentenceAudio) sentenceAudio.push(text);
         else emit({ type: 'sentence', text });
       } } : {}),
-    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access), ...(remembered.length && { remembered, memoryRule: RECALL_RULE }) });
+    }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access, { readMail: true }), ...(remembered.length && { remembered, memoryRule: RECALL_RULE }) });
     await currentTurn();
     if (sentenceAudio) {
       emit({ type: 'answer', answer: result.answer });

@@ -195,7 +195,8 @@ export function guardRecord(task, source, query, reason, now = Date.now()) {
 
 // ---------- capabilities ----------
 // What Jose says he can do comes from what is configured and allowed, never from a fixed sentence.
-export function capabilities(env, access = {}) {
+// readMail: this surface can read email out loud (calls). Chat clients use the mailbox tools instead.
+export function capabilities(env, access = {}, { readMail = false } = {}) {
   const desk = Boolean(env.ESTIMATING_URL && env.ESTIMATING_ACTION_KEY);
   const edge = Boolean(env.EDGE_URL && env.EDGE_KEY);
   const can = {
@@ -214,12 +215,13 @@ export function capabilities(env, access = {}) {
   if (can.deskRead) list.push('look up a job in the Estimating Desk');
   else if (can.jobSearch) list.push('find a job by address');
   if (can.texts) list.push('read texts');
+  if (readMail && can.emailRead) list.push('read your email when you say check my email');
   if (can.emailDraft) list.push('save an email draft');
   if (can.dispatchReport) list.push("report today's dispatch and the operating numbers");
   return { can, list };
 }
-export function capabilityAnswer(env, access) {
-  const { list } = capabilities(env, access);
+export function capabilityAnswer(env, access, options) {
+  const { list } = capabilities(env, access, options);
   const join = list.length < 3 ? list.join(' and ') : list.slice(0, -1).join(', ') + ', and ' + list.at(-1);
   return (list.length ? 'Right now I can ' + join + '. ' : "Nothing is enabled for this sign-in. ") + "I never send email or messages myself, and I can't read Slack.";
 }
