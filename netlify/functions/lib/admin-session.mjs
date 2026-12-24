@@ -1,6 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const ttl = 30 * 60;
+// "Stay signed in". The version is part of the signed text, so a short session cannot be changed into a long one.
+const rememberTtl = 30 * 86400;
+const lifetime = version => (version === 'v3' ? rememberTtl : ttl);
 const name = '__Host-a2z-admin';
 const sign = (body, key) => createHmac('sha256', key).update('a2z-admin-session:' + body).digest('base64url');
 const equal = (a, b) => a?.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -40,20 +43,22 @@ export async function redeemAdminLink(store, key, token, allowed, signingKey = (
   return newAdminSession(signingKey(user), user);
 }
 
-export function newAdminSession(key, slackUserId) {
-  const issuedAt = Date.now();
-  const body = 'v2.' + issuedAt + '.' + randomBytes(16).toString('base64url') + '.' + (slackUserId || 'key');
-  return cookie(body + '.' + sign(body, key), ttl);
+export function newAdminSession(key, slackUserId, remember = false) {
+  const issuedAt = Date.now(), version = remember ? 'v3' : 'v2';
+  const body = version + '.' + issuedAt + '.' + randomBytes(16).toString('base64url') + '.' + (slackUserId || 'key');
+  return cookie(body + '.' + sign(body, key), lifetime(version));
 }
 
 export const clearAdminSession = () => cookie('', 0);
 
 export function adminSessionIdentity(request, key) {
   const value = request.headers.get('cookie')?.split(/;\s*/).find(part => part.startsWith(name + '='))?.slice(name.length + 1);
-  const match = /^v2\.(\d{13})\.([A-Za-z0-9_-]{22})\.([UW][A-Z0-9]{2,20}|key)\.([A-Za-z0-9_-]{43})$/.exec(value || '');
-  if (!match || Number(match[1]) + ttl * 1000 <= Date.now()) return null;
-  const body = 'v2.' + match[1] + '.' + match[2] + '.' + match[3];
-  return equal(match[4], sign(body, key)) ? { slackUserId: match[3] === 'key' ? undefined : match[3], issuedAt: Number(match[1]) } : null;
+  const match = /^(v[23])\.(\d{13})\.([A-Za-z0-9_-]{22})\.([UW][A-Z0-9]{2,20}|key)\.([A-Za-z0-9_-]{43})$/.exec(value || '');
+  if (!match) return null;
+  const [, version, issuedAt, nonce, who, signature] = match;
+  if (Number(issuedAt) + lifetime(version) * 1000 <= Date.now()) return null;
+  return equal(signature, sign([version, issuedAt, nonce, who].join('.'), key))
+    ? { slackUserId: who === 'key' ? undefined : who, issuedAt: Number(issuedAt), remembered: version === 'v3' } : null;
 }
 
 export function slackAdminUsers(env) {

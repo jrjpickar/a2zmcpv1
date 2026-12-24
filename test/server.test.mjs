@@ -90,6 +90,24 @@ test('dashboard login issues a secure session and protects the dashboard and API
   assert.equal((await fetch(server.base + '/api/alerts', { method: 'POST', headers: { ...headers, origin: 'https://different.example' } })).status, 403);
 });
 
+test('private server: stay signed in lasts 30 days, sign out ends it, and the app files load without a sign-in', async t => {
+  const key = 'dashboard-test-key-0123456789';
+  const server = await start({ DASHBOARD_KEY: key });
+  t.after(server.stop);
+  const headers = { 'x-forwarded-proto': 'https', origin: server.base.replace('http:', 'https:') };
+  const login = body => fetch(server.base + '/login', { method: 'POST', redirect: 'manual', headers, body: new URLSearchParams(body) });
+  assert.match((await login({ key })).headers.get('set-cookie'), /Max-Age=28800;/);
+  assert.match((await login({ key, remember: '1' })).headers.get('set-cookie'), /Max-Age=2592000;/);
+  assert.equal((await login({ key: 'wrong', remember: '1' })).status, 401);
+  const out = await fetch(server.base + '/logout', { method: 'POST', headers });
+  assert.equal(out.status, 204);
+  assert.match(out.headers.get('set-cookie'), /^__Host-a2z-session=; Max-Age=0;/);
+  assert.equal((await fetch(server.base + '/logout', { method: 'POST', headers: { ...headers, origin: 'https://other.example' } })).status, 403);
+  const manifest = await fetch(server.base + '/app.webmanifest', { headers });
+  assert.equal(manifest.headers.get('content-type'), 'application/manifest+json');
+  for (const icon of (await manifest.json()).icons) assert.equal((await fetch(server.base + icon.src, { headers })).headers.get('content-type'), 'image/png');
+});
+
 test('mail WebSocket requires a same-origin dashboard session and delivers a snapshot', async t => {
   const { WebSocket } = await import('ws');
   const key = 'dashboard-test-key-0123456789';

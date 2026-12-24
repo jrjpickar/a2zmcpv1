@@ -2,10 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#101311">
   <title>A2Z Operations</title>
+  <link rel="manifest" href="/app.webmanifest">
+  <link rel="icon" href="/app-icon-192.png">
+  <link rel="apple-touch-icon" href="/app-icon-180.png">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
   <link rel="stylesheet" href="/voice.css">
@@ -21,6 +24,8 @@
       <a href="#settings" id="nav-settings" hidden>Admin <span id="alert-count" class="count" hidden></span></a>
       <a href="#health" id="nav-health">Diagnostics <span id="health-count" class="count" hidden></span></a>
       <a href="#jarvis" id="nav-jarvis">Jose</a>
+      <button type="button" id="stay" hidden>Stay signed in</button>
+      <button type="button" id="signout" hidden>Sign out</button>
     </nav>
     <p id="status" class="pill" role="status">Connecting…</p>
     <form id="controls">
@@ -31,7 +36,7 @@
   </header>
   <section id="auth" class="surface access" hidden>
     <p id="preview-access" hidden></p>
-    <form id="signin"><label for="key">Dashboard access key</label><input id="key" type="password" autocomplete="current-password" required><button type="submit">Unlock</button></form>
+    <form id="signin"><label for="key">Dashboard access key</label><input id="key" type="password" autocomplete="current-password" required><button type="submit">Unlock</button><label class="stay"><input id="remember" type="checkbox"> Stay signed in on this device for 30 days</label></form>
   </section>
   <main id="dashboard" hidden>
     <section id="brain" class="brain" aria-label="Operations city">

@@ -321,8 +321,20 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     hearing = false;
     controls();
   }
+  // A phone that turns its screen off suspends the page and drops the call. Keep it on only while a call is open.
+  let awake = null;
+  async function keepAwake() {
+    if (!ready || awake || document.hidden || !navigator.wakeLock) return;
+    const lock = await navigator.wakeLock.request('screen').catch(() => null);
+    if (!lock) return;
+    if (!ready || awake) { void lock.release().catch(() => {}); return; }
+    awake = lock;
+    lock.addEventListener('release', () => { if (awake === lock) awake = null; });
+  }
   function disconnect(message, clearToken = false, opts) {
     ready = false;
+    void awake?.release().catch(() => {});
+    awake = null;
     interrupt(false);
     stopMic();
     if (clearToken) {
@@ -378,6 +390,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       kokoro?.setPass?.(ttsPass);
       void kokoro?.unlock().catch(() => {});
       ready = true;
+      void keepAwake();
       idle();
     } catch (error) {
       if (connection === controller) {
@@ -855,6 +868,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   function scheduleClock() {
     clearInterval(clock);
     if (document.hidden) return;
+    void keepAwake(); // the browser drops it whenever the page is hidden
     updateClock();
     clock = setInterval(updateClock, 500);
   }

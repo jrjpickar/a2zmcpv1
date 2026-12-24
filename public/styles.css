@@ -318,7 +318,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
   .jarvis-layout { grid-template-columns: 1fr; }
   .jarvis-threads { max-height: 220px; }
   .jarvis-msg { max-width: 100%; }
-  .views { margin-left: 0; overflow-x: auto; }
+  .views { margin-left: 0; flex-wrap: wrap; }
 }
 /* JARVIS agents in the city */
 .c3-label.agent { border-style: dashed; }
@@ -513,3 +513,27 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
 .ask-dialog form { display: grid; gap: 14px; }
 .ask-dialog p { margin: 0; white-space: pre-line; line-height: 1.45; overflow-wrap: anywhere; }
 .ask-dialog input { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; background: #1c221d; }
+
+/* Sign-in choices. 16px inputs stop phones from zooming in on the field. */
+.stay { display: flex; align-items: center; gap: 8px; flex-basis: 100%; min-height: 44px; }
+.stay input { width: 20px; height: 20px; }
+#signin #key { font-size: 16px; min-height: 44px; }
+#signin button { min-height: 44px; }
+.views button { padding: 7px 9px; font-size: .82rem; background: none; border-color: transparent; color: inherit; white-space: nowrap; }
+@media (pointer: coarse) { .views a, .views button { min-height: 44px; display: inline-flex; align-items: center; } .views [hidden] { display: none; } }
+
+/* Phones: the chat with Jose comes first and fills the screen. Saved chats, the core and the settings follow below it. */
+@media (max-width: 760px) {
+  #jarvis { padding-top: 12px; }
+  .jarvis-layout { display: contents; }
+  .jarvis > * { order: 3; }
+  .jarvis > .jarvis-head { order: 0; }
+  .jarvis-chat { order: 1; height: max(320px, calc(100dvh - 236px)); }
+  .jarvis > .jarvis-status { order: 1; }
+  .jarvis > .jarvis-status:empty { display: none; }
+  .jarvis-threads { order: 2; }
+  .jarvis-log { max-height: none; min-height: 0; }
+  .jarvis-chips { flex-wrap: nowrap; overflow-x: auto; }
+  .jarvis-chip { flex: none; }
+  .jarvis-composer textarea { font-size: 16px; }
+}

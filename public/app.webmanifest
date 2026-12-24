@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "A2Z Jose",
+  "short_name": "Jose",
+  "description": "Call or message Jose and see A2Z operations.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101311",
+  "theme_color": "#101311",
+  "icons": [
+    { "src": "/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Call Jose", "url": "/?call=1", "icons": [{ "src": "/app-icon-192.png", "sizes": "192x192" }] },
+    { "name": "Chat with Jose", "url": "/#jarvis", "icons": [{ "src": "/app-icon-192.png", "sizes": "192x192" }] }
+  ]
+}
