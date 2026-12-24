@@ -166,7 +166,10 @@ test('a call link from the frame opens one call as that person, once, for two mi
   assert.equal((await call({ action: 'launch' }, { 'x-a2z-key': env.DASHBOARD_KEY })).status, 200, 'legacy empty-directory dashboard retains its authorized call access');
   assert.equal((await call({ action: 'start' }, { 'x-a2z-key': env.DASHBOARD_KEY }, origin)).status, 403);
   const launch = await link();
-  assert.equal((await call({ action: 'start', launch: launch.slice(0, -2) + 'AA' })).status, 401);
+  // Change the first signature character. A fixed ending such as 'AA' is sometimes the real ending, so nothing would change.
+  const [payload, signature] = launch.split('.');
+  const forged = payload + '.' + (signature[0] === 'a' ? 'b' : 'a') + signature.slice(1);
+  assert.equal((await call({ action: 'start', launch: forged })).status, 401);
   assert.equal((await call({ action: 'start', launch })).status, 200);
   assert.equal((await call({ action: 'start', launch })).status, 409);
   const late = await link();
