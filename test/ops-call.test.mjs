@@ -55,7 +55,7 @@ test('a call: preview calls nobody, one yes rings the staff phone, and the clien
   const joined = await (await w.ring(seen.confirmToken, { Digits: '1' })).text();
   assert.match(joined, /<Dial callerId="\+15035550100"[^>]*><Number>\+15035550123<\/Number>/); assert.doesNotMatch(joined, /record/i);
   assert.doesNotMatch(await (await w.ring(seen.confirmToken, { Digits: '1' })).text(), /<Dial/, 'connects once');
-  assert.doesNotMatch(JSON.stringify(await w.store.getWithMetadata(callKey(personId('dan')))), /555/, 'the numbers leave the store');
+  assert.doesNotMatch(JSON.stringify(await w.store.getWithMetadata(callKey(personId('dan')))), /5550123|5550177|5550100/, 'the numbers leave the store');
   assert.doesNotMatch(w.audits.join(''), /5550123|5550177/); assert.ok(!w.audits.join('').includes(seen.confirmToken));
 });
 

@@ -76,6 +76,7 @@ test('admin can onboard, map IDs, issue person keys, and revoke every person-bou
   assert.equal((await rpc(env, issued.key, 'tools/list', {}, {}, options)).status, 401);
   assert.equal(await verifiedDashboardAccess(ghlRequest, env, openStore), null);
   assert.equal(await verifiedDashboardAccess(slackRequest, env, openStore), null);
+  while (Date.now() <= after[uid].deactivatedAt) await new Promise(resolve => setTimeout(resolve, 1)); // a key from the same millisecond stays dead
   const fresh = await (await post('/api/keys', keys, { action: 'create', uid, roles: ['viewer'] }, admin)).json();
   assert.equal((await rpc(env, fresh.key, 'tools/list', {}, {}, options)).status, 200);
   assert.equal((await rpc(env, serviceKey, 'tools/list', {}, {}, options)).status, 200);
