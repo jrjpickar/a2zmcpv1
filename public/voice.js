@@ -86,7 +86,7 @@ function wavBase64(samples) {
   return btoa(binary);
 }
 
-export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = () => 'mtd', canOpenTab = false } = {}) {
+export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = () => 'mtd', canOpenTab = false, onState = () => {} } = {}) {
   // True when the page around this frame does not let it use the microphone. Chrome reports it; other browsers fail on the first try.
   const micBarred = () => { try { return (document.permissionsPolicy || document.featurePolicy)?.allowsFeature('microphone') === false; } catch { return false; } };
   root.insertAdjacentHTML('beforeend', panel);
@@ -138,6 +138,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     const help = failure?.help || barred || micIssue || (ready && !modes.length ? 'Jose cannot hear you: voice input is not set up here. Type your message.' : state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
     get('help').textContent = help;
     get('help').hidden = !help;
+    // done: this link is used up, so the page around the call must bring a new one.
+    onState({ state, label: LABELS[state], mic: Boolean(mic), live: ready || Boolean(connection), done: launch === '' && !token && !connection });
   }
   // opts.error marks a failure the avatar must show as such. opts.help adds a next step under it.
   const status = (text, opts) => {
@@ -251,14 +253,24 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     if (engine.where) { tailnetDown = true; prepareVoice(configuredTts); }
   }
   async function request(action, data = {}, { headers, signal, keepalive = false, onEvent } = {}) {
-    const response = await fetch(action === 'turn' ? '/api/ask' : '/api/voice', {
+    // The limit is silence, not length: every piece of a streamed answer starts it again.
+    const quiet = new AbortController();
+    let silence;
+    const heard = () => {
+      clearTimeout(silence);
+      silence = setTimeout(() => quiet.abort(new DOMException('Timed out', 'TimeoutError')), action === 'turn' ? 30000 : 10000);
+    };
+    heard();
+    try {
+      const response = await fetch(action === 'turn' ? '/api/ask' : '/api/voice', {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'x-a2z-voice': token } : {}), ...headers },
-      body: JSON.stringify({ action, ...data, ...(onEvent ? { stream: true } : {}) }), signal: AbortSignal.any([AbortSignal.timeout(action === 'turn' ? 30000 : 10000), ...(signal ? [signal] : [])]), keepalive,
+      body: JSON.stringify({ action, ...data, ...(onEvent ? { stream: true } : {}) }), signal: AbortSignal.any([quiet.signal, ...(signal ? [signal] : [])]), keepalive,
     });
-    if (onEvent && response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson') && response.body) return await readEvents(response, onEvent);
-    const value = await response.json();
-    if (!response.ok) throw Object.assign(new Error(value.error || 'Call Jose unavailable.'), { status: response.status, code: value.code });
-    return value;
+      if (onEvent && response.ok && response.headers.get('content-type')?.startsWith('application/x-ndjson') && response.body) return await readEvents(response, event => { heard(); onEvent(event); });
+      const value = await response.json();
+      if (!response.ok) throw Object.assign(new Error(value.error || 'Call Jose unavailable.'), { status: response.status, code: value.code });
+      return value;
+    } finally { clearTimeout(silence); }
   }
   // Streamed turn: newline-delimited events (transcript, ack, then result or error) arrive as Jose works.
   async function readEvents(response, onEvent) {
@@ -331,7 +343,27 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     awake = lock;
     lock.addEventListener('release', () => { if (awake === lock) awake = null; });
   }
+  // A dropped line is picked up again without a tap, with the mic as it was. It stops after a few tries, or when the session has ended.
+  const RETRY_MS = [600, 2000, 5000, 10000];
+  let retries = 0, retryTimer = null, micWasOn = false;
+  function recover() {
+    clearTimeout(retryTimer);
+    if (!token || closed || ready || retries >= RETRY_MS.length) return;
+    retryTimer = setTimeout(async () => {
+      if (!token || closed || ready || connection || navigator.onLine === false) return;
+      await start();
+      if (!ready) return recover();
+      retries = 0;
+      if (micWasOn) { micWasOn = false; void enableMic(); }
+    }, RETRY_MS[retries++]);
+  }
+  function dropped(message, opts) {
+    micWasOn ||= Boolean(mic || openingMic);
+    disconnect(message, false, opts);
+    recover();
+  }
   function disconnect(message, clearToken = false, opts) {
+    clearTimeout(retryTimer);
     ready = false;
     void awake?.release().catch(() => {});
     awake = null;
@@ -348,6 +380,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   function end() {
     connection?.abort();
     connection = null;
+    retries = 0;
+    micWasOn = false;
     if (token) void request('end', {}, { keepalive: true }).catch(() => {});
     micIssue = '';
     disconnect(launch === '' ? 'Call ended. Open a fresh Call Jose link.' : 'Call ended.', true);
@@ -356,6 +390,13 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('timings').textContent = '';
     get('duration').textContent = '00:00';
     started = null;
+  }
+  // Phones let a page speak later only if it spoke once during a tap.
+  let deviceVoiceUnlocked = false;
+  function unlockDeviceVoice() {
+    if (deviceVoiceUnlocked || !window.speechSynthesis || !(navigator.maxTouchPoints > 0)) return;
+    deviceVoiceUnlocked = true;
+    try { window.speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch { /* the reply text still shows */ }
   }
   async function start() {
     if (connection || ready || (!token && launch === '')) return;
@@ -367,6 +408,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     try {
       // Populate and unlock the local speech engine during the user gesture when available.
       window.speechSynthesis?.getVoices();
+      unlockDeviceVoice();
       void kokoro?.unlock().catch(() => {});
       const response = token ? await request('resume', {}, { signal: controller.signal })
         : await request('start', launch ? { launch } : {}, { headers: launch ? {} : await getHeaders(), signal: controller.signal });
@@ -480,6 +522,30 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     controls();
   }
 
+  // The office voice failed. The caller still hears the words, in this device's own voice, and the page says so.
+  function backupVoice(text, silent) {
+    const engine = window.speechSynthesis;
+    const voices = (engine?.getVoices() || []).filter(item => /^en([-_]|$)/i.test(item.lang));
+    const voice = voices.find(item => item.localService) || null;
+    if (!text || !voice || !get('speak').checked) { status(silent); controls(); return; }
+    const words = new SpeechSynthesisUtterance(text);
+    words.voice = voice;
+    const owner = { stop: () => { clearTimeout(guard); engine.cancel(); } };
+    const finish = () => {
+      if (playback !== owner) return;
+      clearTimeout(guard);
+      playback = null;
+      idle();
+    };
+    // Some browsers never report the end. Do not leave the call stuck on "Speaking".
+    const guard = setTimeout(() => { if (playback === owner) { engine.cancel(); finish(); } }, 5000 + text.length * 120);
+    words.onend = words.onerror = finish;
+    playback = owner;
+    engine.speak(words);
+    status('Speaking · backup voice');
+    controls();
+  }
+
   async function send(input, at = performance.now()) {
     if (!ready) return;
     interrupt(false);
@@ -546,6 +612,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       } });
       chunkOwner = { stop: () => job.stop() };
       playback = chunkOwner;
+      void audioContext.resume?.().catch(() => {}); // a phone call or a locked screen pauses it
       controls();
       return job;
     }
@@ -634,16 +701,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         void chunkJob.done.then(() => {
           if (playback !== owner) return;
           playback = null;
-          if (result.audioComplete === false) { status('Reply ready · Jose’s voice was interrupted'); controls(); }
+          if (result.audioComplete === false) backupVoice(result.unspoken, 'Reply ready · Jose’s voice was interrupted');
           else idle();
         });
         return;
       }
       chunkJob?.stop();
       if (serverTts && !get('fastvoice').checked && get('speak').checked && !result.audio) {
-        status('Reply ready · Jose’s voice is unavailable');
-        controls();
-        return;
+        return backupVoice(result.answer, 'Reply ready · Jose’s voice is unavailable');
       }
       speak(result, at);
     } catch (error) {
@@ -653,8 +718,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (pending !== current) return;
       pending = null;
       if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
-      if (error.name === 'TimeoutError') return disconnect('Voice request timed out. Reconnect to continue.', false, { error: true, help: 'Jose took too long to reply. Press Reconnect to keep going.' });
-      if (!error.status) return disconnect('Network error. Reconnect to continue.', false, { error: true, help: 'Your connection dropped. Press Reconnect when you are back online.' });
+      if (error.name === 'TimeoutError') return dropped('Voice request timed out. Reconnecting…', { error: true, help: 'Jose took too long to reply. The call comes back by itself. Then ask again.' });
+      if (!error.status) return dropped('Connection dropped. Reconnecting…', { error: true, help: 'The call comes back by itself. If it does not, press Reconnect.' });
       if (input.audio && error.code === 'speech_unavailable') {
         // No server choice answered. Move to the browser once and keep the call. The words just said are gone, so say that.
         if (mic?.type === 'worklet') {
@@ -868,13 +933,15 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   function scheduleClock() {
     clearInterval(clock);
     if (document.hidden) return;
+    if (ready) void audioContext?.resume?.().catch(() => {});
     void keepAwake(); // the browser drops it whenever the page is hidden
     updateClock();
     clock = setInterval(updateClock, 500);
   }
   document.addEventListener('visibilitychange', scheduleClock);
   scheduleClock();
-  window.addEventListener('offline', () => { if (ready) disconnect('Offline. Reconnect when your connection returns.', false, { error: true, help: 'You are offline. Press Reconnect once your connection is back.' }); });
+  window.addEventListener('offline', () => { if (ready) dropped('Offline. Waiting for your connection…', { error: true, help: 'You are offline. The call comes back when your connection does.' }); });
+  window.addEventListener('online', () => { retries = 0; recover(); });
   window.addEventListener('pagehide', () => { end(); kokoro?.dispose(); kokoro = null; });
   root.addEventListener('close', end);
   controls();

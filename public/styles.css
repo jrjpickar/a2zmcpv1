@@ -382,7 +382,7 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
   .c3-bubble { max-width: 180px; font-size: .7rem; }
 }
 .brief-bar label[hidden], .brief-bar button[hidden] { display: none; }
-.brief-bar #call-brain { font-weight: 650; }
+.brief-bar #call-brain { font-weight: 650; border-color: var(--accent); color: var(--accent); }
 
 .jarvis-topics {
   --jarvis-hue: 208;

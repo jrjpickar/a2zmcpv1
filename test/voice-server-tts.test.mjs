@@ -128,6 +128,33 @@ test('if the speech service is down the reply still arrives with no audio pieces
   assert.equal(events.filter(event => event.type === 'audio' && event.kind === 'answer').length, 0);
   assert.equal(events.at(-1).audioChunks, 0);
   assert.ok(events.at(-1).answer);
+  assert.equal(events.at(-1).unspoken, ANSWER, 'the page gets the words it must say itself');
+  assert.equal(f.ttsBodies.length, 4, 'a busy service is asked again, but not for ever');
+});
+
+test('a busy voice service is asked again, one piece at a time, and the reply is spoken in full', async () => {
+  let open = 0, most = 0, calls = 0;
+  const f = fixture({}, async () => {
+    most = Math.max(most, ++open);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    open--;
+    return ++calls % 2 ? new Response(null, { status: 503 }) : new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'audio/wav' } });
+  });
+  const last = (await f.turn(await f.start(), { audioStream: true })).at(-1);
+  assert.equal(last.audioChunks, 3);
+  assert.equal(last.audioComplete, true);
+  assert.equal(last.unspoken, undefined);
+  assert.equal(most, 1, 'a second request would only take the place of another caller');
+});
+
+test('when the time for speech is over the rest goes to the page instead of ending the turn', async () => {
+  const sent = [];
+  const ctx = { env: { VOICE_TTS_URL: 'http://tts.test/speech' }, signal: new AbortController().signal, speechUntil: Date.now() + 60,
+    fetchImpl: async () => { await new Promise(resolve => setTimeout(resolve, 70)); return new Response(new Uint8Array([1]), { headers: { 'Content-Type': 'audio/wav' } }); } };
+  const result = await synthesizeStream(ctx, 'One is first. Two is second.', chunk => sent.push(chunk.text));
+  assert.equal(result.complete, false);
+  assert.match(result.unspoken, /Two is second\.$/);
+  assert.equal(result.sent, sent.length);
 });
 
 test('pieces stay in order even when a later piece is made first', async () => {

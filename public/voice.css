@@ -1,16 +1,9 @@
-#call-brain { border-color: var(--accent); color: var(--accent); }
-
-/* Shell: dialog on the dashboard, full page on /voice.html. */
-#voice-dialog, .voice-page {
+/* Shell: /voice.html, as a full page or inside the floating call window (call-widget.mjs). */
+.voice-page {
   --call-ok: #7bd6a4; --call-warn: #e6b072; --call-bad: #ff8585; --call-info: #8fb8ff;
   width: min(40rem, calc(100% - 2rem)); padding: 0;
   border: 1px solid var(--line); border-radius: 18px; background: #101411; color: #f3f0ea;
 }
-#voice-dialog { max-height: none; height: min(48rem, calc(100dvh - 2rem)); overflow: hidden; }
-#voice-dialog[open] { display: flex; flex-direction: column; }
-#voice-dialog::backdrop { background: #080a08cc; backdrop-filter: blur(3px); }
-#voice-dialog #voice-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#voice-close { position: absolute; top: .6rem; right: .6rem; z-index: 2; width: 44px; height: 44px; min-width: 44px; padding: 0; border-radius: 50%; font-size: 1.4rem; line-height: 1; }
 .voice-page { margin: 1rem auto; height: min(48rem, calc(100dvh - 2rem)); display: flex; flex-direction: column; overflow: hidden; }
 #voice-panel button { min-height: 44px; }
 
@@ -23,7 +16,7 @@
   padding-right: max(clamp(1rem, 4vw, 1.75rem), env(safe-area-inset-right));
   background: radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--ring) 16%, transparent), transparent 70%);
 }
-.call-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding-right: 3rem; }
+.call-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .call-head h1 { margin: 0; font-size: 1.15rem; letter-spacing: .01em; }
 .call .voice-meta { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin: 0; color: #b8c0b8; font-size: .8125rem; font-variant-numeric: tabular-nums; }
 .call .voice-meta:empty { display: none; }
@@ -136,15 +129,13 @@
 /* Phones: a full screen call. Before a call: Jose and one Start button. In a call: the conversation fills the screen and
    every control sits in thumb reach. The same controls as on a computer; one that cannot be used yet is not drawn. */
 @media (max-width: 640px), (max-height: 520px) and (orientation: landscape) {
-  #voice-dialog, .voice-page { width: 100%; max-width: none; height: var(--call-height, 100dvh); max-height: none; margin: 0; border: 0; border-radius: 0; }
-  #voice-close { top: max(.5rem, env(safe-area-inset-top)); right: max(.5rem, env(safe-area-inset-right)); }
+  .voice-page { width: 100%; max-width: none; height: var(--call-height, 100dvh); max-height: none; margin: 0; border: 0; border-radius: 0; }
   .call {
     display: grid; gap: .5rem .75rem; align-content: stretch;
     grid-template: "head head" auto "avatar caption" auto "help help" auto "partial partial" auto "log log" minmax(0, 1fr) "text text" auto "options options" auto "controls controls" auto / auto minmax(0, 1fr);
   }
   .call-head { grid-area: head; min-height: 44px; } .avatar-wrap { grid-area: avatar; margin: 0; } .call-caption { grid-area: caption; } .call-help { grid-area: help; }
   .call-partial { grid-area: partial; min-height: 0; } .voice-log { grid-area: log; min-height: 0; } .voice-text { grid-area: text; } .voice-options { grid-area: options; } .voice-controls { grid-area: controls; }
-  .voice-page .call-head { padding-right: 0; }
   .call .voice-meta { flex-wrap: nowrap; } .call [data-timings], .pill { display: none; }
   .jose { width: 3.5rem; }
   .call-caption { align-self: center; text-align: left; font-size: .9375rem; }
@@ -173,3 +164,6 @@
   .voice-log { align-self: stretch; }
 }
 @media (max-width: 360px) { .voice-controls button { font-size: .875rem; white-space: nowrap; padding: 0 .25rem; } }
+/* Inside the floating call window: the window already names the call, so the words get that room. */
+.embedded .call-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.embedded .call-head { min-height: 0; justify-content: flex-end; }

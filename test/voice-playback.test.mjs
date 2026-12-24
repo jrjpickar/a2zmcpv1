@@ -140,7 +140,7 @@ test('fast local voice bypasses Kokoro and server synthesis and speaks the ready
   assert.deepEqual(p.utterances.map(item => item.text), ['Cash is healthy.']);
 });
 
-test('server speech shows ready text before audio and reports service failure without changing the voice', async t => {
+test('server speech shows ready text before audio and says the reply in the device voice when the service fails', async t => {
   const p = await page({ engine: 'server', stream: true });
   t.after(() => p.call.unavailable());
   await p.start();
@@ -153,8 +153,46 @@ test('server speech shows ready text before audio and reports service failure wi
   await flush();
   assert.equal(p.get('log').children.length, 2, 'final result does not duplicate the answer');
   assert.equal(p.engines.length, 0, 'server mode never loads browser Kokoro');
-  assert.equal(p.utterances.length, 0, 'a failed service does not silently substitute an OS voice');
-  assert.match(p.get('status').textContent, /voice is unavailable/);
+  assert.deepEqual(p.utterances.map(item => item.text), ['Cash is healthy.'], 'the caller never sits in silence');
+  assert.match(p.get('status').textContent, /backup voice/, 'and the change of voice is not hidden');
+  p.utterances[0].onend();
+  assert.match(p.get('status').textContent, /Connected/);
+});
+
+test('with no device voice the page still says that Jose cannot be heard', async t => {
+  const p = await page({ engine: 'server', stream: true });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('speak').checked = false;
+  await p.send();
+  p.emit({ type: 'result', answer: 'Cash is healthy.', transcript: 'What is our runway?', preset: 'mtd', audioChunks: 0, audioComplete: false, timings: { sttMs: 0, mcpMs: 2, reasoningMs: 10 } });
+  p.finish();
+  await flush();
+  assert.equal(p.utterances.length, 0, 'replies turned off stay silent');
+});
+
+test('a dropped line comes back by itself, with the microphone as it was', async t => {
+  const p = await page({ engine: 'server', stream: true }, { stt: ['groq'] });
+  t.after(() => p.call.unavailable());
+  await p.start();
+  p.get('mic').onclick();
+  await flush();
+  assert.equal(p.worklets.length, 1);
+  await p.send();
+  p.finish(); // the stream ends with no result
+  await flush();
+  assert.match(p.get('status').textContent, /could not|unavailable|Listening/i, 'a server fault keeps the call open');
+  p.events.get('offline')();
+  assert.match(p.get('status').textContent, /Offline/);
+  p.events.get('online')();
+  await new Promise(resolve => setTimeout(resolve, 800));
+  await flush();
+  assert.equal(p.requests.filter(item => item.action === 'resume').length, 1);
+  assert.equal(p.worklets.length, 2, 'the mic is on again');
+  p.get('end').onclick();
+  p.events.get('online')();
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.equal(p.requests.filter(item => item.action === 'resume').length, 1, 'an ended call stays ended');
 });
 
 test('call state shown on screen follows real events and never claims the mic is on', async t => {

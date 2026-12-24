@@ -13,7 +13,8 @@ async function verify(key, env, fetchImpl) {
   const model = groqModelName(env.GROQ_MODEL);
   let response;
   try {
-    response = await fetchImpl('https://api.groq.com/openai/v1/models/' + encodeURIComponent(model),
+    // Groq reads the slash in "openai/gpt-oss-120b" as part of the path. An encoded slash (%2F) is answered with 404 for every key.
+    response = await fetchImpl('https://api.groq.com/openai/v1/models/' + model.split('/').map(encodeURIComponent).join('/'),
       { headers: { Authorization: 'Bearer ' + key }, redirect: 'error', signal: AbortSignal.timeout(8000) });
   } catch { return 'Groq could not be reached, so the key was not saved. Try again.'; }
   void response.body?.cancel().catch(() => {});

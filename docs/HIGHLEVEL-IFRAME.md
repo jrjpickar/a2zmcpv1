@@ -45,9 +45,25 @@ Then deploy, open `https://<dashboard>/api/highlevel/install` in a normal tab, p
 - If a browser refuses the cookie, the page keeps the same 15 minute token in memory.
 - HighLevel's user data has no documented timestamp. Treat the Shared Secret as a password, and replace it if it leaks.
 
-## Microphone
+## The call window
 
-HighLevel's docs do not say if a Custom Page may use the microphone. When it may not, Call Jose shows **Open call in a new tab**: a single use link, good for two minutes, for that person only. Typing works in the frame either way.
+**Call Jose** opens a floating window at the lower left. Drag it by its top bar, or shrink it to a small bar. It keeps its place on that device. The call itself is always the VM's `/voice.html` on Tailscale.
+
+HighLevel gives our page the microphone (`allow="clipboard-write;microphone;"`, checked 2026-12-24), but not Chrome's "local network" permission. Chrome counts a Tailscale address as local, so it blocks the call page inside our frame. The window must therefore sit on HighLevel's own page. That needs one line, once, in the agency's **Settings > Company > Custom JavaScript**:
+
+```html
+<script>import('https://a2zmcpv1.netlify.app/ghl-call-loader.mjs')</script>
+```
+
+- With it, the window floats over all of HighLevel, and the call goes on while you change pages. The first time, Chrome asks to reach devices on your network: choose Allow.
+- Without it, Call Jose opens the same page as a small window of its own at the lower left of the screen.
+- The loader reads nothing from HighLevel. It listens only to our own frame and opens only the VM's call page. It gets a call link, which works once, for two minutes, on Tailscale. HighLevel's page can see that link.
+- To start a call, open the Jose page in the HighLevel menu. After that the call does not need that page.
+- Phones: Tailscale must be on. The window fits the screen and can be dragged. The HighLevel phone app is not tested; the installed Jose app on the Tailscale address is the sure way.
+
+## If the voice fails in a call
+
+The office Mac makes the speech, one piece at a time. A busy or reconnecting service is asked again for a moment. If it still fails, the page says the rest in the device's own voice and shows **backup voice**. The VM log has `jose_speech` with the reason: `busy`, `unreachable`, `timeout` or `failed`. A dropped line reconnects by itself, with the microphone as it was.
 
 ## White label
 

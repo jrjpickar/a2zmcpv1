@@ -17,7 +17,7 @@ async function start(extra = {}) {
   child.stdout.on('data', d => { output += d; });
   child.stderr.on('data', d => { output += d; });
   const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
-  for (let i = 0; i < 50 && !/A2Z MCP server on port/.test(output); i++) {
+  for (let i = 0; i < 150 && !/A2Z MCP server on port/.test(output); i++) {
     if (child.exitCode !== null) break;
     await new Promise(r => setTimeout(r, 100));
   }
@@ -208,7 +208,7 @@ test('admin sign-in page assets load without sign-in and carry no inline styles 
 test('voice page assets load without sign-in while app files and the dashboard stay protected', async t => {
   const server = await start();
   t.after(server.stop);
-  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-endpoint.mjs', '/voice-noise.mjs', '/kokoro-tts.mjs', '/kokoro-worker.mjs', '/voice.css', '/styles.css']) {
+  for (const file of ['/voice.html', '/voice.js', '/voice-launch.js', '/voice-browser.mjs', '/voice-chunks.mjs', '/voice-endpoint.mjs', '/voice-noise.mjs', '/call-page.mjs', '/kokoro-tts.mjs', '/kokoro-worker.mjs', '/voice.css', '/styles.css']) {
     const response = await fetch(server.base + file);
     assert.equal(response.status, 200, file);
     const isolated = ['/voice.html', '/kokoro-worker.mjs'].includes(file);
@@ -249,7 +249,7 @@ test('the HighLevel page shell loads without sign-in only when HighLevel sign-in
   t.after(server.stop);
   const page = await fetch(server.base + '/?highlevel=1');
   assert.equal(page.status, 200);
-  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'self' https:\/\/app\.gohighlevel\.com https:\/\/app\.leadconnectorhq\.com/);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'self' https:\/\/a2zmcpv1\.netlify\.app https:\/\/app\.gohighlevel\.com https:\/\/app\.leadconnectorhq\.com/);
   assert.equal((await fetch(server.base + '/app.js')).status, 200);
   for (const file of ['/', '/index.html', '/api/metrics', '/api/jose-review', '/server/index.mjs']) assert.equal((await fetch(server.base + file)).status, 401, file);
   assert.equal((await fetch(server.base + '/api/metrics', { headers: { 'x-a2z-session': 'cookie', cookie: '__Host-a2z-ghl=x.y' } })).status, 401);

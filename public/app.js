@@ -4,8 +4,8 @@ import { mountAdminMenu } from './admin-menu.mjs';
 import { mountPeople } from './people.mjs';
 import { mountKeys } from './keys.mjs';
 import { mountIntel } from './intel.mjs';
-import { mountVoice } from './voice.js';
-import { openCallPage } from './call-page.mjs';
+import { callLink, localNetworkAllowed, openCallPage } from './call-page.mjs';
+import { createCallWidget } from './call-widget.mjs';
 import { setupMap, stations } from './map.js';
 import { instructionsForm } from './instructions.mjs';
 
@@ -79,15 +79,41 @@ async function signInHighLevel() {
   }
 }
 
-const voiceDialog = $('voice-dialog');
 async function callHeaders() {
   if (highlevelMode) await signInHighLevel();
   return authHeaders();
 }
-let voiceMounted = false;
-// Installed as an app on the private address, the call belongs in this window. Anywhere else it opens in its own tab.
-const callsHere = () => location.hostname.endsWith('.ts.net') && window.matchMedia('(display-mode: standalone)').matches;
-// The "Call Jose" shortcut on the app icon. A browser only allows a new tab from a tap, so without callsHere() the button is offered.
+const callPreset = () => $('range').value;
+// On the private address (or the local sandbox) this server runs the call, so the call page signs in through this page: no link is needed.
+const callsHere = () => location.hostname.endsWith('.ts.net') || ['localhost', '127.0.0.1'].includes(location.hostname);
+window.a2zCall = { headers: callHeaders, preset: callPreset };
+const popCall = () => openCallPage(callHeaders, callPreset)
+  .then(result => { if (!result) window.alert('Allow pop-ups to open Call Jose on Tailscale.'); }, error => window.alert(error.message || 'Call Jose unavailable.'));
+const callWidget = createCallWidget({
+  getLink: async () => {
+    const link = callsHere() ? 'local' : await callLink(callHeaders, callPreset);
+    return link === 'local' ? new URL('/voice.html?local=1', location.href).href : link;
+  },
+  ...(!callsHere() && { openWindow: popCall }),
+  onClose: () => $('call-brain').focus({ preventScroll: true }),
+});
+// The loader on HighLevel's own page says hello back when it is installed. Then the call floats over all of HighLevel.
+let callHost = null;
+if (highlevelMode && window.parent !== window) {
+  const toHost = message => { if (callHost) window.parent.postMessage(message, callHost); };
+  const hello = () => { for (const origin of highlevelOrigins) window.parent.postMessage({ type: 'a2z-call-hello' }, origin); };
+  addEventListener('message', event => {
+    if (event.source !== window.parent || !highlevelOrigins.includes(event.origin)) return;
+    if (event.data?.type === 'a2z-call-host') callHost = event.origin;
+    else if (event.data?.type === 'a2z-call-need-link' && callHost === event.origin) {
+      const { id } = event.data;
+      callLink(callHeaders, callPreset).then(url => toHost({ type: 'a2z-call-link', id, url }), error => toHost({ type: 'a2z-call-link', id, error: error.message }));
+    }
+  });
+  hello();
+  for (const ms of [1500, 5000, 12000]) setTimeout(() => { if (!callHost) hello(); }, ms); // HighLevel can load the loader after this page
+}
+// The "Call Jose" shortcut on the app icon.
 function openFromShortcut() {
   const query = new URLSearchParams(location.search);
   if (!query.has('call')) return;
@@ -96,23 +122,11 @@ function openFromShortcut() {
   if (callsHere()) $('call-brain').click();
   else $('call-brain').focus();
 }
-$('call-brain').onclick = async () => {
-  const button = $('call-brain');
-  button.disabled = true;
-  try {
-    const result = callsHere() ? 'local' : await openCallPage(callHeaders, () => $('range').value);
-    if (result === true) return;
-    if (result !== 'local' && !location.hostname.endsWith('.ts.net') && !['localhost', '127.0.0.1'].includes(location.hostname)) throw new Error('Allow pop-ups to open Call Jose on Tailscale.');
-    if (!voiceMounted) {
-      mountVoice($('voice-panel'), { getHeaders: callHeaders, getPreset: () => $('range').value, canOpenTab: highlevelMode });
-      voiceMounted = true;
-    }
-    voiceDialog.showModal();
-  } catch (error) { window.alert(error.message || 'Call Jose unavailable.'); }
-  finally { button.disabled = false; }
+$('call-brain').onclick = () => {
+  if (callHost) window.parent.postMessage({ type: 'a2z-call-open' }, callHost);
+  else if (callsHere() || localNetworkAllowed()) callWidget.open();
+  else void popCall();
 };
-$('voice-close').onclick = () => voiceDialog.close();
-voiceDialog.addEventListener('close', () => $('voice-panel').dispatchEvent(new Event('close')));
 
 let report;
 let selected = null;

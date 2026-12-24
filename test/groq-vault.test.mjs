@@ -61,7 +61,7 @@ test('a key is checked with Groq, stored only as ciphertext, never returned or l
   const response = await w.call('owner', { action: 'add', label: 'One', key: ONE });
   const text = await response.text();
   assert.equal(response.status, 200);
-  assert.deepEqual(w.seen, [['https://api.groq.com/openai/v1/models/openai%2Fgpt-oss-120b', 'Bearer ' + ONE]]);
+  assert.deepEqual(w.seen, [['https://api.groq.com/openai/v1/models/openai/gpt-oss-120b', 'Bearer ' + ONE]]);
   const data = JSON.parse(text);
   assert.equal(data.keys[0].ending, '1111');
   for (const place of [text, JSON.stringify([...w.store.map]), lines.join('\n')]) { assert.ok(!place.includes(ONE)); assert.ok(!place.includes('A'.repeat(12))); }

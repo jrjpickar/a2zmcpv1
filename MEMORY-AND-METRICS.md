@@ -46,6 +46,7 @@ When Supabase is unset, the VM appends to `/data/metrics/<yyyy-mm>.jsonl`. Netli
 | `A2Z_VM_CREDENTIALS_VERIFIED` | Unset GitHub repository variable. Set `1` after checking GCP workload identity, the deploy service account, and the pinned VM host key. |
 | `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_PROJECT`, `A2Z_VM_SSH_HOST_KEY` | Unset GitHub repository variables used by push deployment. |
 | `A2Z_LEGACY_VM_BUILD` | Off. Retained for a staged transition from the previous updater. The default fallback loads CI-built images. |
+| `VM_BUILD_FALLBACK` | Off. In `.autoupdate.env` only. `1` lets the updater build a commit on the VM once when its release download is stuck. |
 
 Netlify Deploy Previews have a fixture-only functions directory and keep the dashboard key form. Enter `a2z-local-sandbox-key` by default. For a private preview key, set `A2Z_PREVIEW_ACCESS_KEY` only in the Netlify Deploy Previews Functions scope, with at least 16 characters. Preview changes use temporary memory and can reset between function instances.
 

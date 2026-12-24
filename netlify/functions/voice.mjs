@@ -19,6 +19,7 @@ import { isBidTalk } from './lib/jose-bid.mjs';
 import { addTrace, maskReply, avoidRepeat, heardKey, recordCall, repeatsCaller } from './lib/jose-learning.mjs';
 import { createLookupCache, scopeOf, wantsFresh } from './lib/lookup-cache.mjs';
 
+const SPEECH_MS = 40000;
 const running = new Map();
 // Shared by every call on this instance. Keys carry the user, permission scope, source and query, so entries never cross people.
 export const lookupCache = createLookupCache();
@@ -208,9 +209,17 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   const controller = new AbortController();
   const runKey = key + '/' + body.id;
   running.set(runKey, controller);
-  const remainingMs = Math.max(0, session.expires - Date.now());
-  const signal = AbortSignal.any([controller.signal, request.signal, AbortSignal.timeout(Math.min(25000, remainingMs))]);
+  // Finding the answer has 25 seconds. Speaking it has its own time, so a long reply on a busy voice computer never ends the call.
+  const late = new AbortController();
+  const expire = ms => setTimeout(() => late.abort(new DOMException('Voice turn timed out', 'TimeoutError')), Math.max(0, Math.min(ms, session.expires - Date.now())));
+  let clock = expire(25000);
+  const signal = AbortSignal.any([controller.signal, request.signal, late.signal]);
   const ctx = { env, signal, fetchImpl, openStore };
+  function answerReady() {
+    clearTimeout(clock);
+    clock = expire(SPEECH_MS + 4000);
+    ctx.speechUntil = Date.now() + Math.min(SPEECH_MS, session.expires - Date.now() - 1000);
+  }
   async function currentTurn() {
     signal.throwIfAborted();
     directory = await accessDirectory(env, openStore);
@@ -224,13 +233,14 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   async function audioOut(answer) {
     if (body.speak !== true) return { audio: null };
     if (!streamAudio) return { audio: await synthesize(ctx, answer) };
+    answerReady();
     const started = performance.now();
     let firstMs = null;
-    const { sent, complete } = await synthesizeStream(ctx, answer, chunk => {
+    const { sent, complete, unspoken } = await synthesizeStream(ctx, answer, chunk => {
       firstMs ??= Math.round(performance.now() - started);
       emit({ type: 'audio', kind: 'answer', ...chunk });
     }, { before: currentTurn });
-    return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: firstMs };
+    return { audio: null, audioChunks: sent, audioComplete: complete, ...(unspoken && { unspoken }), ttsFirstMs: firstMs };
   }
   try {
     await charge(store, env, 'turn');
@@ -387,6 +397,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     await currentTurn();
     if (sentenceAudio) {
       emit({ type: 'answer', answer: result.answer });
+      answerReady();
       const { ttsMs, ...spoken } = await sentenceAudio.finish();
       await currentTurn();
       return json({ ...result, transcript, ...spoken, timings: { ...result.timings, sttMs, ...(sttBy ? { sttBy } : {}), ttsMs } });
@@ -400,6 +411,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (signal.aborted && !error.status) throw fault(504, 'Voice turn timed out.');
     throw error;
   } finally {
+    clearTimeout(clock);
     sentenceAudio?.cancel();
     running.delete(runKey);
   }

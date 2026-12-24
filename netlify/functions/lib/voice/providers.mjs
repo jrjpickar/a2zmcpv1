@@ -311,62 +311,82 @@ export async function synthesize(ctx, text) {
       return null;
     }
     return { type, base64: (await readBody(response, 750000)).toString('base64') };
-  } catch {
+  } catch (error) {
+    ctx.onSpeechError?.(error);
     ctx.signal.throwIfAborted();
     return null; // Browser speech is the configured playback fallback.
   }
 }
 
-// Speak a reply in short pieces: the first piece is a few words, and the next two are synthesized while the current one is
-// sent, so audio starts quickly and does not gap. A failed piece ends the reply there; nothing is skipped mid-sentence.
-// Returns { sent, complete }.
-export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
-  const pieces = shortPieces(text);
-  const jobs = [];
-  const start = i => {
-    if (i < pieces.length) jobs[i] ??= synthesize(ctx, pieces[i]).catch(() => null);
-    return jobs[i];
-  };
-  start(0);
-  start(1);
-  let sent = 0;
-  for (let i = 0; i < pieces.length; i++) {
-    const audio = await start(i);
-    start(i + 2);
+// The voice service makes one piece at a time and turns extra callers away with 503. So ask for one piece at a time, and when it is
+// busy or its link is reconnecting, ask again for a moment. A timeout is not retried: it already used the caller's patience.
+const SPEECH_RETRY_MS = 400, SPEECH_TRIES = 4, SPEECH_WAIT_MS = 8000, SLOW_WAIT_MS = 4000, SLOW_FOR_MS = 60000;
+const brief = error => error.httpStatus === 503 || ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code);
+const slowSpeech = new WeakMap(); // env -> time until which the service counts as slow
+async function speakPiece(ctx, text) {
+  // ctx.speechUntil: when the server must stop speaking and leave the rest to the page.
+  const wait = Math.min((slowSpeech.get(ctx.env) || 0) > Date.now() ? SLOW_WAIT_MS : SPEECH_WAIT_MS, (ctx.speechUntil ?? Infinity) - Date.now());
+  if (wait <= 0) return null;
+  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(wait)]);
+  let reason = 'failed';
+  for (let attempt = 1; attempt <= SPEECH_TRIES; attempt++) {
+    let failure = null;
+    const audio = await synthesize({ ...ctx, signal, onSpeechError: error => { failure = error; } }, text).catch(() => null);
     ctx.signal.throwIfAborted();
-    await before?.();
-    if (!audio) return { sent, complete: false };
-    onChunk({ seq: i, text: pieces[i], audio });
-    sent++;
+    if (audio) { slowSpeech.delete(ctx.env); return audio; }
+    if (signal.aborted) { reason = 'timeout'; break; }
+    if (!failure || !brief(failure)) break;
+    reason = failure.httpStatus === 503 ? 'busy' : 'unreachable';
+    if (attempt < SPEECH_TRIES) await new Promise(resolve => setTimeout(resolve, SPEECH_RETRY_MS));
+    ctx.signal.throwIfAborted();
   }
-  return { sent, complete: true };
+  slowSpeech.set(ctx.env, Date.now() + SLOW_FOR_MS);
+  console.error(JSON.stringify({ event: 'jose_speech', status: 'failed', reason })); // no words, no caller
+  return null;
 }
 
-// Feed model sentences into speech as they arrive. Only one sentence's two-piece look-ahead
-// reaches the service at a time; later sentences cannot overtake it or create an unbounded service queue.
+// Speak a reply in short pieces, in order, so audio starts quickly. A failed piece ends the server's speech there. The words that
+// were not spoken come back as "unspoken", so the page can finish the reply with the device's own voice.
+// Returns { sent, complete, unspoken }.
+export async function synthesizeStream(ctx, text, onChunk, { before } = {}) {
+  const pieces = shortPieces(text);
+  for (let i = 0; i < pieces.length; i++) {
+    const audio = await speakPiece(ctx, pieces[i]);
+    ctx.signal.throwIfAborted();
+    await before?.();
+    if (!audio) return { sent: i, complete: false, unspoken: pieces.slice(i).join(' ') };
+    onChunk({ seq: i, text: pieces[i], audio });
+  }
+  return { sent: pieces.length, complete: true, unspoken: '' };
+}
+
+// Feed model sentences into speech as they arrive. One piece reaches the service at a time; later sentences cannot overtake it
+// or create an unbounded service queue.
 export function createSpeechStream(ctx, onChunk, { before } = {}) {
   const controller = new AbortController();
-  const speechCtx = { ...ctx, signal: AbortSignal.any([ctx.signal, controller.signal]) };
-  let chain = Promise.resolve(), sent = 0, complete = true, failure = null, stopped = false;
+  const speechCtx = { ...ctx, get speechUntil() { return ctx.speechUntil; }, signal: AbortSignal.any([ctx.signal, controller.signal]) };
+  let chain = Promise.resolve(), sent = 0, complete = true, unspoken = '', failure = null, stopped = false;
   let started = null, firstMs = null;
   return {
     push(text) {
       if (stopped) return;
       started ??= performance.now();
       chain = chain.then(async () => {
-        if (stopped || !complete) return;
+        if (stopped) return;
+        if (!complete) { unspoken += ' ' + text; return; }
         const result = await synthesizeStream(speechCtx, text, chunk => {
           if (stopped) return;
           firstMs ??= Math.round(performance.now() - started);
           onChunk({ ...chunk, seq: sent++ });
         }, { before });
         complete = result.complete;
+        unspoken = result.unspoken;
       }).catch(error => { failure = error; complete = false; });
     },
     async finish() {
       await chain;
       if (failure) throw failure;
-      return { audio: null, audioChunks: sent, audioComplete: complete, ttsFirstMs: firstMs,
+      return { audio: null, audioChunks: sent, audioComplete: complete, ...(unspoken && { unspoken: unspoken.trim() }), ttsFirstMs: firstMs,
         ttsMs: started == null ? null : Math.round(performance.now() - started) };
     },
     cancel() { stopped = true; controller.abort(); },

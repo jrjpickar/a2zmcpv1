@@ -79,7 +79,7 @@ const bodyLimits = { '/api/intel': 3 * 1048576, '/api/ask': 550000, '/api/jarvis
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; worker-src 'self' blob:; connect-src 'self' https://jesse2.tail24a93f.ts.net https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://*.xethub.hf.co https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; style-src 'self'; media-src 'self' blob:; frame-ancestors 'self' https://app.gohighlevel.com https://app.leadconnectorhq.com",
+  'Content-Security-Policy': "default-src 'self'; frame-src 'self' https://a2z-mcp.tail24a93f.ts.net; object-src 'none'; base-uri 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; worker-src 'self' blob:; connect-src 'self' https://jesse2.tail24a93f.ts.net https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://*.xethub.hf.co https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; style-src 'self'; media-src 'self' blob:; frame-ancestors 'self' https://a2zmcpv1.netlify.app https://app.gohighlevel.com https://app.leadconnectorhq.com",
 };
 const types = { html: 'text/html; charset=utf-8', js: 'application/javascript', mjs: 'application/javascript', css: 'text/css', webmanifest: 'application/manifest+json', png: 'image/png' };
 // Every top-level file in public/ with a known type, read once at startup, so new modules are never left out.
@@ -204,7 +204,7 @@ async function handle(req, res) {
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|styles\.css|app\.webmanifest|app-icon-\d+\.png|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|call-page\.mjs|styles\.css|app\.webmanifest|app-icon-\d+\.png|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
   // The HighLevel Custom Page loads before it can sign in, so the page shell and its code are public once HighLevel sign-in is set up
   // (as they are on Netlify). They hold no data or keys. Every data route still needs a session.
   const frameShell = ['GET', 'HEAD'].includes(req.method) && Boolean(env.GHL_APP_SHARED_SECRET) && (env.GHL_SESSION_SECRET || '').length >= 32 &&

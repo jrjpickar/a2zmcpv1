@@ -135,7 +135,9 @@ def create_app(engine_factory=None):
         if body.voice not in app.state.engine.voices:
             raise HTTPException(422, "Voice is unavailable")
         mine = app.state.by_device.get(who, 0) if who.startswith("device:") else 0
-        if app.state.pending >= MAX_PENDING or mine >= MAX_PER_DEVICE:
+        # One extra place is only for live calls, so Donut computers can never crowd Jose out of a call.
+        places = MAX_PENDING + 1 if who in ("server", "call") else MAX_PENDING
+        if app.state.pending >= places or mine >= MAX_PER_DEVICE:
             raise HTTPException(503, "Speech is busy", headers={"Retry-After": "1"})
         app.state.pending += 1
         app.state.by_device[who] = app.state.by_device.get(who, 0) + 1
