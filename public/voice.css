@@ -117,20 +117,6 @@
 .voice-controls .btn-end:disabled { background: #1c221d; border-color: var(--line); color: inherit; }
 #voice-panel button:focus-visible, #voice-panel input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 
-/* Phones: full-height sheet that respects notches and the home bar. */
-@media (max-width: 640px) {
-  #voice-dialog, .voice-page { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; }
-  #voice-close { top: max(.5rem, env(safe-area-inset-top)); right: max(.5rem, env(safe-area-inset-right)); }
-  .jose { width: clamp(6rem, 24dvh, 9rem); }
-  .voice-controls button { flex-basis: 45%; }
-  .voice-controls .btn-start { flex-basis: 100%; }
-  .voice-options { justify-content: center; }
-}
-@media (max-height: 520px) and (orientation: landscape) {
-  .jose { width: 5.5rem; }
-  .voice-log { flex-basis: 3rem; min-height: 3rem; }
-}
-
 .voice-browser-note { margin: 1rem auto; max-width: 40rem; padding: .75rem 1rem; border: 1px solid currentColor; border-radius: 8px; }
 .voice-browser-note button { margin-left: .5rem; cursor: pointer; min-height: 44px; }
 
@@ -146,3 +132,44 @@
   .voice-controls .btn-start { flex-basis: 9rem; }
 }
 .voice-controls .btn-tab { order: -1; flex-basis: 100%; border-color: var(--accent); color: var(--accent); }
+
+/* Phones: a full screen call. Before a call: Jose and one Start button. In a call: the conversation fills the screen and
+   every control sits in thumb reach. The same controls as on a computer; one that cannot be used yet is not drawn. */
+@media (max-width: 640px), (max-height: 520px) and (orientation: landscape) {
+  #voice-dialog, .voice-page { width: 100%; max-width: none; height: var(--call-height, 100dvh); max-height: none; margin: 0; border: 0; border-radius: 0; }
+  #voice-close { top: max(.5rem, env(safe-area-inset-top)); right: max(.5rem, env(safe-area-inset-right)); }
+  .call {
+    display: grid; gap: .5rem .75rem; align-content: stretch;
+    grid-template: "head head" auto "avatar caption" auto "help help" auto "partial partial" auto "log log" minmax(0, 1fr) "text text" auto "options options" auto "controls controls" auto / auto minmax(0, 1fr);
+  }
+  .call-head { grid-area: head; min-height: 44px; } .avatar-wrap { grid-area: avatar; margin: 0; } .call-caption { grid-area: caption; } .call-help { grid-area: help; }
+  .call-partial { grid-area: partial; min-height: 0; } .voice-log { grid-area: log; min-height: 0; } .voice-text { grid-area: text; } .voice-options { grid-area: options; } .voice-controls { grid-area: controls; }
+  .voice-page .call-head { padding-right: 0; }
+  .call .voice-meta { flex-wrap: nowrap; } .call [data-timings], .pill { display: none; }
+  .jose { width: 3.5rem; }
+  .call-caption { align-self: center; text-align: left; font-size: .9375rem; }
+  .call-help { width: 100%; max-width: none; text-align: left; }
+  .voice-text label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .voice-text input { min-height: 48px; border-radius: 24px; padding: 0 1rem; } #voice-panel .voice-text button { min-height: 48px; border-radius: 24px; padding: 0 1.1rem; }
+  .voice-options { justify-content: space-between; gap: 0 .75rem; font-size: .8125rem; }
+  .voice-controls { flex-wrap: nowrap; padding: 0; }
+  .voice-controls button { flex: 1 1 0; min-width: 0; min-height: 52px; padding: 0 .5rem; border-radius: 16px; }
+  .voice-controls .btn-end:disabled { display: none; }
+  .voice-controls:has(.btn-tab:not([hidden])), .voice-controls:has([data-browser]:not([hidden])) { flex-wrap: wrap; }
+  .voice-controls .btn-tab, .voice-controls [data-browser] { flex-basis: 100%; }
+
+  /* Not in a call: Start (or Reconnect) is on offer. */
+  .call:has(.btn-start:not([hidden])) { grid-template: "head" auto "avatar" minmax(0, 1fr) "caption" auto "help" auto "log" fit-content(38%) "options" auto "controls" auto / minmax(0, 1fr); }
+  .call:has(.btn-start:not([hidden])) :is(.voice-text, .call-partial, .btn-mic, [data-interrupt], .voice-log:empty) { display: none; }
+  .call:has(.btn-start:not([hidden])) .avatar-wrap { align-self: center; }
+  .call:has(.btn-start:not([hidden])) .jose { width: min(13rem, 34dvh); }
+  .call:has(.btn-start:not([hidden])) :is(.call-caption, .call-help) { text-align: center; }
+  .call:has(.btn-start:not([hidden])) .voice-options { justify-content: center; margin: .75rem 0; }
+}
+/* Keyboard open, or a phone on its side: the words matter most. */
+@media (max-width: 640px) and (max-height: 480px), (max-height: 520px) and (orientation: landscape) { .voice-options, .call .avatar-wrap { display: none; } }
+@media (min-width: 641px) and (max-height: 520px) and (orientation: landscape) {
+  .call { grid-template: "head head" auto "caption caption" auto "help help" auto "partial partial" auto "log log" minmax(0, 1fr) "text controls" auto / minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+  .voice-log { align-self: stretch; }
+}
+@media (max-width: 360px) { .voice-controls button { font-size: .875rem; white-space: nowrap; padding: 0 .25rem; } }

@@ -39,6 +39,9 @@ const num = v => typeof v === 'number' ? v.toLocaleString('en-US') : 'Not availa
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 function tile(label, value) { const t = el('div', 'tile'); t.append(el('b', '', value), el('span', '', label)); return t; }
 function section(title) { root.append(el('h2', '', title)); }
+// A short report (model view) carries the same groups without kpis. Shape it like the full one.
+const full = r => (!r || typeof r !== 'object' || r.kpis || !r.funnel ? r : { ...r, kpis: { funnel: r.funnel, workforce: r.workforce, runway: r.runway, pipelines: (r.pipelines || []).map(p => ({ name: p[0], count: p[1], amount: p[2] })) } });
+const pick = r => full(r && (r._meta && r._meta['a2z/report'] || r.structuredContent || r.result && r.result.structuredContent) || null);
 function render(r) {
   root.replaceChildren();
   if (!r || typeof r !== 'object' || !r.kpis) { root.append(el('p', 'empty', 'No report data came back. Missing data is not zero.')); return; }
@@ -65,13 +68,13 @@ const send = (method, params) => new Promise((resolve, reject) => { const id = n
 window.addEventListener('message', e => {
   const m = e.data; if (!m || m.jsonrpc !== '2.0') return;
   if (m.id !== undefined && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result); return; }
-  if (m.method === 'ui/notifications/tool-result') render((m.params && (m.params.structuredContent || m.params.result && m.params.result.structuredContent)) || null);
+  if (m.method === 'ui/notifications/tool-result') render(pick(m.params));
 });
 async function refresh() {
   const args = { preset: preset.value };
   try {
-    if (window.openai && window.openai.callTool) { const out = await window.openai.callTool('a2z_operating_report', args); render(out && (out.structuredContent || out.result && out.result.structuredContent)); }
-    else { const out = await send('tools/call', { name: 'a2z_operating_report', arguments: args }); render(out && out.structuredContent); }
+    if (window.openai && window.openai.callTool) { const out = await window.openai.callTool('a2z_operating_report', args); render(pick(out)); }
+    else { const out = await send('tools/call', { name: 'a2z_operating_report', arguments: args }); render(pick(out)); }
   } catch { meta.textContent = 'Refresh failed. The numbers shown may be old.'; }
 }
 document.getElementById('refresh').onclick = refresh; preset.onchange = refresh;
@@ -80,7 +83,7 @@ if (DASHBOARD_URL) {
   b.onclick = () => { if (window.openai && window.openai.openExternal) window.openai.openExternal({ href: DASHBOARD_URL }); else send('ui/open-link', { url: DASHBOARD_URL }).catch(() => {}); };
 }
 if (window.openai) {
-  const show = () => { if (window.openai.toolOutput) render(window.openai.toolOutput); };
+  const show = () => { if (window.openai.toolOutput) render(pick({ _meta: window.openai.toolResponseMetadata, structuredContent: window.openai.toolOutput })); };
   show(); window.addEventListener('openai:set_globals', show);
 } else {
   send('ui/initialize', { protocolVersion: '2025-11-21', appInfo: { name: 'a2z-dashboard', version: '1.0.0' }, appCapabilities: {} })

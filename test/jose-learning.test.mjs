@@ -179,19 +179,22 @@ test('an identical question outside email is reworded once, answers are left alo
   assert.equal(avoidRepeat('Harbor Plaza is in Proposal Sent.', 'Harbor Plaza is in Proposal Sent.', 'status').repeated, false);
 });
 
-test('Groq: 120b by default, a pinned voice model wins, and one brief outage is retried', async () => {
+test('Groq: 120b first with 20b behind it, a pinned voice model wins, and one brief outage is retried', async () => {
   const { reason, reasoningProviders } = await import('../netlify/functions/lib/voice/providers.mjs');
   const env = { VOICE_APPROVED_REASONING: 'groq', GROQ_API_KEY: 'g' };
   assert.equal(reasoningProviders(env)[0][2], 'openai/gpt-oss-120b');
   assert.equal(reasoningProviders({ ...env, GROQ_MODEL: 'other', VOICE_GROQ_MODEL: 'openai/gpt-oss-120b' })[0][2], 'openai/gpt-oss-120b');
-  const run = async (first, headers = {}) => {
+  const run = async (first, headers = {}, extra = {}) => {
     let calls = 0;
-    const ctx = { env, signal: new AbortController().signal, fetchImpl: async () => (++calls === 1 ? new Response('', { status: first, headers }) : Response.json({ choices: [{ message: { content: 'ok' } }] })) };
+    const ctx = { env: { ...env, ...extra }, signal: new AbortController().signal, fetchImpl: async () => (++calls === 1 ? new Response('', { status: first, headers }) : Response.json({ choices: [{ message: { content: 'ok' } }] })) };
     const result = await reason(ctx, []).catch(error => ({ error: error.status }));
     return { ...result, calls };
   };
   assert.equal((await run(503)).answer, 'ok');
   assert.equal((await run(429, { 'retry-after': '0.05' })).answer, 'ok');
-  assert.deepEqual(await run(429, { 'retry-after': '30' }), { error: 429, calls: 1 });
-  assert.deepEqual(await run(401), { error: 502, calls: 1 });
+  const covered = await run(429, { 'retry-after': '30' });
+  assert.deepEqual([covered.answer, covered.model, covered.calls], ['ok', 'openai/gpt-oss-20b', 2], 'a long limit on 120b is answered by 20b in the same turn');
+  const single = { VOICE_GROQ_BACKUP_MODEL: 'off' };
+  assert.deepEqual(await run(429, { 'retry-after': '30' }, single), { error: 429, calls: 1 });
+  assert.deepEqual(await run(401, {}, single), { error: 502, calls: 1 });
 });

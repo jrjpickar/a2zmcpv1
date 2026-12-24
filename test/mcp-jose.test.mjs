@@ -28,7 +28,7 @@ const names = async env => (await rpc('tools/list', {}, env)).result.tools.map(t
 
 test('Jose tools appear only when their bridges are configured; writes need MCP_DESK_WRITE=on', async () => {
   assert.ok(!(await names(base)).some(name => name.startsWith('jose_')));
-  assert.deepEqual((await names({ ...base, ...desk })).filter(name => name.startsWith('jose_')), ['jose_capabilities', 'jose_chat', 'jose_desk_read', 'jose_find_jobs', 'jose_read_texts']);
+  assert.deepEqual((await names({ ...base, ...desk })).filter(name => name.startsWith('jose_')), ['jose_capabilities', 'jose_open', 'jose_chat', 'jose_desk_read', 'jose_find_jobs', 'jose_read_texts']);
   const on = await names({ ...base, ...desk, MCP_DESK_WRITE: 'on' });
   assert.ok(on.includes('jose_desk_preview') && on.includes('jose_desk_confirm'));
   const noOperator = { ...base, ...desk, ESTIMATING_DASHBOARD_USER_ID: '', MCP_DESK_WRITE: 'on' };

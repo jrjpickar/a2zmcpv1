@@ -120,6 +120,7 @@ export function withBackupKeys(fetchImpl, { env = process.env, openStore = () =>
     // Limits are per model at Groq, so a key rests for this model only. A rejected key (401) rests for all of them.
     const slot = key => key + '|' + modelOf(init?.body);
     const awake = key => (resting.get(slot(key)) || 0) <= now() && (resting.get(key) || 0) <= now();
+    const waits = new Map(); // key -> milliseconds until Groq takes it again, as told in this request
     // True when the reply should go back to the caller. The newest reply is kept, and the one it replaces is closed.
     const attempt = async (key, options) => {
       const previous = response;
@@ -127,19 +128,29 @@ export function withBackupKeys(fetchImpl, { env = process.env, openStore = () =>
       catch (failure) { if (init?.signal?.aborted) throw failure; error = failure; return false; }
       void previous?.body?.cancel().catch(() => {});
       if (!switches(response.status)) return true;
+      if (response.status === 429 && Number(response.headers.get('retry-after')) > 0) waits.set(key, Number(response.headers.get('retry-after')) * 1000);
       if (response.status === 401) resting.set(key, now() + 600000);
       else if (response.status < 500) resting.set(slot(key), now() + (response.status === 429 ? rest(response) : 600000));
       return false;
     };
     const mainFirst = awake(main);
     if (mainFirst && await attempt(main, init)) return response;
-    for (const key of (await backups(env, openStore, now())).filter(awake)) {
+    const others = await backups(env, openStore, now());
+    for (const key of others.filter(awake)) {
       if (init?.signal?.aborted) break;
       headers.set('authorization', 'Bearer ' + key);
       if (await attempt(key, { ...init, headers: Object.fromEntries(headers), redirect: 'error' })) return response;
     }
     // Main was resting and no backup could answer: ask main after all.
     if (!mainFirst && !init?.signal?.aborted && await attempt(main, init)) return response;
+    if (response?.status === 429 && others.length) {
+      // Every account is limited. Report the one that is free first, not the one that happened to be asked last.
+      const soonest = Math.min(...[main, ...others].map(key => waits.get(key) ?? Math.max(1000, (resting.get(slot(key)) || 0) - now(), (resting.get(key) || 0) - now())));
+      const headers = new Headers(response.headers);
+      headers.set('retry-after', String(soonest / 1000));
+      void response.body?.cancel().catch(() => {});
+      return new Response(null, { status: 429, headers });
+    }
     if (response) return response;
     throw error;
   };

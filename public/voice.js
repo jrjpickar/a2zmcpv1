@@ -50,7 +50,7 @@ const panel = `
     <div class="voice-log" data-log role="log" aria-label="Conversation"></div>
     <form class="voice-text">
       <label for="voice-question">Message Jose</label>
-      <div><input id="voice-question" data-text maxlength="1000" enterkeyhint="send" disabled required><button disabled>Send</button></div>
+      <div><input id="voice-question" data-text maxlength="1000" placeholder="Type a message" autocomplete="off" enterkeyhint="send" disabled required><button disabled>Send</button></div>
     </form>
     <div class="voice-options">
       <label class="voice-option"><input type="checkbox" data-speak checked> Speak replies</label>
@@ -103,6 +103,16 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let serverDown = false, browserDown = false;
   const serverSpeech = () => !serverDown && modes.some(mode => mode !== 'browser');
   const browserSpeech = () => Boolean(!browserDown && Recognition && modes.includes('browser'));
+
+  // The iPhone keyboard covers the page without resizing it. Keep the call inside the part that can be seen.
+  const view = window.visualViewport;
+  const fit = () => {
+    const small = view.scale === 1 && view.height < window.innerHeight - 80;
+    const style = document.documentElement.style;
+    if (small) { style.setProperty('--call-height', Math.round(view.height) + 'px'); window.scrollTo?.(0, 0); }
+    else style.removeProperty('--call-height');
+  };
+  view?.addEventListener?.('resize', fit);
 
   const LABELS = { idle: 'Ready to connect', connecting: 'Connecting', reconnecting: 'Reconnecting', offline: 'Disconnected',
     ready: 'Connected · mic off', listening: 'Listening', hearing: 'Hearing you', thinking: 'Thinking', speaking: 'Speaking', error: 'Connection problem' };

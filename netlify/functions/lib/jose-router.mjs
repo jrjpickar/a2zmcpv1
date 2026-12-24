@@ -175,6 +175,10 @@ async function externalRoute(kind, text, deps, task, now) {
 
 const CAPABILITY_QUESTION = /\b(?:what (?:can|do) you (?:do|help)|what are you able to|your (?:capabilities|abilities)|what tools do you have)\b|^\s*(?:(?:hey|ok(?:ay)?)[,\s]+)*(?:jose[,\s]+)?(?:can|could) you (?:really |actually )?(?:send|e-?mail|draft|read|check|see|access) [^?]{0,40}\??\s*$/i;
 
+// A hello or a thank you needs no report and no model.
+const GREETING = /^(?:hi|hey|hello|good (?:morning|afternoon|evening))(?:[,\s]+(?:there|jose))*[.!\s]*$/i;
+const THANKS = /^(?:ok(?:ay)?[,\s]+)?(?:thanks|thank you|thx)(?:[,\s]+(?:so much|a lot|jose))*[.!\s]*$/i;
+
 export async function routeTurn(text, deps) {
   const now = deps.now ?? Date.now();
   const task = liveTask(deps.session?.task, now) || null;
@@ -188,6 +192,10 @@ export async function routeTurn(text, deps) {
       } catch { return { answer: "I couldn't save that address. The draft is still in your Drafts.", task: null, source: 'email' }; }
     }
     if (/^(?:no|nope|nah|not now|no thanks?|don'?t)[.!\s]*$/i.test(t)) return { answer: "Okay, I won't keep it.", task: null, source: 'email' };
+  }
+  if (!task && !deps.session?.pending) {
+    if (GREETING.test(t)) return { answer: 'Hey, this is Jose. What do you need?' };
+    if (THANKS.test(t)) return { answer: 'You got it. Anything else?' };
   }
   const forget = /^(?:jose[,\s]+)?(?:please\s+)?forget\s+(.+?)(?:'s|s'|’s)?\s+(?:e-?mail(?: address)?|address)[.!\s]*$/i.exec(t)?.[1];
   if (forget && deps.access?.mailbox) {

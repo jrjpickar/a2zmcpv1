@@ -77,11 +77,21 @@ export async function keyAuth(request, { env, openStore, now = Date.now() }) {
   const supplied = /^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
   if (!supplied.startsWith(KEY_PREFIX) || supplied.length < 20 || supplied.length > 80 || !openStore) return null;
   const digest = createHash('sha256').update(supplied).digest();
-  let entry = null;
-  try {
-    for (const item of await readKeys(await openStore())) {
+  return accessOf(keys => {
+    let entry = null;
+    for (const item of keys) {
       if (typeof item?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) && timingSafeEqual(digest, Buffer.from(item.sha256, 'hex'))) entry = item;
     }
+    return entry;
+  }, { env, openStore, now });
+}
+
+// The same access for a key that is known by its ID: a chat app signed in through oauth.mjs. Every rule above applies.
+export const accessByKeyId = (id, options) => accessOf(keys => keys.find(item => item.id === id) ?? null, { now: Date.now(), ...options });
+
+async function accessOf(find, { env, openStore, now }) {
+  try {
+    const entry = find(await readKeys(await openStore()));
     if (!entry || dead(entry, now)) return null;
     const person = (await loadDirectory({ env, openStore, now, strict: true, fresh: true })).userByUid(entry.uid); // deactivated or removed person: null
     // Offboarding ends every key made before it, so reactivating a person does not bring old keys back. Other edits keep keys.

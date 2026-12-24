@@ -55,9 +55,22 @@ Example token entry: `{ "name": "ada-chatgpt", "sha256": "<sha256 of the token>"
 
 ## Connect
 
-- Claude: add a custom connector with the `/mcp` URL and the bearer token (header). The widget shows in chat.
-- ChatGPT: custom connectors in developer mode. ChatGPT cannot send a custom Authorization header from its UI as far as I know, so use `MCP_URL_TOKEN=on` and the `https://<host>/mcp/<token>` form (server already supports it), or put OAuth in front. Not verified in a real ChatGPT. Treat the URL as a secret.
-- Reconnect the client after deploy to refresh tools.
+Use `https://a2zmcpv1.netlify.app/mcp/jose` in both apps. It lists the Jose tools only (about 2,000 tokens; `/mcp` lists every tool, about 16,000). The VM address is on Tailscale only, so the chat apps cannot reach it.
+
+1. An administrator makes a key for the person (dashboard, Admin, Keys). Jose Desk reads and `jose_chat` need the `estimator` role. Writes also need Desk admin, the `desk:write` scope and `MCP_DESK_WRITE=on`.
+2. Claude: Settings, Connectors, add a custom connector with the address above. ChatGPT: turn on developer mode, then add an app with the same address and OAuth.
+3. The A2Z page "Connect Jose" opens. The person enters their own A2Z key once. The chat app never gets that key.
+4. In a chat, say "open Jose". `jose_open` draws the Jose chat page.
+
+Reconnect after a deploy that changes the tools. The URL-token form (`MCP_URL_TOKEN`) is no longer needed for ChatGPT.
+
+### Sign-in (`lib/oauth.mjs`, `oauth.mjs`)
+
+OAuth 2.1 with PKCE S256, for `/mcp/jose` only. Codes live 2 minutes and work once. Access tokens live 1 hour. Refresh tokens live 60 days and change at each use. Every call checks the key and the person again, so a revoked key stops at once. Only ChatGPT, Claude and loopback redirect addresses are accepted. The signing secret is derived from `MCP_KEY`; a new `MCP_KEY` signs everyone out. Netlify serves these pages; the VM does not.
+
+### Jose page (`lib/jose-widget.mjs`)
+
+Messages go to `jose_chat` through the host. A change to the Desk is handed to the chat, which must still preview it and get a confirm.
 
 ## `jose_chat`: talk to Jose in plain words
 
@@ -79,6 +92,6 @@ New: `lib/jose-mcp.mjs`, `lib/dashboard-widget.mjs`, `test/mcp-jose.test.mjs`. E
 
 ## Not verified
 
-No real Claude or ChatGPT connection, no widget render in either host, no live Desk call. Voice quality is each app's own. Open: per token roles beyond `deskAdmin`, jose memory and Slack are not exposed, OAuth for ChatGPT.
+No real Claude or ChatGPT connection, no widget render in either host, no live Desk call. Voice quality is each app's own. Open: per token roles beyond `deskAdmin`, jose memory and Slack are not exposed.
 
 Tests: `deno test -A --no-check --no-lock test/`: 398 pass, 7 fail (`report-cache`, same 7 the multi-user session reports on baseline).

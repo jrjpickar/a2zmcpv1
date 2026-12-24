@@ -96,7 +96,7 @@ const voiceExtract = ctx => async text => {
   const timer = setTimeout(() => deadline.abort(new DOMException('Voice extraction timed out', 'TimeoutError')), limit(ctx.env, 'VOICE_EXTRACT_TIMEOUT_MS', 2500, 6000));
   try {
     const quick = { ...ctx, signal: AbortSignal.any([ctx.signal, deadline.signal]) };
-    const { answer } = await reason(quick, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }]);
+    const { answer } = await reason(quick, [{ role: 'system', content: EXTRACT_INSTRUCTION }, { role: 'user', content: text }], { light: true });
     const raw = answer.replace(/^```(?:json)?\s*|\s*```$/g, '');
     return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
   } finally { clearTimeout(timer); }
