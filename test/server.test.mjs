@@ -280,3 +280,16 @@ test('server: the Connect Slack page opens without a sign-in and says when it is
   assert.equal((await fetch(server.base + '/admin-link.css')).status, 200);
   assert.equal((await fetch(server.base + '/api/slack-link')).status, 401);
 });
+
+test('private server: a wrong key gets a clear page, and the sign-in helper loads without a sign-in', async t => {
+  const server = await start({ DASHBOARD_KEY: 'dashboard-test-key-0123456789' });
+  t.after(server.stop);
+  const headers = { 'x-forwarded-proto': 'https', origin: server.base.replace('http:', 'https:') };
+  const bad = await fetch(server.base + '/login', { method: 'POST', redirect: 'manual', headers, body: new URLSearchParams({ key: 'wrong' }) });
+  assert.equal(bad.status, 401);
+  assert.match(await bad.text(), /role="alert">That key did not work/);
+  assert.equal((await fetch(server.base + '/login.mjs', { headers })).status, 200);
+  const page = await fetch(server.base + '/', { headers });
+  assert.equal(page.status, 401);
+  assert.match(await page.text(), /Your A2Z key/);
+});

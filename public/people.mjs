@@ -46,12 +46,16 @@ const initials = name => (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).
 const hue = uid => 'tone-' + [...uid].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6;
 
 // Changing your own access ends your session on purpose. renew() signs in again, and the refused request (401, so nothing ran) is sent once more.
-export function peopleCall(headers, renew = async () => false, fetchImpl = (...args) => fetch(...args)) {
+// A request that gets no answer ends after waitMs, so the Save button always comes back.
+export function peopleCall(headers, renew = async () => false, fetchImpl = (...args) => fetch(...args), waitMs = 25000) {
+  const slow = body => new Error('The server did not answer. ' + (body ? 'Press Refresh to see if it was saved.' : 'Try again.'));
+  const within = (work, body) => { let timer; return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(slow(body)), waitMs); })]).finally(() => clearTimeout(timer)); };
   return async (path, body) => {
-    const send = () => fetchImpl(path, { cache: 'no-store', headers: headers(body ? { 'Content-Type': 'application/json' } : {}), ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    const send = () => within(ask(), body);
+    const ask = () => fetchImpl(path, { cache: 'no-store', signal: AbortSignal.timeout(waitMs + 1000), headers: headers(body ? { 'Content-Type': 'application/json' } : {}), ...(body && { method: 'POST', body: JSON.stringify(body) }) });
     let response = await send();
-    if (response.status === 401 && await renew().catch(() => false)) response = await send();
-    const data = await response.json().catch(() => ({}));
+    if (response.status === 401 && await within(renew(), body).catch(() => false)) response = await send();
+    const data = await within(response.json().catch(() => ({})), body);
     if (!response.ok) throw new Error(data.error || 'That did not work (HTTP ' + response.status + ').');
     return data;
   };
@@ -155,7 +159,7 @@ export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
 
   // ---------- editor ----------
   let form = null;
-  const touch = () => { dirty = true; const save = form?.querySelector('[data-save]'); if (save) save.disabled = false; };
+  const touch = () => { dirty = true; const save = form?.querySelector('[data-save]'); if (save) { save.disabled = false; if (!draft) save.textContent = 'Save changes'; } };
   const leave = async () => !dirty || await askConfirm('Leave without saving the changes to ' + (form?.elements.name.value || 'this person') + '?');
   async function select(uid) {
     if (busy || (uid === selected && !draft) || !await leave()) return;
@@ -172,7 +176,7 @@ export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
     if (!draft.name) form.elements.name.focus();
   }
 
-  function renderEditor() {
+  function renderEditor(saved = false) {
     dirty = false; notes = []; removed = []; prefsReady = false;
     const user = draft || records[selected];
     if (!user) { form = null; editor.replaceChildren(el('div', { className: 'surface people-empty' }, el('h3', {}, 'Pick a person'), el('p', { className: 'muted' }, 'Or open "Not added" to bring in someone from Slack or HighLevel.'))); return; }
@@ -230,7 +234,7 @@ export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
       if (busy || !await askConfirm('Stop posting in Slack as ' + user.name + '? They can connect again later.')) return;
       void run(async () => { await call('/api/slack-link', { action: 'unlink', uid }); await readConnected(); renderEditor(); return 'Slack posting disconnected.'; });
     };
-    const save = el('button', { type: 'submit', className: 'primary', disabled: !draft }, draft ? 'Add person' : 'Save changes');
+    const save = el('button', { type: 'submit', className: 'primary', disabled: !draft, title: draft ? '' : 'Nothing to save. Change something first.' }, draft ? 'Add person' : saved ? 'Saved ✓' : 'Save changes');
     save.dataset.save = '';
     const power = draft ? el('button', { type: 'button' }, 'Cancel') : el('button', { type: 'button', className: off ? '' : 'danger' }, off ? 'Turn access back on' : 'Turn off all access');
     power.onclick = async () => {
@@ -271,7 +275,7 @@ export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
         if (prefs) try { await call('/api/people', prefs); } catch (error) { problem = error.message; }
         // Keep what was typed on screen when only the second save failed, so nothing has to be written again.
         if (problem) { throw new Error('Accounts and access are saved. The Jose settings are not: ' + problem); }
-        renderEditor();
+        renderEditor(true);
         return adding ? 'Added.' : 'Saved.';
       });
     };
@@ -288,12 +292,15 @@ export function mountPeople(root, headers, { onCount = () => {}, renew } = {}) {
     status.classList.remove('bad');
     const controls = [...root.querySelectorAll('button,input,select,textarea')].filter(control => !control.disabled);
     for (const control of controls) control.disabled = true;
+    root.setAttribute('aria-busy', 'true');
+    const button = form?.querySelector('[data-save]'), label = button?.textContent;
+    if (button) button.textContent = 'Saving…';
     try {
       const done = status.textContent = await action();
       setTimeout(() => { if (status.textContent === done) status.textContent = ''; }, 5000);
     }
     catch (error) { status.textContent = error.message; status.classList.add('bad'); }
-    finally { for (const control of controls) control.disabled = false; busy = false; }
+    finally { for (const control of controls) control.disabled = false; if (button) button.textContent = label; root.removeAttribute('aria-busy'); busy = false; }
   }
   function applyUsers(history) {
     version = history.version;

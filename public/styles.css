@@ -120,7 +120,9 @@ button, select, input { font: inherit; color: inherit; border: 1px solid var(--l
 #refresh:hover, #signin button:hover { background: #f0c18a; }
 button { cursor: pointer; }
 button:hover, button:focus-visible, button[aria-pressed="true"] { border-color: var(--accent); }
-button:disabled { opacity: .55; cursor: wait; }
+/* A button with nothing to do is not loading. The busy pointer shows only while a request runs. */
+button:disabled { opacity: .55; cursor: default; }
+[aria-busy="true"], [aria-busy="true"] button { cursor: progress; }
 .heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-block: 24px 17px; }
 h1, h2, p { margin: 0; }
 .pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: #151a16; }
@@ -537,3 +539,15 @@ h2 { font-size: 1.02rem; letter-spacing: -.02em; }
   .jarvis-chip { flex: none; }
   .jarvis-composer textarea { font-size: 16px; }
 }
+
+/* Sign in with your own key */
+.access h1 { margin-bottom: 12px; font-size: 1.25rem; }
+#signin > label:not(.stay), #signin .muted, .signin-error { flex-basis: 100%; }
+#signin input#key { flex: 1 1 220px; min-width: 0; min-height: 48px; font-size: 16px; }
+#signin button[type="submit"] { flex-basis: 100%; min-height: 50px; }
+#signin .signin-tool { min-height: 48px; background: #1c221d; color: inherit; border-color: var(--line); }
+.signin-tools { display: flex; gap: 8px; }
+.signin-error { color: #ff8b95; }
+.install-hint { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.45; }
+.install-hint button { width: 100%; min-height: 48px; }
+@media (max-width: 700px) { #call-brain { min-height: 48px; padding-inline: 20px; background: var(--accent); color: #1c1309; border-color: var(--accent); font-weight: 650; } }

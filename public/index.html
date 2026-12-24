@@ -35,7 +35,8 @@
   </header>
   <section id="auth" class="surface access" hidden>
     <p id="preview-access" hidden></p>
-    <form id="signin"><label for="key">Dashboard access key</label><input id="key" type="password" autocomplete="current-password" required><button type="submit">Unlock</button><label class="stay"><input id="remember" type="checkbox"> Stay signed in on this device for 30 days</label></form>
+    <h1>Sign in to Jose</h1>
+    <form id="signin"><p class="muted" id="key-help">Paste your own A2Z key. You do this once on this device.</p><p class="signin-error" id="signin-error" role="alert" hidden></p><label for="key">Your A2Z key</label><input id="key" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" placeholder="a2z_…" aria-describedby="key-help" required><button type="submit">Sign in</button><label class="stay"><input id="remember" type="checkbox"> Keep me signed in on this device for 30 days</label></form>
   </section>
   <main id="dashboard" hidden>
     <section id="brain" class="brain" aria-label="Operations city">

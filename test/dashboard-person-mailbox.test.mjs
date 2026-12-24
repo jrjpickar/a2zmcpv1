@@ -208,19 +208,19 @@ test('saved chats and learned memory never hand one person mail text from anothe
   await w.post(w.jarvis, '/api/jarvis', ben, { role: 'email', prompt: 'What needs a reply?', newThread: true });
   assert.ok(w.prompts.length && w.prompts.every(prompt => !prompt.includes('ana@example.test')), 'a rated answer reached another person');
 
-  // A custom bot over the mailbox shares its chat list, but not the answers.
+  // A chat with a custom bot over the mailbox belongs to the person who had it.
   const bot = (await (await w.post(w.memory, '/api/jarvis-memory', ana, { action: 'bot-create', role: 'main', bot: { name: 'Mail helper', instructions: 'Help', context: 'mail' } })).json()).bot;
   const botChat = await (await w.post(w.jarvis, '/api/jarvis', ana, { role: bot.id, prompt: 'Anything new?', newThread: true })).json();
   assert.equal(botChat.answer, 'ANSWER secret of ana@example.test');
-  const mine = await (await open(ana, bot.id, botChat.threadId)).json(), theirs = await (await open(ben, bot.id, botChat.threadId)).json();
+  const mine = await (await open(ana, bot.id, botChat.threadId)).json();
   assert.deepEqual(secrets(mine), ['secret of ana@example.test']);
-  assert.deepEqual(secrets(theirs), []);
-  assert.match(theirs.thread.messages[1].content, /not yours/);
+  assert.equal((await open(ben, bot.id, botChat.threadId)).status, 404);
+  assert.deepEqual(await list(ben, bot.id), []);
   assert.deepEqual((await (await w.get(w.memory, '/api/jarvis-memory?role=' + bot.id + '&q=secret', ben)).json()).results, []);
   assert.equal((await w.post(w.memory, '/api/jarvis-memory', ben, { action: 'feedback', role: bot.id, threadId: botChat.threadId, messageId: botChat.messageId, rating: 1 })).status, 404);
   await w.post(w.memory, '/api/jarvis-memory', ana, { action: 'feedback', role: bot.id, threadId: botChat.threadId, messageId: botChat.messageId, rating: 1 });
   w.prompts.length = 0;
-  await w.post(w.jarvis, '/api/jarvis', ben, { role: bot.id, prompt: 'Anything new?', threadId: botChat.threadId });
+  await w.post(w.jarvis, '/api/jarvis', ben, { role: bot.id, prompt: 'Anything new?', newThread: true });
   assert.ok(w.prompts.length && w.prompts.every(prompt => !prompt.includes('ana@example.test')), 'bot memory or history carried mail text');
 });
 

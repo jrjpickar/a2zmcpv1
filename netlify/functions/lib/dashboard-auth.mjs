@@ -4,6 +4,7 @@ import { adminSessionIdentity } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { authorized } from './http.mjs';
 import { guessingBlocked, wrongKey } from './auth-limit.mjs';
+import { hasPersonCookie, personAccess } from './person-session.mjs';
 
 const lifetimeSeconds = 900;
 const list = value => (value || '').split(',').map(item => item.trim()).filter(Boolean);
@@ -164,6 +165,10 @@ export async function verifiedDashboardAccess(request, env = process.env, openSt
 
 async function checkedAccess(request, env, openStore) {
   const { adminCookie, ownerCookie } = adminCookies(request, env);
+  // Signed in with their own key. A key, an admin link or a HighLevel session in the same request goes first.
+  if (!request.headers.has('x-a2z-session') && !request.headers.has('x-a2z-slack-user') && !request.headers.get('x-a2z-key') && !adminCookie && !ownerCookie && hasPersonCookie(request)) {
+    return personAccess(request, { env, openStore: openStore || ((env.NETLIFY || env.SUPABASE_URL) ? () => openJarvisStore(env) : undefined), identify: marketplaceIdentity });
+  }
   if (!request.headers.has('x-a2z-session') && !request.headers.has('x-a2z-slack-user') && !adminCookie?.slackUserId && !ownerCookie?.slackUserId) return dashboardAccess(request, env);
   try { return dashboardAccess(request, env, await accessDirectory(env, openStore)); } catch { return null; }
 }

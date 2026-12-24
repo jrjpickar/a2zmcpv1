@@ -8,6 +8,7 @@ import { callLink, localNetworkAllowed, openCallPage } from './call-page.mjs';
 import { createCallWidget } from './call-widget.mjs';
 import { setupMap, stations } from './map.js';
 import { instructionsForm } from './instructions.mjs';
+import { cleanKey, easySignIn, isPersonKey } from './login.mjs';
 
 const $ = id => document.getElementById(id);
 const number = value => value == null ? '-' : new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(value);
@@ -1171,7 +1172,7 @@ async function refresh() {
       digest = { sections: [], count: 0, cursor: null };
       if (selected === 'mail') selected = null;
     }
-    if (highlevelMode) {
+    if (highlevelMode || report.access?.admin !== true) {
       $('nav-health').hidden = $('nav-jarvis').hidden = report.access?.admin !== true;
       if (report.access?.admin !== true && ($('health').hidden === false || $('jarvis').hidden === false)) route();
     }
@@ -1241,10 +1242,11 @@ async function staySignedIn() {
   sessionStorage.removeItem('a2z-key');
   return true;
 }
+let session = null;
 async function sessionButtons() {
   if (highlevelMode) return;
   // The private server has its own sign-in page with the same choice.
-  const session = key || liveMail ? { active: true } : await fetch('/api/admin-session', { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null);
+  session = key || liveMail ? { active: true } : await fetch('/api/admin-session', { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null);
   $('signout').hidden = session?.active !== true;
   $('stay').hidden = liveMail || session?.active !== true || session.remembered === true;
 }
@@ -1260,14 +1262,35 @@ $('signout').addEventListener('click', async () => {
   const keyOnly = Boolean(key); // nothing on the server to end
   sessionStorage.removeItem('a2z-key');
   key = '';
-  const done = await Promise.all([adminSession({ action: 'signout' }), ...(liveMail ? [fetch('/logout', { method: 'POST' }).then(r => r.ok)] : [])]).then(results => results.at(-1), () => false);
+  const done = await Promise.all([adminSession({ action: 'signout' }), ...(liveMail || (session?.personal && callsHere()) ? [fetch('/logout', { method: 'POST' }).then(r => r.ok)] : [])]).then(results => results.at(-1), () => false);
   if (done || keyOnly) { location.replace('/'); return; }
   $('signout').disabled = false;
   window.alert('Sign out did not reach the server. Check your connection and try again.');
 });
+easySignIn($('signin'));
 $('signin').addEventListener('submit', async event => {
   event.preventDefault();
-  key = $('key').value.trim();
+  const typed = cleanKey($('key').value), problem = $('signin-error'), submit = event.currentTarget.querySelector('[type="submit"]');
+  problem.hidden = true;
+  // A person's own key is traded for a cookie at once. It is never kept in the page.
+  if (isPersonKey(typed)) {
+    submit.disabled = true;
+    submit.textContent = 'Signing in…';
+    try {
+      const response = await fetch('/api/admin-session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-a2z-key': typed },
+        body: JSON.stringify({ action: 'unlock', remember: $('remember').checked }), signal: AbortSignal.timeout(20000) });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'Sign-in did not work. Try again.');
+      key = '';
+      sessionStorage.removeItem('a2z-key');
+      $('key').value = '';
+      await refresh();
+    } catch (error) {
+      problem.textContent = error.name === 'TimeoutError' || error instanceof TypeError ? 'No answer from Jose. Check your connection and try again.' : error.message;
+      problem.hidden = false;
+    } finally { submit.disabled = false; submit.textContent = 'Sign in'; }
+    return;
+  }
+  key = typed;
   $('key').value = '';
   // If the cookie cannot be made, or the key is wrong, the normal sign-in below still runs and says so.
   if (!$('remember').checked || !await staySignedIn()) sessionStorage.setItem('a2z-key', key);
@@ -1436,7 +1459,7 @@ function groqPanelAccess() {
   panel.hidden = !owner;
 }
 function route() {
-  const canAdmin = !highlevelMode || report?.access?.admin === true;
+  const canAdmin = !highlevelMode && !report ? true : report?.access?.admin === true;
   const view = report?.access?.menu === true && location.hash === '#settings' ? 'settings' : canAdmin && location.hash === '#health' ? 'health' : canAdmin && location.hash === '#jarvis' ? 'jarvis' : 'city';
   $('brain').hidden = view !== 'city';
   $('settings').hidden = view !== 'settings';

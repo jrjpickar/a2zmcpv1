@@ -1,10 +1,18 @@
 import { authorized, json } from './lib/http.mjs';
 import { readBody } from './lib/jarvis-http.mjs';
 import { adminOrigin, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
-import { adminCookies, donutKey, ownerSigningKey } from './lib/dashboard-auth.mjs';
+import { adminCookies, donutKey, marketplaceIdentity, ownerSigningKey, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { clearPersonSession, hasPersonCookie, isPersonKey, signInWithKey } from './lib/person-session.mjs';
 import { loadDirectory, slackAdmins } from './lib/users.mjs';
 import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
+
+// One device holds one sign-in: a new one ends the other kind.
+function withCookies(body, status, ...cookies) {
+  const response = json(body, status);
+  for (const cookie of cookies) response.headers.append('set-cookie', cookie);
+  return response;
+}
 
 export function createAdminSessionHandler({ env = process.env, openStore = () => openJarvisStore(env) } = {}) {
   // The session in the cookie, if its person may still sign in. Throws when the user directory cannot be read.
@@ -25,16 +33,32 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     if (request.method === 'GET') {
       try {
         const identity = await current(request);
+        if (!identity && hasPersonCookie(request)) {
+          const person = await verifiedDashboardAccess(request, env, openStore);
+          if (person?.personal) return json({ active: true, remembered: true, personal: true });
+        }
         return json({ active: Boolean(identity), remembered: identity?.remembered === true });
       }
       catch { return json({ active: false }, 503); }
     }
     if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
-    if (origin !== adminOrigin(env) || request.headers.get('origin') !== origin) return json({ error: 'Origin rejected.' }, 403);
+    if (request.headers.get('origin') !== origin) return json({ error: 'Origin rejected.' }, 403);
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({ error: 'Expected JSON.' }, 415);
     let body;
     try { body = await readBody(request, 1024); } catch { return json({ error: 'Invalid admin request.' }, 400); }
-    if (body?.action === 'signout') return json({ active: false }, 200, { 'set-cookie': clearAdminSession() });
+    if (body?.action === 'signout') return withCookies({ active: false }, 200, clearAdminSession(), clearPersonSession());
+    // Your own a2z_ key works on every address this app is served from.
+    if (body?.action === 'unlock' && isPersonKey(request.headers.get('x-a2z-key'))) {
+      if (guessingBlocked(request)) return json({ error: 'Too many tries. Wait a minute, then try again.' }, 429, { 'Retry-After': '60' });
+      const supplied = request.headers.get('x-a2z-key');
+      const result = await signInWithKey(supplied, { env, openStore, remember: body.remember === true, identify: marketplaceIdentity });
+      if (result.error) {
+        if (result.status === 401) wrongKey(request, supplied);
+        return json({ error: result.error }, result.status);
+      }
+      return withCookies({ active: true, personal: true }, 200, result.cookie, clearAdminSession());
+    }
+    if (origin !== adminOrigin(env)) return json({ error: 'Origin rejected.' }, 403);
     // "Stay signed in" for someone who is signed in now, for example from a Slack admin link.
     if (body?.action === 'remember') {
       try {
@@ -46,12 +70,12 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
     if (body?.action === 'unlock') {
       const remember = body.remember === true;
       if (guessingBlocked(request)) return json({ error: 'Too many wrong keys. Try again in a minute.' }, 429, { 'Retry-After': '60' });
-      if (ownerKey && authorized(request, donutKey(env), 'x-a2z-key')) return json({ active: true }, 200, { 'set-cookie': newAdminSession(ownerKey, undefined, remember) });
+      if (ownerKey && authorized(request, donutKey(env), 'x-a2z-key')) return withCookies({ active: true }, 200, newAdminSession(ownerKey, undefined, remember), clearPersonSession());
       if (!key || key.length < 24 || !authorized(request, key, 'x-a2z-key')) {
         wrongKey(request, request.headers.get('x-a2z-key'));
         return json({ error: 'Administrator key rejected.' }, 401);
       }
-      return json({ active: true }, 200, { 'set-cookie': newAdminSession(key, undefined, remember) });
+      return withCookies({ active: true }, 200, newAdminSession(key, undefined, remember), clearPersonSession());
     }
     if (body?.action !== 'redeem' || !key || key.length < 24) return json({ error: 'Invalid admin request.' }, 400);
     try {
@@ -62,7 +86,7 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
       const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
       const isOwner = slackId => Boolean(ownerKey && operator && directory.userBySlack(slackId)?.ghlUserId === operator);
       const session = await redeemAdminLink(await openStore(), key, body.token, admins, slackId => (isOwner(slackId) ? ownerKey : key), directory);
-      if (session) return json({ active: true }, 200, { 'set-cookie': session });
+      if (session) return withCookies({ active: true }, 200, session, clearPersonSession());
       return json({ error: 'This link expired or was already used. Ask JARVIS for a new admin link in Slack.' }, 403);
     } catch {
       return json({ error: 'Admin sign-in is temporarily unavailable.' }, 503);

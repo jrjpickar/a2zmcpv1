@@ -183,7 +183,7 @@ export function createJarvisPanel({ headers, preset = () => 'mtd' }) {
 
   function renderThreadRow(entry, open, searchResult = false) {
     const button = node('button', { type: 'button', className: 'jarvis-thread' + (entry.id === threadId ? ' active' : ''), onclick: open },
-      node('span', {}, (entry.pinned ? '📌 ' : '') + entry.title), searchResult ? node('small', {}, entry.snippet || 'Title match') : node('small', {}, new Date(entry.updatedAt).toLocaleString()));
+      node('span', {}, (entry.pinned ? '📌 ' : '') + entry.title), searchResult ? node('small', {}, entry.snippet || 'Title match') : node('small', {}, new Date(entry.updatedAt).toLocaleString() + (entry.shared ? ' · older, shared by admins' : '')));
     const act = (label, title, handler) => node('button', { type: 'button', className: 'jarvis-icon', title, ariaLabel: title, onclick: handler }, label);
     return node('li', {}, button,
       act(entry.pinned ? '◉' : '○', entry.pinned ? 'Unpin chat' : 'Pin chat', () => threadAction({ action: 'pin', threadId: entry.id, pinned: !entry.pinned })),

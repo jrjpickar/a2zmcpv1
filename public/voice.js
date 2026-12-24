@@ -98,7 +98,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
   let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '';
   // Presentation state. Every value here is set from a real call event, never from a timer.
-  let failure = null, micIssue = '', hearing = false;
+  let failure = null, micIssue = '', hearing = false, soundHeld = false;
   // Speech choices that failed on this call. Order: server (our VM, then Groq), browser, typing. Pressing a mic button tries them again.
   let serverDown = false, browserDown = false;
   const serverSpeech = () => !serverDown && modes.some(mode => mode !== 'browser');
@@ -135,7 +135,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('pill').textContent = LABELS[state];
     get('micstate').textContent = { on: 'Mic on', opening: 'Opening mic…', blocked: 'Mic blocked', off: 'Mic off' }[micState];
     const barred = canOpenTab && micBarred() ? 'HighLevel does not let this page use the microphone. Open the call in a new tab to talk, or type here.' : '';
-    const help = failure?.help || barred || micIssue || (ready && !modes.length ? 'Jose cannot hear you: voice input is not set up here. Type your message.' : state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
+    const help = failure?.help || barred || micIssue || (ready && soundHeld ? 'Tap here once to hear Jose.' : '') || (ready && !modes.length ? 'Jose cannot hear you: voice input is not set up here. Type your message.' : state === 'ready' ? 'Jose cannot hear you while the mic is off. Enable the mic or type a message.' : '');
     get('help').textContent = help;
     get('help').hidden = !help;
     // done: this link is used up, so the page around the call must bring a new one.
@@ -351,7 +351,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     if (!token || closed || ready || retries >= RETRY_MS.length) return;
     retryTimer = setTimeout(async () => {
       if (!token || closed || ready || connection || navigator.onLine === false) return;
-      await start();
+      await start(false);
       if (!ready) return recover();
       retries = 0;
       if (micWasOn) { micWasOn = false; void enableMic(); }
@@ -398,10 +398,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     deviceVoiceUnlocked = true;
     try { window.speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch { /* the reply text still shows */ }
   }
-  async function start() {
+  // tapped: the person asked for the call (Call Jose, Start or Reconnect), so the mic comes on with it. A new call always does;
+  // a dropped one gets the mic back only if it was on. Someone who muted stays muted.
+  async function start(tapped = true) {
     if (connection || ready || (!token && launch === '')) return;
+    const wantMic = tapped && (!token || micWasOn);
     const controller = new AbortController();
     connection = controller;
+    let openMic = false;
     serverDown = browserDown = false;
     status(token ? 'Reconnecting…' : 'Connecting…');
     controls();
@@ -434,6 +438,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       ready = true;
       void keepAwake();
       idle();
+      openMic = wantMic && modes.length > 0;
     } catch (error) {
       if (connection === controller) {
         if (error.status === 401 && token) disconnect('Session expired. Start a new call.', true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
@@ -445,7 +450,22 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (connection === controller) connection = null;
       controls();
     }
+    if (openMic && ready) {
+      micWasOn = false;
+      await enableMic();
+      checkSound();
+    }
   }
+  // A call that opened without a tap on this page can be silent until one. Any tap turns the sound on.
+  function checkSound() {
+    soundHeld = ready && audioContext?.state === 'suspended';
+    render();
+  }
+  root.addEventListener('pointerdown', () => {
+    if (!ready) return;
+    void kokoro?.unlock().catch(() => {});
+    if (audioContext?.state === 'suspended') void audioContext.resume().then(checkSound, () => {});
+  });
 
   function speak(result, at) {
     if (!get('speak').checked) return idle();
@@ -735,6 +755,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
   }
   const NO_SPEECH = 'No speech service is working right now, so Jose cannot hear you. Your connection is fine. Type your message instead.';
+  const installed = () => navigator.standalone === true || Boolean(window.matchMedia?.('(display-mode: standalone)').matches);
   async function enableMic(forceBrowser = false, notice = '') {
     if (!ready || openingMic) return;
     if (!window.isSecureContext) { micIssue = 'The microphone only works on a secure HTTPS page. You can still type to Jose.'; return status('Microphone requires a secure HTTPS connection.'); }
@@ -816,12 +837,14 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       };
       attempt.stop = stop;
       try {
-        const resume = context.resume();
-        void resume.catch(() => {});
+        void context.resume().catch(() => {});
         const setup = async () => {
           stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
           if (openingMic !== attempt) return stop();
-          await resume;
+          // iPhones start sound for a page only after a tap, or once the mic is allowed. So ask again now that it is.
+          if (context.state === 'suspended') await Promise.race([context.resume(), new Promise(resolve => setTimeout(resolve, 2500))]);
+          if (context.state === 'suspended') throw Object.assign(new Error('One tap needed. Press Enable mic to talk.'), { name: 'NeedsTap' });
+          void audioContext?.resume?.().catch(() => {});
           if (!context.audioWorklet || context.sampleRate < 16000) throw new Error('This browser cannot process the microphone. Use text or browser recognition.');
           await context.audioWorklet.addModule('/voice-vad.js', { credentials: 'same-origin' });
         };
@@ -874,7 +897,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           NotReadableError: 'Microphone is busy or unavailable. Check your device or use text.',
         };
         const helpers = {
-          NotAllowedError: 'Allow the microphone for this site: tap the lock or settings icon beside the address, switch Microphone on, then press Try mic again.',
+          NeedsTap: 'Your phone wants one tap before Jose can listen. Press Try mic again.',
+          // An installed app has no address bar, so its steps are in the phone's own settings.
+          NotAllowedError: installed() ? 'Turn on the microphone for Jose (or Chrome) in your phone settings, then press Try mic again.'
+            : 'Allow the microphone for this site: tap the lock or settings icon beside the address, switch Microphone on, then press Try mic again.',
           NotFoundError: 'Plug in or turn on a microphone, then press Try mic again.',
           NotReadableError: 'Close other apps or tabs that are using the microphone, then press Try mic again.',
         };
@@ -895,7 +921,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (ready) end();
     } catch (error) { status(error.message); }
   };
-  get('start').onclick = start;
+  get('start').onclick = () => start();
   get('end').onclick = end;
   get('mic').onclick = () => {
     if (!mic) { serverDown = browserDown = false; return void enableMic(); }
@@ -948,5 +974,5 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   // Loading is independent of the call session. A launch link is redeemed only by Start.
   if (launch !== '') void Promise.resolve(launch ? {} : getHeaders()).then(headers => request('prepare', { ...(launch ? { launch } : {}) }, { headers }))
     .then(response => { if (!closed && !ready && !connection) prepareVoice(response.tts); }).catch(() => {});
-  return { unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.', { error: true, help: 'This page needs a call link. Run /call-a2z in Slack to get one.' }); } };
+  return { start, unavailable() { closed = true; kokoro?.dispose(); kokoro = null; clearInterval(clock); document.removeEventListener('visibilitychange', scheduleClock); status('Open a fresh link from /call-a2z.', { error: true, help: 'This page needs a call link. Run /call-a2z in Slack to get one.' }); } };
 }

@@ -55,6 +55,7 @@ function launchIdentity(env, token, directory) {
   const identity = framed ? marketplaceIdentity(launch.ghl, env, directory) : linkedIdentity(env, launch.slackId, directory);
   const revoked = directory?.userByGhl(identity?.userId)?.accessRevokedAt || 0;
   if (!identity || (revoked && (!Number.isSafeInteger(launch.issuedAt) || revoked > launch.issuedAt))) throw invalidSession();
+  if (framed && launch.ghl.limited) Object.assign(identity, { admin: false, limited: true });
   return { identity, slackId: launch.slackId, launchId: launch.id };
 }
 
@@ -84,6 +85,8 @@ export function voiceAccess(session, env, directory) {
   }
   const access = marketplaceIdentity(session, env, directory);
   if (!access) return { admin: false, mailbox: false };
+  // Opened with a personal key that has no admin role: never more than that key.
+  if (session.limited) return { ...access, admin: false };
   // Only signed, still-linked Slack sessions may use the existing Slack admin allowlist.
   // Marketplace-only sessions retain their own permissions. Desk writes are further narrowed by resolveActor.
   const slackId = session.slackId;
@@ -161,7 +164,7 @@ async function begin(request, body, env, store, openStore, directory) {
   if (identity.userId) {
     const { userId, companyId, activeLocation } = identity;
     const person = directory.userByGhl(userId);
-    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(person ? { uid: person.uid } : {}) });
+    Object.assign(session, { userId, companyId, activeLocation, slackId: launch?.slackId, ...(identity.limited && { limited: true }), ...(person ? { uid: person.uid } : {}) });
   } else if (identity.donut) {
     session.donut = digest(env.DONUT_KEY);
     if (identity.slackUserId) session.adminSlackId = identity.slackUserId;
@@ -478,8 +481,8 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       if (voiceOrigin && env.DATA_MODE === 'sample') return json({ local: true });
       if (!access.userId && !access.donut && !(access.slackUserId && slackAdmins(directory, env).includes(access.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
       const now = Date.now();
-      const { userId, companyId, activeLocation, slackUserId, donut } = access;
-      const identity = userId ? { ghl: { userId, companyId, activeLocation } } : { dashboard: { slackUserId, donut: Boolean(donut) } };
+      const { userId, companyId, activeLocation, limited, slackUserId, donut } = access;
+      const identity = userId ? { ghl: { userId, companyId, activeLocation, ...(limited && { limited }) } } : { dashboard: { slackUserId, donut: Boolean(donut) } };
       const payload = Buffer.from(JSON.stringify({ id: digest(nonce()), issuedAt: now, expires: now + 120000, origin: target, ...identity })).toString('base64url');
       const signature = userId ? signFrameLaunch(env, payload) : signDashboardLaunch(env, payload, Boolean(donut));
       return json({ url: target + '/voice.html#launch=' + payload + '.' + signature.toString('base64url') });

@@ -58,10 +58,12 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
-  const start = async () => { await get('start').onclick(); await flush(); };
+  // start: connected with the mic left off, as after a dropped line. press: the person presses Start.
+  const start = async () => { await call.start(false); await flush(); };
+  const press = async () => { await get('start').onclick(); await flush(); };
   const send = async () => { get('text').value = 'What is our runway?'; form.onsubmit({ preventDefault() {} }); await flush(); };
   const speakTurn = async () => { worklets.at(-1).port.onmessage({ data: { type: 'utterance', samples: new Float32Array(3200), endedAt: 0 } }); await flush(); };
-  return { recognizers, worklets, speakTurn, get, call, engines, requests, events, utterances, saved, start, send, emit, finish() { turnController.close(); } };
+  return { recognizers, worklets, speakTurn, get, call, engines, requests, events, utterances, saved, start, press, send, emit, finish() { turnController.close(); } };
 }
 
 test('voice preloads before Start, stays warm across calls, and closes its worker on page exit', async t => {
@@ -341,4 +343,31 @@ test('an office failure before any sound speaks once with browser Kokoro, not th
   assert.equal(p.engines.length, 2);
   assert.deepEqual(p.engines[1].jobs.map(job => job.pieces), [['Cash is healthy.']]);
   assert.equal(p.utterances.length, 0);
+});
+
+test('pressing Start turns the microphone on with the call, and a muted caller stays muted after a dropped line', async t => {
+  const p = await page({ engine: 'server', stream: true }, { stt: ['groq'] });
+  t.after(() => p.call.unavailable());
+  await p.press();
+  assert.equal(p.worklets.length, 1);
+  assert.equal(p.get('micstate').textContent, 'Mic on');
+  p.get('mic').onclick();
+  assert.equal(p.get('micstate').textContent, 'Mic off');
+  p.events.get('offline')();
+  await p.press(); // Reconnect
+  assert.equal(p.requests.at(-1).action, 'resume');
+  assert.equal(p.worklets.length, 1, 'still muted');
+});
+
+test('a refused microphone keeps the call open, says what to do, and leaves typing on', async t => {
+  const p = await page(null, { stt: ['groq'], micError: Object.assign(new Error('x'), { name: 'NotAllowedError' }) });
+  t.after(() => p.call.unavailable());
+  await p.press();
+  assert.match(p.get('help').textContent, /Allow the microphone/);
+  assert.equal(p.get('mic').textContent, 'Try mic again');
+  assert.equal(p.get('send').disabled, false);
+  const typed = await page(null, { stt: [] });
+  t.after(() => typed.call.unavailable());
+  await typed.press();
+  assert.match(typed.get('help').textContent, /voice input is not set up here/);
 });

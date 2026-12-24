@@ -23,10 +23,13 @@ if (embedded) {
   report(latest);
 }
 if (!launch && !own) call.unavailable();
-else if (!embedded) {
+// Pressing Call Jose is the go-ahead: connect and turn the mic on at once.
+else if (embedded) void call.start();
+else {
   // The link is only redeemed when Start is pressed, so it is safe to move it to Chrome first.
   const kind = browserKind(navigator.userAgent, navigator.userAgentData?.brands || []);
-  if (kind !== 'ok') {
+  if (kind === 'ok') void call.start();
+  else {
     const note = document.createElement('p');
     note.className = 'voice-browser-note';
     note.setAttribute('role', 'status');

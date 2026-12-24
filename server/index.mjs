@@ -34,8 +34,11 @@ const { createJarvisHandler } = await import('../netlify/functions/jarvis.mjs');
 const { createJarvisMemoryHandler } = await import('../netlify/functions/jarvis-memory.mjs');
 const { createExecuteHandler } = await import('../netlify/functions/jarvis-execute.mjs');
 const { createInstructionsHandler } = await import('../netlify/functions/jarvis-instructions.mjs');
-const { verifiedDashboardAccess, donutKey, adminCookies } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+const { verifiedDashboardAccess, donutKey, adminCookies, marketplaceIdentity } = await import('../netlify/functions/lib/dashboard-auth.mjs');
 const { guessingBlocked, wrongKey } = await import('../netlify/functions/lib/auth-limit.mjs');
+const { clearPersonSession, isPersonKey, signInWithKey } = await import('../netlify/functions/lib/person-session.mjs');
+const { clearAdminSession } = await import('../netlify/functions/lib/admin-session.mjs');
+const { loginPage } = await import('./login-page.mjs');
 const { startSlackSocket } = await import('./slack-socket.mjs');
 const { createAdminSessionHandler } = await import('../netlify/functions/admin-session.mjs');
 const { reindexIntel } = await import('../netlify/functions/intel-index-scheduled.mjs');
@@ -147,7 +150,6 @@ function admitMcpIngress(req, res) {
   res.once('close', release);
   return true;
 }
-const loginPage = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#101311"><title>A2Z sign in</title><link rel="manifest" href="/app.webmanifest"><link rel="icon" href="/app-icon-192.png"><link rel="apple-touch-icon" href="/app-icon-180.png"><link rel="stylesheet" href="/styles.css"><body><main class="surface access"><h1>A2Z Operations</h1><form id="signin" method="post" action="/login"><label for="key">Dashboard access key</label><input id="key" name="key" type="password" autocomplete="current-password" required><button>Sign in</button><label class="stay"><input name="remember" type="checkbox" value="1"> Stay signed in on this device for 30 days</label></form></main></body></html>';
 // Two kinds of browser session: the shared dashboard key and the owner key (DONUT_KEY). Each cookie is signed with its own key.
 const sessionSecret = kind => (kind === 'donut' ? donutKey(env) || '' : (env.DASHBOARD_KEY || '').length >= 16 ? env.DASHBOARD_KEY : '');
 const sessionSignature = (expires, kind = 'dashboard') => createHmac('sha256', token).update(kind + ':' + digest(sessionSecret(kind)).toString('hex') + ':' + expires).digest('base64url');
@@ -185,26 +187,31 @@ async function handle(req, res) {
     const sameOrigin = headers.origin === url.origin ||
       (headers.origin === 'null' && headers['sec-fetch-site'] === 'same-origin');
     if (!isSecure || !sameOrigin) return send(res, 403, 'Sign in requires same-origin HTTPS.');
-    if (!checkLoginLimit(headers, req.socket.remoteAddress)) return send(res, 429, 'Try signing in again in a minute.', { 'Retry-After': '60' });
+    if (!checkLoginLimit(headers, req.socket.remoteAddress)) return send(res, 429, loginPage('Too many tries. Wait a minute, then try again.'), { 'Content-Type': types.html, 'Retry-After': '60' });
     const body = await readRequestBody(req, 2048);
     if (!body) return send(res, 413, 'Request too large.');
-    const form = new URLSearchParams(body.toString()), key = form.get('key') || '';
+    const form = new URLSearchParams(body.toString()), key = (form.get('key') || '').trim();
+    if (isPersonKey(key)) {
+      const result = await signInWithKey(key, { env, openStore, remember: form.get('remember') === '1', identify: marketplaceIdentity });
+      if (result.error) return send(res, result.status, loginPage(result.error), { 'Content-Type': types.html });
+      return send(res, 303, '', { Location: '/', 'Set-Cookie': [result.cookie, sessionName + '=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax', clearAdminSession()] });
+    }
     const kind = ['dashboard', 'donut'].find(name => sessionSecret(name) && timingSafeEqual(digest(key), digest(sessionSecret(name))));
-    if (!kind) return send(res, 401, loginPage, { 'Content-Type': types.html });
+    if (!kind) return send(res, 401, loginPage('That key did not work. Copy the whole key and try again.'), { 'Content-Type': types.html });
     const age = form.get('remember') === '1' ? rememberAge : sessionAge;
     const expires = Math.floor(Date.now() / 1000) + age;
     return send(res, 303, '', {
       Location: '/',
-      'Set-Cookie': sessionName + '=' + expires + '.' + sessionSignature(expires, kind) + '; Max-Age=' + age + '; Path=/; Secure; HttpOnly; SameSite=Lax',
+      'Set-Cookie': [sessionName + '=' + expires + '.' + sessionSignature(expires, kind) + '; Max-Age=' + age + '; Path=/; Secure; HttpOnly; SameSite=Lax', clearPersonSession()],
     });
   }
   if (path === '/logout' && req.method === 'POST') {
     if (!isSecure || headers.origin !== url.origin) return send(res, 403, 'Sign out requires same-origin HTTPS.');
-    return send(res, 204, '', { 'Set-Cookie': sessionName + '=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax' });
+    return send(res, 204, '', { 'Set-Cookie': [sessionName + '=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax', clearPersonSession()] });
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|call-page\.mjs|styles\.css|app\.webmanifest|app-icon-\d+\.png|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|call-page\.mjs|login\.mjs|styles\.css|app\.webmanifest|app-icon-\d+\.png|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
   // The HighLevel Custom Page loads before it can sign in, so the page shell and its code are public once HighLevel sign-in is set up
   // (as they are on Netlify). They hold no data or keys. Every data route still needs a session.
   const frameShell = ['GET', 'HEAD'].includes(req.method) && Boolean(env.GHL_APP_SHARED_SECRET) && (env.GHL_SESSION_SECRET || '').length >= 32 &&
@@ -217,7 +224,7 @@ async function handle(req, res) {
     if (!['GET', 'HEAD'].includes(req.method) && headers.origin !== url.origin) return send(res, 403, 'Origin rejected.');
   } else if (!protocolRoute && !await verifiedDashboardAccess(new Request(url, { headers }), env, openStore)) {
     if ((path === '/' || path === '/index.html') && ['GET', 'HEAD'].includes(req.method)) {
-      return send(res, 401, req.method === 'HEAD' ? '' : loginPage, { 'Content-Type': types.html });
+      return send(res, 401, req.method === 'HEAD' ? '' : loginPage(), { 'Content-Type': types.html });
     }
     return send(res, 401, JSON.stringify({ error: 'Sign in required.' }), {
       'Content-Type': 'application/json', 'X-A2Z-Login': 'required',
@@ -266,6 +273,7 @@ async function handle(req, res) {
     const out = Buffer.from(await response.arrayBuffer());
     res.writeHead(response.status, {
       ...securityHeaders, ...Object.fromEntries(response.headers),
+      ...(response.headers.getSetCookie().length > 1 && { 'set-cookie': response.headers.getSetCookie() }), // one line each, never joined
       // The live feed carries the shared mailbox, so a browser signed in as a person polls /api/mail instead.
       ...(path === '/api/metrics' && session && !headers['x-a2z-session'] && !Object.values(adminCookies(request, env)).some(cookie => cookie?.slackUserId) ? { 'X-A2Z-Live': 'websocket' } : {}),
     });

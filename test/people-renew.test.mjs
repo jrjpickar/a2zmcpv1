@@ -30,3 +30,12 @@ test('a request is repeated only once, only for 401, and only after a new sign-i
   assert.equal(await count(403, async () => true), 1);
   assert.equal(await count(409, async () => true), 1);
 });
+
+test('a save with no answer ends by itself and says what to do', async () => {
+  const never = () => new Promise(() => {});
+  const save = peopleCall(() => ({}), undefined, never, 30);
+  await assert.rejects(save('/api/behavior', { key: 'users' }), /did not answer.*Press Refresh to see if it was saved/);
+  await assert.rejects(save('/api/people'), /did not answer\. Try again/);
+  const stuck = peopleCall(() => ({}), never, async () => Response.json({ error: 'Sign in again.' }, { status: 401 }), 30);
+  await assert.rejects(stuck('/api/behavior', { key: 'users' }), /Sign in again/);
+});
