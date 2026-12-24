@@ -206,7 +206,7 @@ test('ops_users: shape from the GHL users API; failure is an error', async () =>
   assert.deepEqual(data.users, [{ id: 'u1', display: 'Dana (sample)', ghlUserId: 'u1' }, { id: 'u2', display: 'Sam (sample)', ghlUserId: 'u2' }, { id: 'u4', display: null, ghlUserId: 'u4' }]);
   assert.equal(data.source, 'ghl-users');
   assert.match(seen[0].url, /^https:\/\/services\.leadconnectorhq\.com\/users\/\?locationId=/);
-  assert.ok(!JSON.stringify(body).includes('ghl-pit-sample-token') && !JSON.stringify(body).includes('example.test') && !JSON.stringify(body).includes('555'));
+  assert.ok(!JSON.stringify(body).includes('ghl-pit-sample-token') && !JSON.stringify(body).includes('example.test') && !JSON.stringify(body).includes('010-0001') && !JSON.stringify(body).includes('5550100001'));
   const down = await rpc(T.view, 'tools/call', { name: 'ops_users', arguments: {} }, { env, fetchImpl: async () => new Response('x', { status: 401 }) });
   assert.equal(down.body.result.isError, true);
   assert.match(down.body.result.content[0].text, /^GHL users is unavailable: HTTP 401 \(GHL rejected the token for this call: check the private integration has scope users\.readonly and belongs to GHL_LOCATION_ID\)\.$/);

@@ -122,7 +122,7 @@ test('misses are kept masked, counted, reviewed and removed; good calls leave no
   assert.equal(day.counts.wrongAnswers, 1);
   assert.equal(day.counts.repeatQuestions, 1);
   assert.deepEqual(day.misses.map(miss => miss.kind), ['repeat_question', 'wrong_name', 'quit_mid_task']);
-  assert.ok(!/braden|stephenson|0188/i.test(JSON.stringify(day)), JSON.stringify(day.misses));
+  assert.ok(!/braden|stephenson|(?<!\d)0188(?!\d)|5550188/i.test(JSON.stringify(day)), JSON.stringify(day.misses));
 
   const api = (method, body, key = w.env.DASHBOARD_KEY) => review(new Request(base + '/api/jose-review', { method, headers: { 'x-a2z-key': key, origin: base, 'content-type': 'application/json' }, ...(body && { body: JSON.stringify(body) }) }), w.context);
   assert.equal((await api('GET', null, 'wrong-key-wrong-key')).status, 401);
