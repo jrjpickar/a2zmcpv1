@@ -3,7 +3,7 @@ import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
 import { json } from './lib/http.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { keyAuth } from './lib/user-keys.mjs';
-import { authorizeRequest, exchange, issueCode, OAuthError, oauthReady, redirectTo, register, RESOURCE_PATH, resourceMetadata, serverMetadata } from './lib/oauth.mjs';
+import { authorizeRequest, exchange, issueCode, OAuthError, oauthReady, redirectTo, register, resourceMetadata, serverMetadata } from './lib/oauth.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const FIELDS = ['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'scope', 'resource'];
@@ -77,5 +77,6 @@ export default async (request, { env = process.env, openStore } = {}) => {
     return json({ error: 'server_error' }, 500);
   }
 };
-export const config = { path: ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource' + RESOURCE_PATH, '/.well-known/oauth-authorization-server',
+// Netlify reads this without running the file, so the paths are written out in full. A test keeps them equal to RESOURCE_PATH.
+export const config = { path: ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp/jose', '/.well-known/oauth-authorization-server',
   '/oauth/register', '/oauth/authorize', '/oauth/token'], rateLimit: { windowLimit: 60, windowSize: 60, aggregateBy: ['ip', 'domain'] } };

@@ -85,11 +85,22 @@ async function callHeaders() {
   return authHeaders();
 }
 let voiceMounted = false;
+// Installed as an app on the private address, the call belongs in this window. Anywhere else it opens in its own tab.
+const callsHere = () => location.hostname.endsWith('.ts.net') && window.matchMedia('(display-mode: standalone)').matches;
+// The "Call Jose" shortcut on the app icon. A browser only allows a new tab from a tap, so without callsHere() the button is offered.
+function openFromShortcut() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has('call')) return;
+  query.delete('call');
+  history.replaceState(null, '', location.pathname + (query.size ? '?' + query : '') + location.hash);
+  if (callsHere()) $('call-brain').click();
+  else $('call-brain').focus();
+}
 $('call-brain').onclick = async () => {
   const button = $('call-brain');
   button.disabled = true;
   try {
-    const result = await openCallPage(callHeaders, () => $('range').value);
+    const result = callsHere() ? 'local' : await openCallPage(callHeaders, () => $('range').value);
     if (result === true) return;
     if (result !== 'local' && !location.hostname.endsWith('.ts.net') && !['localhost', '127.0.0.1'].includes(location.hostname)) throw new Error('Allow pop-ups to open Call Jose on Tailscale.');
     if (!voiceMounted) {
@@ -1121,6 +1132,7 @@ async function refresh() {
       if (highlevelMode) highlevelSession = null;
       else sessionStorage.removeItem('a2z-key');
       $('key').value = '';
+      $('stay').hidden = $('signout').hidden = true;
       $('dashboard').hidden = true;
       $('auth').hidden = highlevelMode;
       $('status').textContent = highlevelMode ? 'HighLevel session expired. Select Refresh to sign in again.' : 'Access key required';
@@ -1168,6 +1180,7 @@ async function refresh() {
     autoBrief();
     lastLoad = Date.now();
     if (firstLoad || !hadMailbox) updateMail();
+    if (firstLoad) { void sessionButtons(); openFromShortcut(); }
   } catch (error) {
     if (!current.signal.aborted) {
       if (highlevelMode && !highlevelSession) {
@@ -1203,11 +1216,47 @@ document.addEventListener('visibilitychange', () => {
   scheduleReport();
 });
 scheduleReport();
-$('signin').addEventListener('submit', event => {
+// "Stay signed in" trades the key for a 30 day cookie that page code cannot read. The key itself is never kept on the device.
+async function adminSession(body, headers = {}) {
+  const response = await fetch('/api/admin-session', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  return response.ok;
+}
+async function staySignedIn() {
+  if (!await adminSession(key ? { action: 'unlock', remember: true } : { action: 'remember' }, authHeaders()).catch(() => false)) return false;
+  key = '';
+  sessionStorage.removeItem('a2z-key');
+  return true;
+}
+async function sessionButtons() {
+  if (highlevelMode) return;
+  // The private server has its own sign-in page with the same choice.
+  const session = key || liveMail ? { active: true } : await fetch('/api/admin-session', { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null);
+  $('signout').hidden = session?.active !== true;
+  $('stay').hidden = liveMail || session?.active !== true || session.remembered === true;
+}
+$('stay').addEventListener('click', async () => {
+  $('stay').disabled = true;
+  const kept = await staySignedIn();
+  $('stay').disabled = false;
+  if (kept) $('stay').hidden = true;
+  else window.alert('This device could not be kept signed in. You stay signed in until you close the app.');
+});
+$('signout').addEventListener('click', async () => {
+  $('signout').disabled = true;
+  const keyOnly = Boolean(key); // nothing on the server to end
+  sessionStorage.removeItem('a2z-key');
+  key = '';
+  const done = await Promise.all([adminSession({ action: 'signout' }), ...(liveMail ? [fetch('/logout', { method: 'POST' }).then(r => r.ok)] : [])]).then(results => results.at(-1), () => false);
+  if (done || keyOnly) { location.replace('/'); return; }
+  $('signout').disabled = false;
+  window.alert('Sign out did not reach the server. Check your connection and try again.');
+});
+$('signin').addEventListener('submit', async event => {
   event.preventDefault();
   key = $('key').value.trim();
   $('key').value = '';
-  sessionStorage.setItem('a2z-key', key);
+  // If the cookie cannot be made, or the key is wrong, the normal sign-in below still runs and says so.
+  if (!$('remember').checked || !await staySignedIn()) sessionStorage.setItem('a2z-key', key);
   refresh().then(() => { if (!$('settings').hidden) loadAlerts(); });
 });
 $('reset').addEventListener('click', () => { select(null); map.reset(); });

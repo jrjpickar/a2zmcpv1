@@ -81,7 +81,7 @@ const securityHeaders = {
   'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; worker-src 'self' blob:; connect-src 'self' https://jesse2.tail24a93f.ts.net https://huggingface.co https://cdn-lfs.huggingface.co https://*.hf.co https://*.xethub.hf.co https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/; style-src 'self'; media-src 'self' blob:; frame-ancestors 'self' https://app.gohighlevel.com https://app.leadconnectorhq.com",
 };
-const types = { html: 'text/html; charset=utf-8', js: 'application/javascript', mjs: 'application/javascript', css: 'text/css' };
+const types = { html: 'text/html; charset=utf-8', js: 'application/javascript', mjs: 'application/javascript', css: 'text/css', webmanifest: 'application/manifest+json', png: 'image/png' };
 // Every top-level file in public/ with a known type, read once at startup, so new modules are never left out.
 const staticFiles = new Set((await readdir(new URL('../public/', import.meta.url), { withFileTypes: true }))
   .filter(entry => entry.isFile() && /^[\w.-]+$/.test(entry.name) && Object.hasOwn(types, entry.name.split('.').pop())).map(entry => entry.name));
@@ -106,7 +106,7 @@ async function readRequestBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-const sessionAge = 8 * 60 * 60;
+const sessionAge = 8 * 60 * 60, rememberAge = 30 * 86400;
 const sessionName = '__Host-a2z-session';
 const loginAttempts = new Map();
 function checkLoginLimit(headers, remoteAddress) {
@@ -147,7 +147,7 @@ function admitMcpIngress(req, res) {
   res.once('close', release);
   return true;
 }
-const loginPage = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>A2Z sign in</title><h1>A2Z Operations</h1><form method="post" action="/login"><label>Dashboard access key <input name="key" type="password" autocomplete="current-password" required></label><button>Sign in</button></form></html>';
+const loginPage = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#101311"><title>A2Z sign in</title><link rel="manifest" href="/app.webmanifest"><link rel="icon" href="/app-icon-192.png"><link rel="apple-touch-icon" href="/app-icon-180.png"><link rel="stylesheet" href="/styles.css"><body><main class="surface access"><h1>A2Z Operations</h1><form id="signin" method="post" action="/login"><label for="key">Dashboard access key</label><input id="key" name="key" type="password" autocomplete="current-password" required><button>Sign in</button><label class="stay"><input name="remember" type="checkbox" value="1"> Stay signed in on this device for 30 days</label></form></main></body></html>';
 // Two kinds of browser session: the shared dashboard key and the owner key (DONUT_KEY). Each cookie is signed with its own key.
 const sessionSecret = kind => (kind === 'donut' ? donutKey(env) || '' : (env.DASHBOARD_KEY || '').length >= 16 ? env.DASHBOARD_KEY : '');
 const sessionSignature = (expires, kind = 'dashboard') => createHmac('sha256', token).update(kind + ':' + digest(sessionSecret(kind)).toString('hex') + ':' + expires).digest('base64url');
@@ -188,18 +188,23 @@ async function handle(req, res) {
     if (!checkLoginLimit(headers, req.socket.remoteAddress)) return send(res, 429, 'Try signing in again in a minute.', { 'Retry-After': '60' });
     const body = await readRequestBody(req, 2048);
     if (!body) return send(res, 413, 'Request too large.');
-    const key = new URLSearchParams(body.toString()).get('key') || '';
+    const form = new URLSearchParams(body.toString()), key = form.get('key') || '';
     const kind = ['dashboard', 'donut'].find(name => sessionSecret(name) && timingSafeEqual(digest(key), digest(sessionSecret(name))));
     if (!kind) return send(res, 401, loginPage, { 'Content-Type': types.html });
-    const expires = Math.floor(Date.now() / 1000) + sessionAge;
+    const age = form.get('remember') === '1' ? rememberAge : sessionAge;
+    const expires = Math.floor(Date.now() / 1000) + age;
     return send(res, 303, '', {
       Location: '/',
-      'Set-Cookie': sessionName + '=' + expires + '.' + sessionSignature(expires, kind) + '; Max-Age=' + sessionAge + '; Path=/; Secure; HttpOnly; SameSite=Lax',
+      'Set-Cookie': sessionName + '=' + expires + '.' + sessionSignature(expires, kind) + '; Max-Age=' + age + '; Path=/; Secure; HttpOnly; SameSite=Lax',
     });
+  }
+  if (path === '/logout' && req.method === 'POST') {
+    if (!isSecure || headers.origin !== url.origin) return send(res, 403, 'Sign out requires same-origin HTTPS.');
+    return send(res, 204, '', { 'Set-Cookie': sessionName + '=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax' });
   }
 
   // Existing signed callbacks and token-based integrations authenticate in their handlers.
-  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|styles\.css|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
+  const voiceAsset = /^\/(?:voice(?:-launch|-vad)?\.(?:js|html|css)|voice-(?:noise|chunks|browser|endpoint|tailnet)\.mjs|styles\.css|app\.webmanifest|app-icon-\d+\.png|kokoro-(?:tts|worker)\.mjs|vendor\/kokoro\.web\.js)$/.test(path);
   // The HighLevel Custom Page loads before it can sign in, so the page shell and its code are public once HighLevel sign-in is set up
   // (as they are on Netlify). They hold no data or keys. Every data route still needs a session.
   const frameShell = ['GET', 'HEAD'].includes(req.method) && Boolean(env.GHL_APP_SHARED_SECRET) && (env.GHL_SESSION_SECRET || '').length >= 32 &&
