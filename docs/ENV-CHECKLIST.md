@@ -156,6 +156,7 @@ Models and limits (optional; the code sets defaults and caps):
 - [ ] `JARVIS_EXECUTE`, `JARVIS_HISTORY_CHARS` (N).
 - [ ] `EDGE_URL`, `EDGE_KEY` (N, edge worker): same key on both.
 - [ ] `MCP_TOKENS`, `MCP_URL_TOKEN` (N, VM): extra scoped MCP tokens.
+- [ ] Estimating Desk Ask AI: add one `MCP_TOKENS` entry, `{ "name": "desk-ask-ai", "sha256": "<sha256 of the token>", "scopes": ["desk:read","core:read","memory:read","memory:team"], "ghlUserId": "<HighLevel user id>" }`. Put the token itself in the Desk's Netlify as `A2Z_MCP_TOKEN`, and this server's `/mcp` address as `A2Z_MCP_URL`.
 - [ ] `A2Z_ADMIN_ORIGIN` (N).
 - [ ] Alert and metric tuning: `ALERT_ALLOW_SAMPLE`, `METRIC_HISTORY`, `SOURCE_BUDGET_MS`, `SOURCE_DOWN_AFTER` (N).
 

@@ -98,7 +98,7 @@ function deskRequestFor(prompt, previous, state) {
   if (outsideDesk.test(t) || intent === 'texts' || /^(?:\/|(?:ask|delegate to)\s)/i.test(t)) return null;
   if (/^(?:confirm|confirmed|cancel|yes|no|do it|go ahead)[.!?]*$/i.test(t)) return null;
   if (flowQuestion.test(t) && !addressIn(t) && !WRITE_INTENTS.includes(intent)) return { flow: true };
-  if (WRITE_INTENTS.includes(intent) && !readOpen.test(t)) return null;
+  if (intent === 'ai' || (WRITE_INTENTS.includes(intent) && !readOpen.test(t))) return null;
   if (followUpIntent(t, state)) return null;
   const address = addressIn(t);
   const prior = state?.view || (!outsideDesk.test(previous) && (deskWords.test(previous) || address) ? viewFor(previous) : null);

@@ -22,7 +22,7 @@ const ACTOR = /^[A-Za-z0-9_-]{6,64}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid'];
+export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid', 'use_ai_bid'];
 export const READ_VIEWS = ['status', 'due', 'dates', 'sent', 'created', 'updated', 'scheduled', 'evaluation', 'prelim', 'pdf', 'cost', 'takeoff', 'change_orders', 'links',
   'proposal', 'estimate', 'list_jobs', 'list_change_orders'];
 
@@ -31,6 +31,7 @@ export const INSTRUCTIONS = [
   'Use jose_capabilities to see what this connection can do. Read first, never guess a job: use jose_desk_read or jose_find_jobs and pass the verified jobId into later calls.',
   'Writes are two steps. Call jose_desk_preview, read the result back in plain words (job, change, price, blank fields, what moves), then wait for the user to say confirm in chat.',
   'Only after that call jose_desk_confirm with the same action, args, hash and idempotencyKey. If the Desk answers 409, show the new preview and ask again. Never confirm on your own.',
+  'For "have the AI write the bid": call jose_ai_bid with action start, then action read after about a minute. Read back the price, scopes and questions. When the user says use it, run jose_desk_preview and jose_desk_confirm with action use_ai_bid.',
   'You never send anything to a GC, never send email or texts, and cannot read Slack. Generating a proposal or CO posts it to Slack for review. Sending is done from the Desk.',
   'Missing, stale or failed data is not zero. Say what failed. Use a2z_operating_report for the numbers and dashboard.',
 ].join(' ');
@@ -178,10 +179,31 @@ export const joseActions = [
     },
   },
   {
+    name: 'jose_ai_bid',
+    description: 'Have the AI in the Estimating Desk write a whole bid from A2Z training, past jobs and the takeoff: scopes, cost lines and price. action start (jobId, notes = the work and sizes in the user\'s words) begins it and returns at once. ' +
+      'About a minute later, action read (jobId) returns the price, scopes, questions and warnings. The proposal does not change until use_ai_bid is previewed and the user confirms.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ action: { type: 'string', enum: ['start', 'read'] }, jobId: { type: 'string', maxLength: 64, description: 'A verified job id from jose_desk_read, jose_find_jobs or a created opportunity' },
+      notes: { type: 'string', maxLength: 6000 } }, ['action', 'jobId']),
+    scope: 'desk:write', risk: 'write', mcp: true, chatOnly: true, enabled: writeOn,
+    run: async (input, { env, fetchImpl, person, openStore }) => {
+      if (!['start', 'read'].includes(input.action)) throw new RangeError('action must be start or read.');
+      const { actor } = await operatorFor(env, { person, openStore }, { write: true });
+      const { status, data } = await deskAction({ action: 'ask_ai_' + input.action, args: { jobId: input.jobId, ...(input.action === 'start' && input.notes ? { notes: input.notes } : {}) }, actor }, { env, fetchImpl, scoped: true });
+      if (data?.missing_fields) return { status: 'needs_notes', note: 'Ask the user what the work is, with sizes, then start again with notes.' };
+      if (status !== 200) return { status: 'error', error: typeof data?.error === 'string' ? data.error : 'The Desk did not answer. Nothing was started.' };
+      if (data.status === 'running') return { ...data, note: 'The AI is writing. Use action read in about a minute.' };
+      if (data.status !== 'ready') return data;
+      return { ...data, next: { tool: 'jose_desk_preview', args: { action: 'use_ai_bid', args: { jobId: input.jobId, runId: data.runId } } },
+        note: 'Nothing is in the proposal yet. Read back the price, scopes, questions and warnings. Only after the user says use it, run the next step, then jose_desk_confirm.' };
+    },
+  },
+  {
     name: 'jose_desk_preview',
     description: 'Step 1 of a Desk write. Dry run only, nothing is written. Actions: create_opportunity (args address, companyName, firstName, lastName, email, phone, projectName, dueDate, rebid), ' +
       'draft_change_order (jobId, description), describe_change_order (jobId, description), start_proposal (jobId), fill_cost_sheet (jobId), generate_proposal (jobId, optional total), move_stage (jobId, stage), ' +
-      'write_bid (jobId, lines = the scope in the user\'s words, one bullet per row, optional title, optional price in dollars, optional replaces = earlier lines this corrects; saves the PDF proposal draft, never make up scope or prices). ' +
+      'write_bid (jobId, lines = the scope in the user\'s words, one bullet per row, optional title, optional price in dollars, optional replaces = earlier lines this corrects; saves the PDF proposal draft, never make up scope or prices), ' +
+      'use_ai_bid (jobId, runId from jose_ai_bid; puts the AI bid in the proposal and fills the cost sheet). ' +
       'Returns the Desk preview, hash and idempotencyKey. Read it back to the user and wait for them to say confirm.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: schema({ action: { type: 'string', enum: WRITE_ACTIONS }, args: { type: 'object', additionalProperties: true } }, ['action', 'args']),

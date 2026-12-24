@@ -29,7 +29,7 @@ const ID = /^[\w-]{1,64}$/;
 const cache = createLookupCache();
 const windows = new Map();
 
-const WRITE_TOOL = { bid: ['write the bid', 'write_bid'], lead: ['create a new lead', 'create_opportunity'], change: ['draft a change order', 'draft_change_order'],
+const WRITE_TOOL = { ai: ['have the AI write the bid', 'use_ai_bid'], bid: ['write the bid', 'write_bid'], lead: ['create a new lead', 'create_opportunity'], change: ['draft a change order', 'draft_change_order'],
   describe: ['write the change order description', 'describe_change_order'], proposal: ['start the estimate', 'start_proposal'],
   fill: ['fill the cost sheet', 'fill_cost_sheet'], generate: ['generate the proposal or change order', 'generate_proposal'],
   stage: ['move the job to another stage', 'move_stage'] };
@@ -52,6 +52,10 @@ export function writeRefusal(text, intent, { writesOn }) {
       writeRefused: true, suggestedTool: null };
   }
   const [label, action] = WRITE_TOOL[intent];
+  if (intent === 'ai' && writesOn) {
+    return { reply: 'I did not start it from this message. To have the AI write the bid: I find the job, run jose_ai_bid with action start and the scope you gave, run it again with action read in about a minute, read you the price and questions, ' +
+      'and only after you say use it do I save it with jose_desk_preview and jose_desk_confirm (action use_ai_bid).', writeRefused: true, suggestedTool: 'jose_ai_bid', suggestedAction: 'start' };
+  }
   return { reply: 'I did not do that and nothing was written. You asked me to ' + label + ' ("' + asked + '"). Chat messages never change the Desk. ' +
     (writesOn
       ? 'To do it: I run jose_desk_preview with action ' + action + ', read the exact change back to you (job, change, price, blank fields), and only after you say confirm do I run jose_desk_confirm.'

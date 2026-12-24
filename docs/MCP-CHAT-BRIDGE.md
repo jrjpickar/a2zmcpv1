@@ -13,6 +13,7 @@ Backup for Call A2Z and browser speech. Claude and ChatGPT (voice or text) call 
 | Find a job by address or name, awarded jobs | `jose_find_jobs` | `EDGE_URL`, `EDGE_KEY`, `desk:read` |
 | Read texts | `jose_read_texts` | edge + `MCP_MAIL_TOKEN`, `mail:read`; an admin-made person key also needs `ops:conv:read` |
 | New lead, draft CO, describe CO, start estimate, fill cost sheet, generate proposal or CO, move stage | `jose_desk_preview` then `jose_desk_confirm` | `MCP_DESK_WRITE=on`, scope `desk:write` |
+| Have the AI write a whole bid | `jose_ai_bid` start, then read; `use_ai_bid` through preview and confirm saves it | `MCP_DESK_WRITE=on`, scope `desk:write` |
 | Email read and draft, dispatch, KPIs, runway, core data | existing tools (`email_*`, `a2z_mail_*`, `a2z_operating_report`, `core_*`) | unchanged |
 | Write or change an email | `email_compose` `{ instruction, replyToId?, draft?, to?, subject? }` returns `{ to, cc, subject, body, model }` | `GROQ_API_KEY`, `MCP_MAIL_TOKEN`, `mail:read` |
 | Sum up one email | `email_summarize` `{ id }` returns `{ summary, actions, deadline }` (`partial: true` when the email was too long to read in full) | same |

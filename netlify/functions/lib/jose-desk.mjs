@@ -15,7 +15,9 @@
 import { randomUUID } from 'node:crypto';
 import { createOpportunity, deskAction } from './estimating-actions.mjs';
 import { findJobs, readTexts } from './edge.mjs';
-import { applyBidTalk, bidArgs, bidReadback, BID_CANCEL, BID_MS, BID_SAVE, inBidMode, isBidStart, isBidTalk, lineText, openingWork, YES } from './jose-bid.mjs';
+import { applyBidTalk, bidArgs, bidPrice, bidReadback, BID_CANCEL, BID_MS, BID_SAVE, inBidMode, isBidStart, isBidTalk, lineText, openingWork, YES } from './jose-bid.mjs';
+
+import { AI_MS, aiNotes, aiOpen, aiReadback, checksAi, isAiAsk, isAiCheck, isAiTalk, isAiUse, splitLead } from './jose-ai.mjs';
 
 export const PENDING_MS = 5 * 60000;
 const confirmWords = /^\s*(?:yes|yeah|yep|confirm(?:ed)?|do it|go ahead|create it|start it|approved?)\b/i;
@@ -152,11 +154,12 @@ export const isAuthorAsk = text => !question.test(text) && authorAsk.test(String
 const AUTHOR_HELD = "I won't make up the scope or the price. Tell me what changed, like: the change is remove two interior walls. Or want the scope TBD for now? Say confirm to save it as TBD.";
 const AUTHOR_NONE = "I won't make up the scope or the price, and I don't have a change order open. Tell me the job address and what changed. If the change isn't clear yet, I can save the scope as TBD.";
 
-export const WRITE_INTENTS = ['bid', 'send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change', 'lead'];
+export const WRITE_INTENTS = ['bid', 'ai', 'send', 'generate', 'fill', 'describe', 'stage', 'proposal', 'change', 'lead'];
 
 export function detectIntent(text) {
   if (intents.send(text)) return 'send';
   if (intents.lead(text)) return 'lead';
+  if (isAiAsk(text) || isAiCheck(text)) return 'ai';
   if (intents.generate(text)) return 'generate';
   if (isBidStart(text)) return 'bid';
   if (intents.fill(text)) return 'fill';
@@ -176,6 +179,7 @@ const followUpWords = /^\s*(?:(?:ok(?:ay)?|yes|yeah|no|just|then|please|go ahead
 export const FOLLOW_MS = 10 * 60000;
 export function followUpIntent(text, state, now = Date.now()) {
   if (isBidTalk(text, state, now)) return 'bid';
+  if (isAiTalk(text, state, now)) return 'ai';
   if (!state?.joseIntent || !WRITE_INTENTS.includes(state.joseIntent) || state.joseIntent === 'send') return null;
   if (!(Number(state.joseAt) > now - FOLLOW_MS) || question.test(text)) return null;
   if (state.joseIntent !== 'bid' && followUpWords.test(text)) return state.joseIntent;
@@ -185,7 +189,7 @@ export function followUpIntent(text, state, now = Date.now()) {
   return null;
 }
 // Intents that act on one existing job, so a job in focus carries over when the message names none.
-const FOCUS_INTENTS = ['bid', 'change', 'describe', 'fill', 'generate', 'proposal', 'stage'];
+const FOCUS_INTENTS = ['bid', 'ai', 'change', 'describe', 'fill', 'generate', 'proposal', 'stage'];
 const stageTarget = text => /\bcontacted\b/i.test(text) ? 'contacted'
   : /\b(?:co|change[- ]?order)\b/i.test(text) && /\bin progress\b/i.test(text) ? 'in_progress'
   : /\b(?:proposal in progress|reopen|back to (?:in progress|proposal))\b/i.test(text) ? 'proposal_in_progress'
@@ -215,7 +219,7 @@ export function describeExtract(text) {
 
 // The model only earns its latency where wording is open: the change on a change order and the contact on a text.
 // The job is an address or "job ID" the Desk resolves itself, and the stage, cost sheet and proposal requests carry nothing else.
-const NO_MODEL = new Set(['bid', 'proposal', 'fill', 'generate', 'stage']);
+const NO_MODEL = new Set(['bid', 'ai', 'proposal', 'fill', 'generate', 'stage']);
 async function fields(text, extract, intent) {
   let out = null;
   if (extract && !NO_MODEL.has(intent)) { try { out = await extract(text); } catch { out = null; } }
@@ -344,8 +348,12 @@ async function previewLead(args, ctx) {
 async function confirmLead(pending, ctx) {
   const { status, data } = await createOpportunity({ dryRun: false, args: pending.args, hash: pending.hash, idempotencyKey: pending.idempotencyKey, actor: ctx.actor }, ctx);
   if (status === 200 && data.opportunityId && !data.pending) {
+    if (pending.aiNext) {
+      const started = await startAi({ jobId: data.opportunityId, jobName: pending.args.address, notes: pending.aiNext.notes }, ctx);
+      return { ...started, answer: 'Done. I created the opportunity for ' + pending.args.address + '. ' + started.answer };
+    }
     // The new job stays in focus, so the next words can go straight into its bid.
-    return { answer: 'Done. I created the opportunity for ' + pending.args.address + '. Want to write the bid now? Just tell me the scope, like: demolish exterior wall, 8 feet tall.', pending: null,
+    return { answer: 'Done. I created the opportunity for ' + pending.args.address + '. Want to write the bid now? Just tell me the scope, like: demolish exterior wall, 8 feet tall. Or say have the AI write it.', pending: null,
       state: { joseIntent: 'bid', joseAt: ctx.now(), jobId: data.opportunityId, joseBid: { jobId: data.opportunityId, jobName: pending.args.address, lines: [] } } };
   }
   if (status === 200 || status === 202) {
@@ -365,7 +373,7 @@ async function confirmLead(pending, ctx) {
 // Each turn is a Desk preview, so what is read back is what will be saved. The scope is the operator's words (jose-bid.mjs).
 const bidState = (ctx, bid) => ({ joseIntent: 'bid', joseAt: ctx.now(), jobId: bid.jobId, joseBid: bid });
 const bidHeld = bid => 'I still have it: ' + bid.lines.map(lineText).join('. ') + '.';
-const NO_SCOPE = "What's in the scope? Say it in your words, like: demolish exterior wall, 8 feet tall, 136 feet long.";
+const NO_SCOPE = "What's in the scope? Say it in your words, like: demolish exterior wall, 8 feet tall, 136 feet long. Or say have the AI write it.";
 async function previewBid(bid, ctx, note = '') {
   const args = bidArgs(bid), state = bidState(ctx, bid);
   if (!args) return { answer: (note ? note + ' ' : '') + 'The bid is empty. ' + NO_SCOPE, pending: null, state };
@@ -420,6 +428,78 @@ async function bidTurn(text, live, ctx) {
   if (next.read) return { answer: bidReadback(next.bid, { voice: false }), pending: held, state: bidState(ctx, bid) };
   if (!next.changed) return { answer: next.note || (bid.lines.length ? "I didn't catch what to change. " + bidHeld(bid) : NO_SCOPE), pending: held, state: bidState(ctx, bid) };
   return previewBid({ ...next.bid, dirty: true }, ctx, next.note);
+}
+
+// ---------- the AI bid ----------
+// Gemini writes it in the Desk while the conversation goes on. Starting one changes nothing in the proposal, so it needs no confirm.
+// Reading it back also gets the Desk preview, so one "use it" saves the scopes and fills the cost sheet.
+const aiState = (ctx, open) => ({ joseIntent: 'ai', joseAt: ctx.now(), jobId: open.jobId, joseAi: open });
+const ASK_JOB = 'What is the job? Give me the work and the sizes, like: demo 2,400 square feet of carpet and T-bar ceiling, ground floor.';
+const oldDesk = (status, data) => status === 400 && /unsupported|invalid desk action/i.test(data?.error || '');
+async function startAi({ jobId, jobName = '', notes = '' }, ctx) {
+  const open = { jobId, jobName, notes: notes.slice(0, 4000) };
+  const { status, data } = await deskAction({ action: 'ask_ai_start', args: { jobId, ...(open.notes ? { notes: open.notes } : {}) }, actor: ctx.actor }, ctx);
+  if (data?.missing_fields) return { answer: ASK_JOB, pending: null, state: aiState(ctx, { ...open, needsNotes: true }) };
+  if (status !== 200) {
+    return { answer: (oldDesk(status, data) ? 'The Desk does not have the AI bid for me yet. It needs its update first.' : data?.error || "I couldn't reach the Desk.") + ' No bid was started.', pending: null, state: { view: 'status', jobId } };
+  }
+  const named = { ...open, jobName: data.jobName || jobName };
+  return { answer: data.already ? 'The AI is already writing the bid for ' + (named.jobName || 'that job') + '. Ask me if it is ready in a moment.'
+    : 'The AI is writing the bid for ' + (named.jobName || 'that job') + '. It takes about a minute. Ask me if it is ready.', pending: null, state: aiState(ctx, named) };
+}
+async function readAi(open, ctx) {
+  const { status, data } = await deskAction({ action: 'ask_ai_read', args: { jobId: open.jobId }, actor: ctx.actor }, ctx);
+  const state = aiState(ctx, open);
+  if (status !== 200) return { answer: oldDesk(status, data) ? 'The Desk does not have the AI bid for me yet. It needs its update first.' : data?.error || "I couldn't reach the Desk. Ask me again in a moment.", pending: null, state };
+  if (data.status === 'running') return { answer: 'Not yet. The AI is still writing it. Give it a few more seconds.', pending: null, state };
+  if (data.status === 'failed') return { answer: (data.error || 'Ask AI failed.') + ' Say try again and I will.', pending: null, state };
+  if (data.status !== 'ready') return { answer: 'There is no AI bid on ' + (open.jobName || 'that job') + ' yet. Say have the AI write it.', pending: null, state };
+  const args = { jobId: open.jobId, runId: data.runId };
+  const { data: checked } = await deskAction({ action: 'use_ai_bid', dryRun: true, args, actor: ctx.actor }, ctx);
+  const preview = checked?.preview, named = { ...open, jobName: preview?.jobName || open.jobName };
+  if (!preview?.canConfirm) {
+    return { answer: 'The AI bid is ' + usd(data.bid) + ', but I can not put it in the Desk. ' + (preview?.error || checked?.error || 'The Desk did not answer.'), pending: null, state };
+  }
+  return { answer: aiReadback(data, { jobName: named.jobName, preview, voice: ctx.voice }), state: aiState(ctx, named),
+    pending: { action: 'use_ai_bid', args, ai: named, hash: preview.hash, idempotencyKey: randomUUID(), expires: ctx.now() + AI_MS } };
+}
+async function useAi(pending, ctx) {
+  const { status, data } = await deskAction({ action: 'use_ai_bid', dryRun: false, args: pending.args, hash: pending.hash, idempotencyKey: pending.idempotencyKey, actor: ctx.actor }, ctx);
+  const open = pending.ai;
+  if (status === 200) {
+    const sheet = data.costSheet || {};
+    const said = sheet.sent ? (sheet.verified ? ' The cost sheet is filled.' : ' The cost sheet rows went to Make, so check the sheet in a minute.')
+      : sheet.error ? ' The Google cost sheet was not filled: ' + String(sheet.error).replace(/[.\s]+$/, '') + '.'
+      : data.hasCostSheet ? ' The Google cost sheet was not filled. The cost lines are on the Cost Sheet tab.' : ' There is no Google cost sheet yet, so the cost lines are on the Cost Sheet tab.';
+    return { answer: 'Saved. The AI bid for ' + (data.jobName || open.jobName) + ' is in the Desk at ' + usd(data.bid) + '.' + said + ' Open its Proposal tab, check it and press Generate PDF. Nothing went to the GC.', pending: null,
+      state: bidState(ctx, { jobId: open.jobId, jobName: data.jobName || open.jobName, lines: [] }) };
+  }
+  if (status === 409) {
+    const again = await readAi(open, ctx);
+    return { ...again, answer: 'Something changed in the Desk, so nothing was saved yet. ' + again.answer };
+  }
+  if (status >= 500) return { answer: "I couldn't verify that it saved. Check the job's Proposal tab in the Desk before trying again.", pending: null, state: aiState(ctx, open) };
+  return { answer: (data?.error || "The Desk didn't finish that.") + ' Nothing was saved.', pending: null, state: aiState(ctx, open) };
+}
+// One turn about an open AI bid. null when the words are about something else.
+async function aiTurn(text, live, ctx) {
+  const held = live?.action === 'use_ai_bid' ? live : null;
+  const open = aiOpen(ctx.lastState, ctx.now()) || held?.ai;
+  if (!open) return null;
+  const saves = BID_SAVE.test(text) || isAiUse(text);
+  const talk = isAiTalk(text, ctx.lastState, ctx.now());
+  if (!(held && (saves || BID_CANCEL.test(text))) && !talk) return null;
+  if (!ctx.access?.admin) return { answer: 'I can only write bids for admins.', pending: null };
+  if (held && BID_CANCEL.test(text)) return { answer: "Okay, I left it. The proposal didn't change.", pending: null, state: { view: 'status', jobId: open.jobId } };
+  if (held && saves) return useAi(held, ctx);
+  // Something that names another job, or is its own request, goes the normal way.
+  const intent = detectIntent(text), address = addressIn(text);
+  if ((intent && intent !== 'ai') || (address && !open.jobName?.toLowerCase().startsWith(address.toLowerCase()))) return null;
+  if (live && !held) return { answer: 'You still have something waiting for a yes. Say confirm or cancel first, then we go on with the AI bid.', pending: live, state: ctx.lastState };
+  if (!open.needsNotes && (checksAi(text) || isAiUse(text))) return readAi(open, ctx);
+  const price = bidPrice(text);
+  if (held && price && text.length < 50) return { answer: 'The AI adds up its own price. Say use it first, then tell me your price and I will set it.', pending: held, state: ctx.lastState };
+  return startAi({ ...open, notes: [open.notes, clean(text, 1500)].filter(Boolean).join('\n') }, ctx);
 }
 
 async function confirm(pending, ctx) {
@@ -515,6 +595,8 @@ export async function joseDesk(text, pending, input) {
   // A preview set aside because the caller moved on to something else is not confirmed by a later "confirm".
   const live = pending && pending.expires > ctx.now() && !pending.suspended ? pending : null;
   try {
+    const aiBid = await aiTurn(text, live, ctx);
+    if (aiBid) return aiBid;
     const bidding = await bidTurn(text, live, ctx);
     if (bidding) return bidding;
   } catch (error) {
@@ -573,9 +655,14 @@ export async function joseDesk(text, pending, input) {
     if (!ctx.access?.admin) return { answer: "I can only do leads, change orders, estimates and proposals for admins, and this sign-in isn't one.", pending: live };
     if (intent === 'lead') {
       const prior = ctx.lastState?.joseLead && Number(ctx.lastState.joseAt) > ctx.now() - FOLLOW_MS ? ctx.lastState.joseLead : {};
-      const args = { ...prior, ...leadAnswer(text, ctx.lastState) };
-      if (!args.address) return { answer: "Sure, what's the job address for the new lead?", pending: live, state: leadState(ctx, args) };
-      return previewLead(args, ctx);
+      const part = splitLead(text);
+      const args = { ...prior, ...leadAnswer(part.lead, ctx.lastState) };
+      // "... and have the AI write the bid": held through every question about the lead, started once the lead exists.
+      const aiNext = part.ai ? { notes: aiNotes(part.ai) } : ctx.lastState?.joseLead ? ctx.lastState.joseAiNext : null;
+      const result = args.address ? await previewLead(args, ctx) : { answer: "Sure, what's the job address for the new lead?", pending: live, state: leadState(ctx, args) };
+      if (!aiNext) return result;
+      return { ...result, state: { ...result.state, joseAiNext: aiNext }, ...(result.pending?.action === 'create_opportunity' && result.pending !== live
+        ? { pending: { ...result.pending, aiNext }, answer: result.answer + " Then I'll have the AI write the bid." } : {}) };
     }
     // With an address in the sentence the Desk lookup does not need the model's answer, so the two run together.
     const picked = choiceIn(text) || null;
@@ -605,7 +692,14 @@ export async function joseDesk(text, pending, input) {
     // "at 3k" in this message, or the price heard while the draft was held, for the same record.
     const priceFor = id => priceIn(text) || (ctx.lastState?.josePrice && ctx.lastState.jobId === id && Number(ctx.lastState.joseAt) > ctx.now() - FOLLOW_MS ? ctx.lastState.josePrice : 0);
     // The bid: open it on that job, with any work said in the same breath or before Jose asked which job.
-    const work = intent === 'bid' ? openingWork(text, addressIn(text)) || carried?.joseWork || '' : '';
+    const work = intent === 'ai' ? aiNotes(text, addressIn(text)) || carried?.joseWork || '' : intent === 'bid' ? openingWork(text, addressIn(text)) || carried?.joseWork || '' : '';
+    const openAi = (id, name = '') => {
+      if (live && !['write_bid', 'use_ai_bid'].includes(live.action)) return { answer: 'You still have something waiting for a yes. Say confirm or cancel first, then I will get the AI on it.', pending: live, state: ctx.lastState };
+      if (isAiCheck(text)) return readAi({ jobId: id, jobName: name }, ctx);
+      // Scope already told to Jose for this job goes along, saved or not.
+      const told = ctx.lastState?.joseBid?.jobId === id ? ctx.lastState.joseBid : null;
+      return startAi({ jobId: id, jobName: name || told?.jobName || '', notes: [...(told?.lines || []).map(lineText), work].filter(Boolean).join('\n') }, ctx);
+    };
     const openBid = (id, name = '') => {
       const same = ctx.lastState?.joseBid?.jobId === id ? ctx.lastState.joseBid : { jobId: id, jobName: name, lines: [] };
       if (work) return previewBid({ ...applyBidTalk(work, same).bid, dirty: true }, ctx);
@@ -626,6 +720,7 @@ export async function joseDesk(text, pending, input) {
         : await (early || ctx.resolveJob(text, job, eligible));
       const jobId = resolved.verified ? resolved.state?.jobId : null;
       if (!jobId) return { answer: resolved.answer, pending: live, state: remember(resolved.state, { joseNeedsJob: true, ...(work ? { joseWork: work } : {}), ...(change ? { joseChange: change } : {}) }) };
+      if (intent === 'ai') return await openAi(jobId, resolved.answer ? clean(resolved.answer.split('\n')[0], 160) : '');
       if (intent === 'bid') return await openBid(jobId, resolved.answer ? clean(resolved.answer.split('\n')[0], 160) : '');
       const [action, args] = actionFor({ id: jobId });
       const next = await previewAction(action, args, ctx);
@@ -636,6 +731,7 @@ export async function joseDesk(text, pending, input) {
     const examples = {
       change: ctx.voice ? 'Sure. Which job is the change order for?' : 'Sure. Which job is the change order for? For example: draft a change order on 123 Main for 400 square feet of extra drywall demo.',
       bid: 'Sure. Which job is the bid for? Give me the address.',
+      ai: 'Sure. Which job should the AI bid? Give me the address.',
       proposal: 'Sure. Which job should I start the estimate on?',
       describe: 'Which change order? Give me the job address with it.',
       fill: 'Which job or change order should I fill the cost sheet for?',
@@ -656,6 +752,7 @@ export async function joseDesk(text, pending, input) {
     if (intent === 'describe' && choice.job.pipeline !== 'change_orders') {
       return { answer: choice.job.name + " isn't a change order. Tell me the change order number along with the job.", pending: live };
     }
+    if (intent === 'ai') return await openAi(choice.job.id, choice.job.name);
     if (intent === 'bid') return await openBid(choice.job.id, choice.job.name);
     const [action, args] = actionFor(choice.job);
     const next = await previewAction(action, args, ctx);

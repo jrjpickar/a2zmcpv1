@@ -15,7 +15,7 @@ import { tokenize } from './intel/text.mjs';
 import { readPrefs, savePrefs } from './person-prefs.mjs';
 import { loadDirectory } from './users.mjs';
 
-export const SOURCES = ['donut', 'jose'];
+export const SOURCES = ['donut', 'jose', 'desk']; // desk: Ask AI in the Estimating Desk
 export const MAX_TEXT = 1200;
 const TEAM = 'team', NOTE = 'note:';
 const mine = id => 'me-' + createHash('sha256').update('memory-person:' + id).digest('hex').slice(0, 40);
