@@ -43,7 +43,7 @@ export async function contactsFor(deps, mailbox) {
   let saved = [];
   try { saved = (await cache.read({ user, scope, source: 'jose-contacts', query: '' }, 'contact', () => savedContacts(deps, user))).value; } catch { /* storage down: use the other lists */ }
   const taught = new Set(saved.map(c => nameKey(c.name)));
-  const known = [...saved, ...configuredContacts(env).filter(c => !taught.has(nameKey(c.name)))];
+  const known = [...saved, ...configuredContacts(env).filter(c => !taught.has(nameKey(c.name)))].map(c => ({ ...c, known: true })); // saved or set up by a person, not read from mail
   let senders = [];
   if (access.mailbox && env.MCP_MAIL_TOKEN) {
     try {
@@ -56,7 +56,7 @@ export async function contactsFor(deps, mailbox) {
   }
   const have = new Set([...known, ...senders].map(c => nameKey(c.name)));
   const staff = (directory?.users || []).filter(u => u.active && !have.has(nameKey(u.name))).map(u => ({ name: u.name, email: '' }));
-  return [...known, ...senders.filter(c => c.name), ...staff];
+  return [...known, ...senders, ...staff];
 }
 
 async function emailRoute(text, deps, task, now) {

@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { supabaseStore } from './jarvis-store.mjs';
+import { sealedStore } from './data-seal.mjs';
+import { STORE_NAME, supabaseStore } from './jarvis-store.mjs';
 
 const commandKey = 'jose-relay:v1:command';
 const statusKey = 'jose-relay:v1:status';
@@ -10,7 +11,7 @@ function relayStore(env, fetchImpl) {
   const url = new URL(env.SUPABASE_URL);
   if (url.protocol !== 'https:' || url.username || url.password || !env.SUPABASE_SERVICE_ROLE_KEY ||
     (env.JOSE_TOKEN || '').length < 32) throw new Error('Invalid JOSE relay configuration');
-  return supabaseStore({ url, key: env.SUPABASE_SERVICE_ROLE_KEY, fetchImpl });
+  return sealedStore(supabaseStore({ url, key: env.SUPABASE_SERVICE_ROLE_KEY, fetchImpl }), { store: STORE_NAME, env, where: url.href });
 }
 
 function signature(token, kind, payload) {

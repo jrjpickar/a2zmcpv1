@@ -7,8 +7,9 @@ import { randomUUID } from 'node:crypto';
 export function localKeyedStore(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = key => {
-    if (!/^[a-z0-9/:-]+$/i.test(key)) throw new TypeError('Invalid key.');
-    return join(directory, key.replaceAll('/', '__').replaceAll(':', '%3A') + '.json');
+    if (!/^[a-z0-9/:_-]+$/i.test(key)) throw new TypeError('Invalid key.');
+    // A person's id has an underscore (u_...). It is written as %5F, so "a/b" and "a__b" stay two files.
+    return join(directory, key.replaceAll('_', '%5F').replaceAll('/', '__').replaceAll(':', '%3A') + '.json');
   };
   const read = key => {
     try {

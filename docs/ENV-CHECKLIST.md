@@ -16,6 +16,8 @@ Keys: generate each one on its own with `openssl rand -hex 32`. 16 characters mi
 - [ ] `DASHBOARD_KEY` (N, VM): dashboard login.
 - [ ] `MCP_KEY` (N): `/mcp` client bearer. Must be different from `DASHBOARD_KEY`.
 - [ ] `MCP_AUTH_TOKEN` (VM): bearer for the standalone `/mcp` server.
+- [ ] `A2Z_DATA_KEY`, then `A2Z_DATA_ENCRYPT` (N, VM, and J if used): encryption of saved data. Same key on all. Follow the order in [DATA-ENCRYPTION.md](DATA-ENCRYPTION.md); the order matters.
+- [ ] `A2Z_DATA_KEYS_READ` (N, VM, J): only while changing that key.
 - [ ] `DATA_MODE`: leave **unset** in production. `sample` shows fake numbers.
 
 ## 2. Source apps (city districts)

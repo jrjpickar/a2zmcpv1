@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getStore } from '@netlify/blobs';
+import { sealedStore } from '../data-seal.mjs';
 import { marketplaceIdentity } from '../dashboard-auth.mjs';
 import { slackOn } from '../users.mjs';
 
@@ -90,7 +91,8 @@ export function stateStore(env) {
   if (env.VOICE_LOCAL_MEMORY === '1' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin(env))) {
     return local ||= memoryStore();
   }
-  return getStore({ name: 'a2z-voice', consistency: 'strong' });
+  // Every write here is conditional on a read of the same record, so the extra key check is not needed on a call.
+  return sealedStore(getStore({ name: 'a2z-voice', consistency: 'strong' }), { store: 'a2z-voice', env, check: false });
 }
 
 // Optimistic update. Many people starting calls at once all write the same daily quota record, so a lost race

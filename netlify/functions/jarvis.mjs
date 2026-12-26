@@ -2,7 +2,7 @@ import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope, signInMailbox } from './lib/caller-mailbox.mjs';
 import { readBehavior } from './lib/behavior.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
-import { addNote, loadPersonText } from './lib/person-prefs.mjs';
+import { addNote } from './lib/person-prefs.mjs';
 import { identityRefusal, loadDirectory, resolveActor, seesNumbers, signInAction, slackAdmins } from './lib/users.mjs';
 import { deskRead, deskRequest, addressIn, projectIn } from './lib/jose-desk-read.mjs';
 import { createGroqFailover } from './lib/jarvis-failover.mjs';
@@ -22,7 +22,7 @@ import { composeReady } from './lib/email-compose.mjs';
 import { draftKey, draftTurn, startsDraft } from './lib/email-draft-chat.mjs';
 import { draftInput, mailFeed } from './lib/mail-feed.mjs';
 import { contactsFor } from './lib/jose-router.mjs';
-import { createSharedMemory, memoryData } from './lib/shared-memory.mjs';
+import { createSharedMemory, memoryData, personalTextFor } from './lib/shared-memory.mjs';
 import { createLookupCache } from './lib/lookup-cache.mjs';
 import { compact, groqModelName } from './lib/groq.mjs';
 import { report } from './lib/report.mjs';
@@ -294,7 +294,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       let history = memory ? historyFor(thread, budget) : [];
       let custom = '';
       try { custom = instructionsText((await (store || await openStore()).getWithMetadata(INSTRUCTIONS_KEY))?.data); } catch { /* instructions are optional */ }
-      const personal = await loadPersonText(async () => store || openStore(), person);
+      const personal = await personalTextFor({ openStore: async () => store || openStore(), env, person, directory });
       // The memory shared with Donut: this person's items and the team's, as data. Never blocks an answer.
       const remembered = person ? await Promise.resolve().then(async () => createSharedMemory({ store: store || await openStore(), env, who: { id: person.uid, uid: person.uid, name: person.name }, directory }).recall(prompt, { notes: false })).catch(() => []) : []; // notes are in the personal text already
 // As a user turn, never in the instructions.

@@ -7,6 +7,7 @@ import { withBackupKeys } from './lib/groq-vault.mjs';
 import { json } from './lib/http.mjs';
 import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { boundedText } from './lib/worker-auth.mjs';
+import { nullUnlessLocked } from './lib/data-seal.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { createIntel } from './lib/intel/orchestrator.mjs';
 import { allowedScopes } from './lib/intel/knowledge.mjs';
@@ -63,7 +64,7 @@ export function createIntelHandler({ env = process.env, fetchImpl = fetch, openS
         if (view === 'tasks') return json({ tasks: await intel.tasks() });
         if (view === 'task' && uuid.test(params.get('id') || '')) { const task = await intel.task(params.get('id')); return task ? json(task) : json({ error: 'Task not found.' }, 404); }
         if (view === 'audit') return json({ rows: await readAudit(store, 100) });
-        if (view === 'usage') return json(usageSummary(await store.getWithMetadata(MODEL_LOG_KEY, { type: 'json' }).then(e => e?.data).catch(() => null)));
+        if (view === 'usage') return json(usageSummary(await store.getWithMetadata(MODEL_LOG_KEY, { type: 'json' }).then(e => e?.data).catch(nullUnlessLocked)));
         if (view === 'dev') return json({ tasks: await intel.dev.list(), repos: String(env.DEV_REPOS || '').split(',').filter(Boolean) });
         if (view === 'devtask' && uuid.test(params.get('id') || '')) { const task = await intel.dev.get(params.get('id')); return task ? json(task) : json({ error: 'Task not found.' }, 404); }
         if (view === 'artifact' && uuid.test(params.get('id') || '')) {

@@ -2,6 +2,7 @@
 // { about: what JARVIS should know about you, style: how JARVIS should respond }. Admin dashboard access, same origin, JSON.
 // Saved in JARVIS storage (Supabase when configured). Applied to the dashboard, the city robots, Slack and all models.
 import { guard, readBody } from './lib/jarvis-http.mjs';
+import { nullUnlessLocked } from './lib/data-seal.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { json } from './lib/http.mjs';
 
@@ -25,7 +26,9 @@ export function createInstructionsHandler({ env = process.env, openStore = () =>
     let store;
     try { store = await openStore(); } catch { return json({ error: 'JARVIS storage is unavailable.' }, 503); }
     if (request.method === 'GET') {
-      const data = (await store.getWithMetadata(INSTRUCTIONS_KEY).catch(() => null))?.data || {};
+      let data;
+      try { data = (await store.getWithMetadata(INSTRUCTIONS_KEY).catch(nullUnlessLocked))?.data || {}; }
+      catch { return json({ error: 'JARVIS storage is unavailable.' }, 503); }
       return json({ about: clean(data.about), style: clean(data.style), enabled: data.enabled !== false, updatedAt: data.updatedAt || null, limit: INSTRUCTION_LIMIT });
     }
     let body;

@@ -24,7 +24,10 @@ if (!env.SUPABASE_SERVICE_ROLE_KEY && env.SUPABASE_KEY) env.SUPABASE_SERVICE_ROL
 const dataDir = env.DATA_DIR || '/data';
 env.A2Z_STORE_DIR ||= join(dataDir, 'operations');
 
-const { openJarvisStore } = await import('../netlify/functions/lib/jarvis-store.mjs');
+const { openJarvisStore, openRawJarvisStore, STORE_NAME } = await import('../netlify/functions/lib/jarvis-store.mjs');
+const { dataSettings, dataStatus, isLocked, sealedStore } = await import('../netlify/functions/lib/data-seal.mjs');
+const { convertLocalFiles } = await import('../netlify/functions/lib/data-convert.mjs');
+const { OPERATIONS_STORE } = await import('../netlify/functions/lib/store.mjs');
 const { withMemoryOutbox } = await import('../netlify/functions/lib/memory-outbox.mjs');
 const { localKeyedStore } = await import('../netlify/functions/lib/local-store.mjs');
 const { memoryStore: voiceMemory } = await import('../netlify/functions/lib/voice/state.mjs');
@@ -50,9 +53,27 @@ const { createDevRunner } = await import('./dev-runner.mjs');
 const { mailSettings, syncMailbox } = await import('../netlify/functions/lib/jarvis-mail.mjs');
 
 const supabase = Boolean(env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim());
-const localJarvis = supabase ? null : localKeyedStore(join(dataDir, 'jarvis'));
+// The VM's own files follow the encryption setting at each start, before anything else uses them.
+try {
+  dataSettings(env);
+  const counts = [[join(dataDir, 'jarvis'), STORE_NAME], [join(dataDir, 'jarvis-outbox'), STORE_NAME], [env.A2Z_STORE_DIR, OPERATIONS_STORE]]
+    .map(([directory, store]) => convertLocalFiles(directory, { env, store }));
+  const sum = name => counts.reduce((total, row) => total + row[name], 0);
+  if (sum('changed') || sum('locked') || sum('damaged')) console.log('Local data files: changed ' + sum('changed') + ', locked ' + sum('locked') + ', damaged ' + sum('damaged'));
+} catch (error) { console.error(isLocked(error) ? error.message : 'Local data files could not be checked.'); }
+// Encryption sits outside the outbox, so the queue and the mirror on disk hold only what Supabase would hold.
+const sealed = inner => sealedStore(inner, { store: STORE_NAME, env });
+const localJarvis = supabase ? null : sealed(localKeyedStore(join(dataDir, 'jarvis')));
 const sharedJarvis = supabase
-  ? withMemoryOutbox(await openJarvisStore(env), localKeyedStore(join(dataDir, 'jarvis-outbox'))) : null;
+  ? sealed(withMemoryOutbox(await openRawJarvisStore(env), localKeyedStore(join(dataDir, 'jarvis-outbox')))) : null;
+let dataLocked = false;
+const checkDataKey = async () => {
+  try { await (sharedJarvis || localJarvis).verifyKey(); dataLocked = false; }
+  catch (error) { if (isLocked(error)) { if (!dataLocked) console.error(error.message); dataLocked = true; } }
+};
+// Without a data key the start does not wait for storage, as before.
+if (dataStatus(env).encryption === 'off') void checkDataKey();
+else await checkDataKey();
 const openStore = async () => sharedJarvis || localJarvis;
 const requiredSharedMemory = env.REQUIRE_SHARED_MEMORY === '1';
 if (requiredSharedMemory && !sharedJarvis) console.error('Required Supabase memory is unconfigured.');
@@ -174,10 +195,10 @@ async function handle(req, res) {
 
   if (path === '/health') {
     if (!['GET', 'HEAD'].includes(req.method)) return send(res, 405, '', { Allow: 'GET, HEAD' });
-    const degraded = requiredSharedMemory && (!sharedJarvis || sharedJarvis.degraded);
+    const degraded = dataLocked || requiredSharedMemory && (!sharedJarvis || sharedJarvis.degraded);
     return send(res, degraded ? 503 : 200, req.method === 'HEAD' ? '' : JSON.stringify({
       status: degraded ? 'degraded' : 'ok', memory: supabase ? 'supabase' : 'local', service: 'a2z-mcp', uptimeSeconds: Math.round((Date.now() - started) / 1000),
-      storage: supabase ? 'supabase' : 'local', time: new Date().toISOString(),
+      storage: supabase ? 'supabase' : 'local', time: new Date().toISOString(), ...dataStatus(env), ...(dataLocked && { encryption: 'locked' }),
     }), { 'Content-Type': 'application/json' });
   }
 
@@ -379,6 +400,7 @@ if (env.RUN_SCHEDULES_ON === 'vm' && env.SCHEDULER !== 'off') {
   }, 60000));
 }
 if (sharedJarvis) timers.push(setInterval(() => void sharedJarvis.flush(), 30000));
+timers.push(setInterval(() => void checkDataKey(), 300000));
 if (env.SCHEDULER !== 'off') {
   const every = (minutes, job, label) => {
     let running = false;

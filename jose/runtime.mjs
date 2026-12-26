@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { freemem, totalmem, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { openFor, sealFor } from '../netlify/functions/lib/data-seal.mjs';
 import { complete, routeId, routes } from './providers.mjs';
 
 const digest = value => createHash('sha256').update(value).digest();
@@ -27,7 +28,9 @@ export function createRuntime(env = process.env, fetchImpl = fetch) {
   const dir = env.JOSE_STATE_DIR || './jose-state';
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, 'state.json');
-  const state = readJson(path, { tasks: [], stopped: false, usage: {}, events: [], monitors: {} });
+  // A state file that cannot be opened stops the service here, so it is never replaced by an empty one.
+  const saved = readJson(path, null);
+  const state = saved === null ? { tasks: [], stopped: false, usage: {}, events: [], monitors: {} } : openFor(env, 'jose-runtime', 'state', saved);
   const configPath = env.JOSE_CONFIG || '/etc/a2z-jose/config.json';
   let config = {};
   let configError = false;
@@ -54,7 +57,7 @@ export function createRuntime(env = process.env, fetchImpl = fetch) {
 
   function save() {
     if (batching) return;
-    writeFileSync(path + '.tmp', JSON.stringify(state), { mode: 0o600, flush: true });
+    writeFileSync(path + '.tmp', JSON.stringify(sealFor(env, 'jose-runtime', 'state', state)), { mode: 0o600, flush: true });
     renameSync(path + '.tmp', path);
   }
 

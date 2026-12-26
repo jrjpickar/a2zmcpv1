@@ -10,7 +10,7 @@ command -v systemctl >/dev/null
 install -d -m 0755 /opt/a2z-jose/jose /opt/a2z-jose/netlify/functions/lib /etc/a2z-jose
 ln -sfn "$node_binary" /opt/a2z-jose/node
 install -m 0644 "$root"/jose/{runtime,providers}.mjs /opt/a2z-jose/jose/
-install -m 0644 "$root"/netlify/functions/lib/{jose-relay,jarvis-store}.mjs /opt/a2z-jose/netlify/functions/lib/
+install -m 0644 "$root"/netlify/functions/lib/{data-seal,jose-relay,jarvis-store}.mjs /opt/a2z-jose/netlify/functions/lib/
 install -m 0644 "$root/deploy/systemd/a2z-jose.service" /etc/systemd/system/
 if [[ ! -e /etc/a2z-jose/runtime.env ]]; then
   install -m 0600 "$root/jose/runtime.env.example" /etc/a2z-jose/runtime.env

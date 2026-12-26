@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { openFor, sealFor } from './data-seal.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { update } from './jarvis-memory.mjs';
 
@@ -95,10 +96,11 @@ function backend(env, fetchImpl) {
   };
 }
 
-function fileHistory(dataDir) {
+function fileHistory(dataDir, env) {
   const dir = join(dataDir, 'metrics');
   const fileFor = month => join(dir, month + '.jsonl');
-  const encode = rows => rows.map(row => JSON.stringify(row) + '\n').join('');
+  // Each line is encrypted on its own when data encryption is on. The rollup rewrites whole files, so older lines follow.
+  const encode = (month, rows) => rows.map(row => JSON.stringify(sealFor(env, 'a2z-metrics', month, row)) + '\n').join('');
   const serial = run => {
     const current = (serialByDir.get(dir) || Promise.resolve()).then(run);
     serialByDir.set(dir, current.catch(() => {}));
@@ -109,7 +111,7 @@ function fileHistory(dataDir) {
     return (await readdir(dir)).filter(name => /^\d{4}-\d{2}\.jsonl$/.test(name)).map(name => name.slice(0, 7)).sort();
   }
   async function read(month) {
-    try { return (await readFile(fileFor(month), 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)); }
+    try { return (await readFile(fileFor(month), 'utf8')).trim().split('\n').filter(Boolean).map(line => openFor(env, 'a2z-metrics', month, JSON.parse(line))); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   }
   return {
@@ -117,7 +119,7 @@ function fileHistory(dataDir) {
       const files = await months();
       const month = rows[0].taken_at.slice(0, 7);
       const previous = (await Promise.all(files.slice(-2).map(read))).flat();
-      const data = encode(newMetricRows(previous, rows));
+      const data = encode(month, newMetricRows(previous, rows));
       if (data) await appendFile(fileFor(month), data, { mode: 0o600 });
     }),
     read: () => serial(async () => (await Promise.all((await months()).map(read))).flat()),
@@ -126,7 +128,7 @@ function fileHistory(dataDir) {
         const rows = rollupRows(await read(month), now);
         const file = fileFor(month);
         const temp = file + '.' + randomUUID();
-        await writeFile(temp, encode(rows), { mode: 0o600 });
+        await writeFile(temp, encode(month, rows), { mode: 0o600 });
         await rename(temp, file);
       }
     }),
@@ -159,7 +161,7 @@ function blobHistory(store) {
 }
 
 async function fallback(env, openStore) {
-  if (env.DATA_DIR) return fileHistory(env.DATA_DIR);
+  if (env.DATA_DIR) return fileHistory(env.DATA_DIR, env);
   return blobHistory(await openStore());
 }
 

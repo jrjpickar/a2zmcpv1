@@ -1,7 +1,9 @@
 // Storage for JARVIS. Netlify Blobs (store "a2z-jarvis", strong consistency) by default.
 // Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to use the Supabase table a2z_jarvis_kv instead
 // (see supabase/migrations). Both adapters expose getWithMetadata, setJSON with conditional writes, and delete.
+// Everything is encrypted by lib/data-seal.mjs when that is turned on. Only openRawJarvisStore gives the bytes as stored.
 import { randomUUID } from 'node:crypto';
+import { sealedStore } from './data-seal.mjs';
 
 export const STORE_NAME = 'a2z-jarvis';
 const TABLE = 'a2z_jarvis_kv';
@@ -58,10 +60,19 @@ export function supabaseStore({ url, key, fetchImpl = fetch, table = TABLE }) {
       assertJarvisKey(key);
       await send(at({ key: 'eq.' + key, ...(etag ? { etag: 'eq.' + etag } : {}) }), { method: 'DELETE', headers: headers({ prefer: 'return=minimal' }) });
     },
+    // Names and encryption state of the next records after a name, in order. For server/encrypt-data.mjs.
+    async page(after = '', limit = 200) {
+      const response = await send(at({ select: 'key,sealed:data->>a2z_sealed,k:data->>k', order: 'key.asc', limit, ...(after && { key: 'gt.' + after }) }), { headers: headers() });
+      return response.json();
+    },
   };
 }
 
 export async function openJarvisStore(env = process.env) {
+  return sealedStore(await openRawJarvisStore(env), { store: STORE_NAME, env, where: env.SUPABASE_URL?.trim() || 'blobs' });
+}
+
+export async function openRawJarvisStore(env = process.env) {
   const url = env.SUPABASE_URL?.trim();
   const key = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (url && key) return supabaseStore({ url, key });

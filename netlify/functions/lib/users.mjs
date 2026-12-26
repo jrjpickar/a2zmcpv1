@@ -3,6 +3,7 @@
 // Email is out of scope: no email field, no email lookup, and no email module imports this file.
 // Sources: config:users in a2z_jarvis_kv (versioned, edited in the dashboard "Jarvis behavior" panel),
 // then A2Z_USERS (JSON array or object keyed by uid) as a fallback. Cached for 60 s.
+import { isLocked } from './data-seal.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 
 export const UID_PATTERN = /^u_[a-z2-7]{10}$/;
@@ -150,7 +151,8 @@ export async function loadDirectory({ env = process.env, openStore, now = Date.n
         if (value !== undefined && value !== null) { users = parseUsers(value); managed = state.managed === true; }
       } catch (error) {
         entry.verified = false;
-        if (strict) { entry.error = error; entry.until = now + 1000; throw error; }
+        // A short outage may use A2Z_USERS. Locked data may not: the list could let in a person who was turned off.
+        if (strict || isLocked(error)) { entry.error = error; entry.until = now + 1000; throw error; }
         console.error(error instanceof RangeError ? 'config:users is invalid. Using A2Z_USERS.' : 'config:users is unavailable. Using A2Z_USERS.');
       }
     }

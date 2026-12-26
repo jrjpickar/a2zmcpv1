@@ -242,3 +242,47 @@ test('dashboard chat: a draft shown after a Desk preview takes over; "cancel" th
   assert.equal(calls.filter(body => body.dryRun === false).length, 0, 'nothing was written in the Desk');
   assert.equal(seen.drafts.length, 0);
 });
+
+// Jesse's Donut chat on 2026-12-24: the address was not found, and saving in his own words started an empty email.
+test('chat: "A to Z" and "agency" both save the open draft; filing an email never starts a new one', async () => {
+  for (const line of ['Save it in the A to Z inbox.', 'store that email in the drafts of the agency email.', 'save it in the A-to-Z inbox', 'put it in the a 2 z drafts']) {
+    const { seen, fetchImpl } = world(text({ to: 'sam@one.example' })), saved = [];
+    const say = chatOf(memoryAdapter(), fetchImpl, { save: async draft => { saved.push(draft); return true; } });
+    await say('Draft an email to sam@one.example');
+    assert.equal((await say(line)).saved, true, line); assert.equal(saved.length, 1); assert.equal(seen.prompts.length, 1, 'the draft is not written again');
+  }
+  for (const line of ['store that email in the Oak St folder', 'save the email in agency drafts']) assert.equal(startsDraft(line), false, line);
+  for (const line of ['put together an email to Sam', 'email Sam about the permit', 'draft an email to Art Junior']) assert.equal(startsDraft(line), true, line);
+});
+
+test('chat: Art Junior is artjr@ in the own company only, at the start or when asked for the address', async () => {
+  const contacts = async () => [{ name: '', email: 'artjr@example.test' }, { name: '', email: 'patjr@other.example' }];
+  const { seen, fetchImpl } = world(input => text({ to: input.people?.[0]?.email || '', body: 'Learn it.' }));
+  const say = chatOf(memoryAdapter(), fetchImpl, { contacts });
+  assert.equal((await say('draft an email to art junior telling him the truck is late')).draft.to, 'artjr@example.test');
+  assert.equal((await say('draft an email to pat junior telling him the truck is late')).draft.to, '', 'an outside address is not guessed from its spelling');
+  assert.match((await say("it's to Pat Junior")).reply, /do not have an email address for Pat Junior/);
+  const written = seen.prompts.length;
+  for (const line of ['send it to Art Junior', 'art junior.', 'artjr@example.test', "it's artjr@example.test"]) {
+    await say('draft an email to pat junior telling him the truck is late');
+    const out = await say(line); assert.equal(out.draft.to, 'artjr@example.test', line); assert.equal(out.draft.body, 'Learn it.');
+  }
+  assert.equal(seen.prompts.length, written + 4, 'setting the address does not rewrite the email');
+  await say('draft an email to pat junior telling him the truck is late');
+  assert.equal(await say('good morning'), null);
+});
+
+test('chat: "draft an email for me" asks who and what; no email is made up', async () => {
+  const { seen, fetchImpl } = world(text()); const say = chatOf(memoryAdapter(), fetchImpl);
+  assert.match((await say('draft an email for me')).reply, /Who is it to/); assert.equal(seen.prompts.length, 0);
+});
+
+test('chat: a sender\'s display name never beats the own company or a saved address, and a loose match is asked about', async () => {
+  const OUT = [{ name: 'Art Supply Weekly', email: 'weekly@artsupply.test' }, { name: 'Art Junior', email: 'spoof@outside.test' }, { name: 'Monday.com', email: 'no-reply@monday.test' }];
+  const open = async list => { const { fetchImpl } = world(input => text({ to: input.people?.[0]?.email || '', body: 'Late.' })); const say = chatOf(memoryAdapter(), fetchImpl, { contacts: async () => list }); return { say, first: await say('draft an email to nobody known telling him the truck is late') }; };
+  let t = await open(OUT); assert.equal(t.first.draft.to, '');
+  const asked = await t.say("it's to Art Supply"); assert.equal(asked.draft.to, ''); assert.match(asked.reply, /Do you mean Art Supply Weekly/);
+  t = await open([...OUT, { name: '', email: 'artjr@example.test' }]); assert.equal((await t.say("it's to Art Junior")).draft.to, 'artjr@example.test');
+  t = await open([{ name: 'Art Junior', email: 'art@saved.test', known: true }, ...OUT, { name: '', email: 'artjr@example.test' }]); assert.equal((await t.say("it's to Art Junior")).draft.to, 'art@saved.test');
+  for (const line of ['make it for Monday', "it's for Monday", 'Monday']) { t = await open(OUT); const out = await t.say(line); assert.equal(out?.draft?.to || '', '', line); assert.doesNotMatch(out?.reply || '', /do not have an email address/, line); }
+});

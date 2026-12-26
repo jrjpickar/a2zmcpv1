@@ -12,7 +12,7 @@ import { ExposedError } from './http.mjs';
 import { createFacts, KINDS } from './intel/memory.mjs';
 import { containsSecret, sanitizeUntrusted } from './intel/safety.mjs';
 import { tokenize } from './intel/text.mjs';
-import { readPrefs, savePrefs } from './person-prefs.mjs';
+import { loadPersonText, personText, readPrefs, savePrefs } from './person-prefs.mjs';
 import { loadDirectory } from './users.mjs';
 
 export const SOURCES = ['donut', 'jose', 'desk']; // desk: Ask AI in the Estimating Desk
@@ -28,6 +28,12 @@ const SPOKEN_SECRET = [
   /\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){15,16}\b/,
 ];
 export const looksSecret = text => containsSecret(text) || SPOKEN_SECRET.some(pattern => pattern.test(String(text)));
+// A standing preference: how this person wants to be answered. Kept narrow: ordinary talk must never count as one.
+export const STANDING = /^(?:from now on|going forward)[,\s]+(?:please\s+)?(?:always|never|don'?t|do not|just|only|keep|answer|give|say|use|speak|talk|start|end|skip|call me|be|no|i(?:'d)? (?:want|prefer|like|need))\b|^i(?:'d| would)? prefer (?:you |your |to |that you |it when you |short|long|quick|brief|simple|plain|numbers|english|spanish)|^(?:always|never) (?:answer|give|say|use|read|start|talk|speak|keep|call me|tell|skip|end|ask)\b|^call me (?!(?:back|later|at|on|when|tomorrow|today|tonight|in|if|after|before|to|an?|the|my|now|again|soon|please|maybe|anytime|from|about|with|for)\b)[\p{L}'-]+(?: [\p{L}'-]+)?[.!]*$/iu;
+// "jobs" and "job", "deliveries" and "delivery" are the same word here. Words like "know" say nothing about what is wanted.
+const stem = word => word.replace(/ies$/, 'y').replace(/(?<=[a-z]{3})(?:ing|ed|es|(?<!s)s)$/, '');
+const EMPTY_WORDS = new Set(['know', 'tell', 'remember', 'anything', 'something', 'said', 'say', 'told', 'jose']);
+const wordsOf = text => new Set(tokenize(text).filter(word => !EMPTY_WORDS.has(word)).map(stem));
 const REFUSED = 'I do not store passwords, keys, card or ID numbers. Nothing was saved.';
 
 // { id, uid, name } or null when the caller names no one. id is the directory uid, or the HighLevel id for a named token outside the directory.
@@ -43,6 +49,10 @@ export function memoryPerson({ user, person, owner }, directory) {
 export function createSharedMemory({ store, env, who, directory = who?.directory, writer, rights = {}, now = Date.now }) {
   const own = who ? mine(who.id) : null;
   const facts = createFacts({ store, env, now, scopes: [TEAM, ...(own ? [own] : [])] });
+  // For answers: each record is read once per request, however many steps use it. Changes and searches always read fresh.
+  const read = new Map();
+  const once = { getWithMetadata(key, options) { if (!read.has(key)) read.set(key, store.getWithMetadata(key, options)); return read.get(key); } };
+  const seen = createFacts({ store: once, env, now, scopes: [TEAM, ...(own ? [own] : [])] });
   const by = who?.id || writer || 'admin-key'; // a service token writes under its own name
   const nameOf = id => (id === who?.id ? who.name : directory?.userByUid(id)?.name) || null;
   const show = item => ({ id: item.id, text: item.text, kind: item.kind, by: nameOf(item.by), source: SOURCES.includes(item.source) ? item.source : null,
@@ -51,15 +61,15 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
   // Store errors carry a status and a fixed text. Anything else stays hidden.
   const guard = async work => { try { return await work(); } catch (error) { if (error?.status === 422) throw new ExposedError(REFUSED); if ([400, 403, 404].includes(error?.status)) throw new ExposedError(error.message); throw error; } };
 
-  async function notes({ always = true } = {}) {
+  async function notes({ always = true, from = store } = {}) {
     if (!who?.uid) return [];
-    const prefs = await readPrefs(store, who.uid);
+    const prefs = await readPrefs(from, who.uid);
     if (!always && prefs.enabled === false) return null; // they turned their personal settings off for answers
     return (prefs.notes || []).filter(note => !looksSecret(note.text)).map(note => ({ id: NOTE + note.id, text: note.text, kind: 'preference', by: who.id, source: 'jose', scope: own, updatedAt: note.at }));
   }
-  async function find(query, limit, options) {
+  async function find(query, limit, options, book = facts) {
     const saved = await notes(options), wanted = new Set(tokenize(query));
-    const hits = await facts.search(query, { limit, scopes: saved ? undefined : [TEAM] });
+    const hits = await book.search(query, { limit, scopes: saved ? undefined : [TEAM] });
     const fromNotes = (options?.notes === false ? [] : saved || []).map(note => ({ ...note, score: tokenize(note.text).filter(word => wanted.has(word)).length })).filter(note => note.score);
     return [...hits, ...fromNotes].filter(item => !looksSecret(item.text)).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, limit);
   }
@@ -94,11 +104,36 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
     },
     // For Jose's answers: the few items that share real words with the question. Empty when nothing fits.
     async recall(question, { limit = 4, notes: withNotes = true } = {}) {
-      const words = new Set(tokenize(question));
-      const shared = item => new Set(tokenize(item.text).filter(word => words.has(word))).size;
-      return (await find(String(question).slice(0, 300), 12, { always: false, notes: withNotes })).filter(item => shared(item) >= Math.min(2, words.size)).slice(0, limit).map(show);
+      const words = wordsOf(question);
+      if (!words.size) return [];
+      const shared = item => [...wordsOf(item.text)].filter(word => words.has(word)).length;
+      const options = { always: false, notes: withNotes, from: once };
+      const found = await find(String(question).slice(0, 300), 12, options, seen);
+      // The search wants the exact word. This adds items that hold the same words in another form.
+      const more = (await seen.all(await notes(options) ? undefined : [TEAM])).filter(item => !looksSecret(item.text) && shared(item) >= 2 && !found.some(hit => hit.id === item.id)).sort((a, b) => shared(b) - shared(a));
+      return [...found, ...more].filter(item => shared(item) >= Math.min(2, words.size)).slice(0, limit).map(show);
+    },
+    personId: who?.id || null,
+    store,
+    enabled: async () => Boolean(who) && (!who.uid || (await readPrefs(once, who.uid)).enabled !== false),
+    // How this person wants to be answered, for the instructions: their settings and notes, and standing preferences they told Donut.
+    // It changes wording only. Rights are checked in code.
+    async personal() {
+      if (!who) return '';
+      const [prefs, own1] = await Promise.all([who.uid ? readPrefs(once, who.uid) : { notes: [] }, seen.all([own])]); // together, so a call does not wait twice
+      if (prefs.enabled === false) return personText(who.name, prefs);
+      const have = new Set((prefs.notes || []).map(note => note.text.toLowerCase()));
+      const standing = own1.filter(item => item.text.length <= 300 && STANDING.test(item.text) && !looksSecret(item.text) && !have.has(item.text.toLowerCase())).slice(0, 5);
+      return personText(who.name, { ...prefs, notes: [...(prefs.notes || []), ...standing.map(item => ({ text: sanitizeUntrusted(item.text, 300).replace(/\s+/g, ' ') }))] });
     },
   };
+}
+
+// The same text for a call and the dashboard. Memory trouble leaves the plain settings, then the name.
+export async function personalTextFor({ openStore, env, person, directory }) {
+  if (!person) return '';
+  try { return await createSharedMemory({ store: await openStore(), env, directory, who: { id: person.uid, uid: person.uid, name: person.name } }).personal(); }
+  catch { return loadPersonText(openStore, person); }
 }
 
 // Tool and chat entry point. rights come from this request's scopes.

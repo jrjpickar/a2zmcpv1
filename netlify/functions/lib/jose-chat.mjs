@@ -14,10 +14,11 @@ import { detectIntent, WRITE_INTENTS } from './jose-desk.mjs';
 import { deskRequest } from './jose-desk-read.mjs';
 import { isEmailDraftStart, capabilityAnswer } from './jose-task.mjs';
 import { contactsFor, readDeskGuarded, routeTurn } from './jose-router.mjs';
-import { asksToSave, draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
+import { asksToSave, filesEmail, draftKey, draftTurn, startsDraft } from './email-draft-chat.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { noteQuestion, routineAnswer, routineCommand, runRoutineCommand } from './jose-routines.mjs';
 import { citeMemory, looksSecret, memoryData, memoryLine, MEMORY_RULE, rememberRequest } from './shared-memory.mjs';
+import { asHistory, asksClear, asksPast, clearThreads, followsUp, pastText, pointsBack, readThread, saveTurn } from './jose-thread.mjs';
 import { createLookupCache, scopeOf } from './lookup-cache.mjs';
 import { ExposedError } from './http.mjs';
 
@@ -68,7 +69,7 @@ async function emailDraft(text, { env, fetchImpl, openStore, actor, signal, mail
   if (!mail) return null;
   if (!mail.allowed) return startsDraft(text) ? { reply: 'Mail is off for this sign-in, so I cannot draft email. Ask an admin to turn on "Their mailbox" for you in People. Your key stays the same.', writeRefused: true } : null;
   // Asked to save a draft, and there is none here: ask, instead of an answer that knows nothing about drafts.
-  const none = () => (asksToSave(text) || /^\s*(?:please\s+)?save(?: it| that| this)?(?:\s+please)?[.!\s]*$/i.test(text) ? { reply: 'I have no open email draft in this chat. Do you mean an A2Z email? Tell me who it is to and what to say, and I will write the draft.' } : null);
+  const none = () => (asksToSave(text) || filesEmail(text) || /^\s*(?:please\s+)?save(?: it| that| this)?(?:\s+please)?[.!\s]*$/i.test(text) ? { reply: 'I have no open email draft in this chat. Do you mean an A2Z email? Tell me who it is to and what to say, and I will write the draft.' } : null);
   if (!conversationId.open && !startsDraft(text)) return none(); // a first message cannot be about a draft that is already open
   const out = await draftTurn(text, { env, fetchImpl, openStore: openStore || (() => openJarvisStore(env)), key: draftKey('jose_chat', mail.owner, conversationId.id), mailbox: mail.mailbox, senderName: mail.senderName,
     contacts: address => contactsFor({ env, fetchImpl, openStore, signal, cache, user: actor, scope: scopeOf(access), access: { ...access, mailbox: true } }, address) });
@@ -105,24 +106,39 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   if (drafted) return drafted;
   const wanted = rememberRequest(text);
   if (wanted) return rememberReply(wanted, memory);
+  // This person's memory, opened once. null for a shared key, for a person who turned personal settings off, or when storage is down.
+  const shared = memory ? await Promise.resolve().then(memory.open).catch(() => null) : null;
+  const chats = shared?.personId && await shared.enabled().catch(() => false) ? shared : null;
+  if (asksClear(text) || asksPast(text)) {
+    if (!shared?.personId) return { reply: 'Saved chats belong to one person. Sign in with your own key to use them.' };
+    try {
+      if (asksPast(text)) return { reply: await pastText(shared.store, shared.personId) };
+      await clearThreads(shared.store, shared.personId);
+      return { reply: 'Done. I forgot our past chats. Things you asked me to remember are still saved.' };
+    } catch { throw new ExposedError('I could not reach your saved chats. Try again in a moment.'); }
+  }
+  const thread = chats ? await readThread(chats.store, chats.personId, conversationId.id, text).catch(() => null) : null;
+  // Trouble with saving never costs the person their answer.
+  const keep = async (out, more = {}) => { if (chats) await saveTurn(chats.store, chats.personId, conversationId.id, { question: text, answer: out.reply, jobId: out.jobId, ...more }).catch(() => {}); return out; };
   if (CONFIRM_ONLY.test(text)) return { reply: 'Nothing is waiting on a confirm in this chat message. Confirming happens through jose_desk_confirm, only after jose_desk_preview showed the change and you said confirm.', writeRefused: true };
   if (isEmailDraftStart(text)) return { reply: 'I do not draft or send email from this tool. Use the mailbox tools for drafts. I never send email or texts.', writeRefused: true };
 
   const deps = { env, fetchImpl, signal, cache, user: actor, scope: scopeOf(access), access, session: {}, operator: actor, text, now: Date.now(),
     mailbox: async () => { if (!access.mailbox) throw new ExposedError('Mailbox access is not enabled here.'); return null; } };
   const route = await routeTurn(text, deps);
-  if (route?.answer !== undefined) return { reply: route.answer };
+  if (route?.answer !== undefined) return access.mailbox ? { reply: route.answer } : keep({ reply: route.answer }); // it may be mail
 
   const request = route?.rewrite || text;
   // What this person and the team asked us to remember. Memory trouble never blocks an answer.
-  const remembered = memory ? await Promise.resolve().then(memory.open).then(shared => shared.recall(request)).catch(() => []) : [];
+  const remembered = shared ? await shared.recall(request).catch(() => []) : [];
   signal.throwIfAborted();
   const intent = detectIntent(request);
-  const lookup = route?.skipDesk ? null : deskRequest(request, '', jobId ? { jobId } : null);
+  const job = jobId || (thread?.jobId && pointsBack(text) ? thread.jobId : null); // "when is it due?" is about the job just read
+  const lookup = route?.skipDesk ? null : deskRequest(request, '', job ? { jobId: job } : null);
   if (lookup && !lookup.unsupported) {
     const { result } = await readDeskGuarded(lookup, deps, null, deps.now);
-    return { reply: (route?.note ? route.note + ' ' : '') + result.answer + (remembered.length ? '\n\n' + memoryLine(remembered) : ''), verified: Boolean(result.verified), jobId: result.state?.jobId || jobId || null,
-      choices: result.state?.choices || null, links: result.links || [], ...(result.reason ? { reason: result.reason } : {}) };
+    return keep({ reply: (route?.note ? route.note + ' ' : '') + result.answer + (remembered.length ? '\n\n' + memoryLine(remembered) : ''), verified: Boolean(result.verified), jobId: result.state?.jobId || (lookup.query ? jobId : job) || null,
+      choices: result.state?.choices || null, links: result.links || [], ...(result.reason ? { reason: result.reason } : {}) });
   }
   if (WRITE_INTENTS.includes(intent) || lookup?.unsupported) return writeRefusal(request, intent, { writesOn });
 
@@ -133,21 +149,22 @@ async function answer(text, { env, fetchImpl, openStore, actor, jobId, signal, a
   }
   // The second time one person asks the same kind of question it becomes a routine, and later asks need no model (jose-routines.mjs).
   // Trouble with routines is never shown: the question is answered the normal way.
-  const person = routines && !jobId && !route?.rewrite ? await Promise.resolve().then(storeOf).then(store => ({ store, userId: routines.userId }), () => null) : null;
+  const person = routines && !jobId && !route?.rewrite && !followsUp(text) ? await Promise.resolve().then(storeOf).then(store => ({ store, userId: routines.userId }), () => null) : null;
   // A saved program cannot take a remembered point into account, so then the question goes the normal way.
   if (person && !remembered.length) {
     const saved = await routineAnswer(request, { ...person, ctx: { ...routines.ctx, env, fetchImpl, openStore, signal }, canBuild: reasoningProviders(env).some(([name]) => name === 'groq') }).catch(() => null);
     signal.throwIfAborted();
-    if (saved) return saved;
+    if (saved) return keep(saved);
   }
+  const personal = shared ? shared.personal().catch(() => '') : '';
   const run = ask || (await import('./voice/brain.mjs')).askVoice;
-  const result = await run({ env, signal, fetchImpl, openStore, beforeReasoning: async () => signal.throwIfAborted() }, request, [], 'mtd',
+  const result = await run({ env, signal, fetchImpl, openStore, personal, beforeReasoning: async () => signal.throwIfAborted() }, request, asHistory(thread?.turns || []), (followsUp(text) && thread?.preset) || 'mtd',
     { source: route?.source, capabilities: capabilityAnswer(env, access), ...(remembered.length && { remembered: memoryData(remembered), memoryRule: MEMORY_RULE }) })
     .catch(error => { throw error?.status === 429 && error.retryAfter ? new ExposedError(error.message) : error; });
   if (!result?.answer) throw new ExposedError('Jose did not return an answer. Nothing was written.');
   if (person) await noteQuestion(request, person).catch(() => {});
   const cited = citeMemory(result.answer, remembered);
-  return { reply: cited.text, ...(cited.used.length && { memoryUsed: cited.used.map(item => item.id) }) };
+  return keep({ reply: cited.text, ...(cited.used.length && { memoryUsed: cited.used.map(item => item.id) }) }, { preset: result.preset });
 }
 
 export async function joseChat(args, { env, fetchImpl, openStore, actor, caller = 'anonymous', timeoutMs = TIMEOUT_MS, ask, mailbox, mail, routines, memory } = {}) {

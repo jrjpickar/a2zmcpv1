@@ -2,6 +2,7 @@ import { groqModelName } from './groq.mjs';
 import { readFile, mkdir, rename, writeFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { openFor, sealFor } from './data-seal.mjs';
 import { recordMetrics } from './metric-history.mjs';
 import { ExposedError, number } from './http.mjs';
 import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
@@ -191,8 +192,8 @@ async function restoreSnapshot(env, today) {
   if (cache.has(key)) return;
   if (!restored.has(key)) restored.set(key, (async () => {
     try {
-      if ((await stat(snapshotPath(env))).size > snapshotLimit) return;
-      const snapshot = JSON.parse(await readFile(snapshotPath(env), 'utf8'));
+      if ((await stat(snapshotPath(env))).size > snapshotLimit * 1.4) return; // encrypted text is a third longer
+      const snapshot = openFor(env, 'report-snapshot', 'snapshot', JSON.parse(await readFile(snapshotPath(env), 'utf8')));
       if (!cache.has(key) && snapshot.version === 1 && snapshot.key === snapshotKey(env) && snapshot.today === today &&
           Number.isFinite(snapshot.finishedAt) && snapshot.finishedAt <= Date.now() && Date.now() - snapshot.finishedAt < ttl + staleLimit(env) && snapshot.sources?.builds) {
         cache.set(key, { today, finishedAt: snapshot.finishedAt, promise: Promise.resolve(snapshot.sources), value: snapshot.sources });
@@ -206,9 +207,9 @@ async function persistSnapshot(env, key, record, sources) {
   const path = snapshotPath(env), temporary = path + '.' + randomUUID();
   try {
     await mkdir(env.A2Z_STORE_DIR, { recursive: true, mode: 0o700 });
-    const serialized = JSON.stringify({ version: 1, key: snapshotKey(env), today: record.today, finishedAt: record.finishedAt, sources });
-    if (Buffer.byteLength(serialized) > snapshotLimit) { console.warn('Report snapshot exceeds the size limit.'); return; }
-    await writeFile(temporary, serialized, { mode: 0o600, flag: 'wx' });
+    const snapshot = { version: 1, key: snapshotKey(env), today: record.today, finishedAt: record.finishedAt, sources };
+    if (Buffer.byteLength(JSON.stringify(snapshot)) > snapshotLimit) { console.warn('Report snapshot exceeds the size limit.'); return; }
+    await writeFile(temporary, JSON.stringify(sealFor(env, 'report-snapshot', 'snapshot', snapshot)), { mode: 0o600, flag: 'wx' });
     if (cache.get(key) === record) await rename(temporary, path);
   } catch { console.warn('Report snapshot unavailable.'); }
   finally { await rm(temporary, { force: true }).catch(() => {}); }

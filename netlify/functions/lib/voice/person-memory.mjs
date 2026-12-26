@@ -2,11 +2,9 @@
 // the city dashboard, from HighLevel and from /call-a2z in Slack all read and write the same private memory.
 // Personal points are saved as that person's notes (person-prefs.mjs), which already go into every answer Jose gives them.
 import { addNote, PREF_LIMITS, readPrefs, savePrefs } from '../person-prefs.mjs';
-import { createSharedMemory, looksSecret, memoryData, rememberRequest } from '../shared-memory.mjs';
+import { createSharedMemory, looksSecret, memoryData, rememberRequest, STANDING } from '../shared-memory.mjs';
 
 const LEAD = /^\s*(?:(?:hey|hi|ok(?:ay)?|jose|and|also|please)[,\s]+)*/i;
-// A standing preference said without the word "remember". Kept narrow: ordinary talk must never be stored.
-const STANDING = /^(?:from now on|going forward)[,\s]+\S|^i(?:'d| would)? prefer (?:you |your |to |that you |it when you |short|long|quick|brief|simple|plain|numbers|english|spanish)|^(?:always|never) (?:answer|give|say|use|read|start|talk|speak|keep|call me|tell|skip|end|ask)\b|^call me (?!back|later|at|on|when|tomorrow|in\b|if|after|before|to\b)[\p{L}'-]+(?: [\p{L}'-]+)?[.!]*$/iu;
 const ASKED = /^(?:what|which things) (?:do|did|have) (?:you|i) (?:remember(?:ed)?|know|ask(?:ed)? you to remember|told you to remember)(?: (?:about|for) me)?[?.!]*$/i;
 const UNDO = /^(?:no[,\s]+)?(?:forget (?:that|it)|don'?t (?:remember|save) (?:that|it)|undo that)[.!]*$/i;
 // "Remember to call Art" is a task, not a fact about the person. The other tools own tasks.

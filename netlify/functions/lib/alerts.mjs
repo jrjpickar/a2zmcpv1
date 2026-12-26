@@ -1,5 +1,6 @@
 // Alert rules on every dashboard metric. Settings and send state live in Netlify Blobs.
 // A matching rule posts one JSON payload to the configured webhook (Make by default), then waits out its cooldown.
+import { nullUnlessLocked } from './data-seal.mjs';
 import { appStore, SETTINGS_KEY } from './store.mjs';
 import { report as buildReport } from './report.mjs';
 import { addSamples, HISTORY_KEY } from './source-history.mjs';
@@ -86,7 +87,7 @@ export function sanitize(input) {
 
 export const alertStore = appStore;
 export async function loadSettings(store = alertStore()) {
-  const saved = await store.get(SETTINGS_KEY, { type: 'json' }).catch(() => null);
+  const saved = await store.get(SETTINGS_KEY, { type: 'json' }).catch(nullUnlessLocked);
   return saved ? { ...defaults(), ...saved, rules: saved.rules || {}, billing: saved.billing || {} } : defaults();
 }
 export async function saveSettings(input, store = alertStore()) {
@@ -144,7 +145,7 @@ export async function runCheck(options = {}) {
   return result;
 }
 export async function lastRun(store = alertStore()) {
-  return store.get(RUN_KEY, { type: 'json' }).catch(() => null);
+  return store.get(RUN_KEY, { type: 'json' }).catch(nullUnlessLocked);
 }
 async function check({ env = process.env, now = new Date(), store = alertStore(), fetchImpl = fetch, reportImpl, force = false } = {}) {
   try {
@@ -154,9 +155,9 @@ async function check({ env = process.env, now = new Date(), store = alertStore()
     if (env.DATA_MODE === 'sample' && env.ALERT_ALLOW_SAMPLE !== '1' && !force) return { skipped: 'Sample mode' };
     const { alerts, mode, sources } = await evaluate(settings, { env, now, reportImpl });
     // Uptime samples for Diagnostics. Best effort: a failed write never stops alerts.
-    await store.get(HISTORY_KEY, { type: 'json' }).catch(() => null)
+    await store.get(HISTORY_KEY, { type: 'json' }).catch(nullUnlessLocked)
       .then(history => store.setJSON(HISTORY_KEY, addSamples(history, sources, now.toISOString()))).catch(() => {});
-    const state = (await store.get(STATE_KEY, { type: 'json' }).catch(() => null)) || { sent: {} };
+    const state = (await store.get(STATE_KEY, { type: 'json' }).catch(nullUnlessLocked)) || { sent: {} };
     state.sent ||= {}; state.streak ||= {}; state.labels ||= {};
     const wait = settings.cooldownMinutes * 60000, at = now.getTime();
     // Count breaches in a row. A rule sends once it has breached for its wait (default 1 check).

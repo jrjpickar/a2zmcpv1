@@ -1,5 +1,6 @@
 // Redaction, secret detection and prompt-injection containment for retrieved content.
 // Deterministic only. Retrieved text is data: it is wrapped, labeled and stripped of role markers before any model sees it.
+import { nullUnlessLocked } from '../data-seal.mjs';
 import { update } from '../jarvis-memory.mjs';
 
 const secretPatterns = [
@@ -78,5 +79,5 @@ export async function audit(store, row) {
   } catch { /* audit is best effort */ }
 }
 export async function readAudit(store, limit = 100) {
-  try { return ((await store.getWithMetadata(AUDIT_KEY, { type: 'json' }))?.data?.rows || []).slice(0, limit); } catch { return []; }
+  try { return ((await store.getWithMetadata(AUDIT_KEY, { type: 'json' }))?.data?.rows || []).slice(0, limit); } catch (error) { return nullUnlessLocked(error) || []; }
 }
