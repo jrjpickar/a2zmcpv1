@@ -15,6 +15,8 @@ import { memoryFor } from './shared-memory.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { composeReady } from './email-compose.mjs';
 import { joseToolMeta } from './jose-widget.mjs';
+import { intelligenceActions } from './jose-intel/index.mjs';
+import { isWorking, systemCollector, systemCoverage, systemTests } from './jose-intel/system-checks.mjs';
 
 const string = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -82,6 +84,37 @@ const routineAccess = ctx => (ctx.user?.id && (isPersonCaller(ctx) || ctx.owner 
 // The memory shared with Donut. null = this sign-in has no memory right.
 const memoryAccess = ctx => (ctx.scopes?.includes('*') || ctx.scopes?.includes('memory:read')
   ? { open: () => memoryFor({ ...ctx, openStore: ctx.openStore || (() => openJarvisStore(ctx.env)) }), person: isPersonCaller(ctx) || Boolean(ctx.owner && ctx.person), team: ctx.scopes.includes('*') || ctx.scopes.includes('memory:team') } : null);
+
+// Jose's investigations and checks. Off unless JOSE_INTEL=1 and a project is named. No model is called on this path.
+const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
+const intelOn = env => env.JOSE_INTEL === '1' && PROJECT.test(env.JOSE_INTEL_PROJECT || '');
+// The one system criterion Jose may check. The host owns the text, the collector and the check; a chat caller only names a system.
+const CRITERIA = { working: { target: 'integration', text: 'The system answers with current data.', collector: 'system', check: 'isWorking' } };
+const NOT_LIVE = 'Diagnostics are not live (sample or test data, or no mode reported), so no system was checked.';
+// System status is for administrators, as on the Diagnostics page. Only the owner key or a person's own key that is an active Desk admin.
+// The shared MCP key has no person, so it is refused even when A2Z_LEGACY_SHARED_KEY=1.
+async function intelligence(name, input, ctx) {
+  const { env, person, openStore } = ctx;
+  let id = 'owner';
+  if (!ctx.owner) {
+    if (!ctx.person) throw new ExposedError('Only an administrator with their own key can use this.');
+    const operator = await operatorFor(env, { person, openStore }, { write: true });
+    if (!operator.person?.deskAdmin) throw new ExposedError('Only an administrator with their own key can use this.');
+    id = operator.actor;
+  }
+  const diagnostics = await (ctx.readSystems || (async () => (await import('./report.mjs')).diagnostics({ env })))();
+  // Only a report that says mode live is trusted. Anything else answers unresolved.
+  const live = diagnostics?.mode === 'live';
+  const checks = Array.isArray(diagnostics?.checks) ? diagnostics.checks : [];
+  const tests = name === 'investigate' ? systemTests(checks).map(test => (live ? test : { ...test, run: async () => null })) : [];
+  const collector = live ? systemCollector(async () => checks)
+    : async () => ({ value: null, observedAt: new Date().toISOString(), source: 'diagnostics', summary: NOT_LIVE });
+  const actions = intelligenceActions({ tests, collectors: { system: collector }, checks: { isWorking }, criteria: CRITERIA, coverage: systemCoverage(checks) });
+  const result = await actions[name].execute(input, { principal: { identityId: id, scope: { organization: 'a2z', project: env.JOSE_INTEL_PROJECT } }, idempotencyKey: randomUUID(), signal: ctx.signal });
+  return live ? result : { ...result, note: NOT_LIVE };
+}
+const claimsOf = (pack, status) => pack.claims.filter(claim => claim.status === status).map(claim => ({ text: claim.text,
+  evidence: pack.evidence.filter(item => claim.evidence.includes(item.id)).map(item => ({ summary: item.summary, observedAt: item.observedAt })) }));
 
 export const joseActions = [
   {
@@ -176,6 +209,35 @@ export const joseActions = [
       try {
         return await readTexts(args.contact ? { query: args.contact, limit: args.limit || 5 } : { unread: true, limit: args.limit || 5 }, { env, fetchImpl });
       } catch (error) { return reason(error, 'Texts are unavailable.'); }
+    },
+  },
+  {
+    name: 'jose_investigate',
+    description: 'Find out which connected A2Z system is behind a problem, from live checks only. Name the system (Desk, Dispatch, Ledger, GoHighLevel, Twilio, Make) or say "all systems". ' +
+      'confirmed = proven failing now, ruledOut = proven working, unresolved = could not be checked. Never present unresolved as fine. Administrators only.',
+    annotations: hints, inputSchema: schema({ problem: { type: 'string', minLength: 3, maxLength: 2000 } }, ['problem']),
+    scope: 'desk:read', risk: 'read', mcp: true, chatOnly: true, enabled: intelOn,
+    run: async ({ problem }, ctx) => {
+      try {
+        const { package: pack, usage, note } = await intelligence('investigate', { problem }, ctx);
+        return { confirmed: claimsOf(pack, 'verified'), ruledOut: claimsOf(pack, 'refuted'), unresolved: claimsOf(pack, 'unresolved'), uncertainties: pack.uncertainties, modelCalls: usage.calls, package: pack, ...(note && { note }) };
+      } catch (error) { return reason(error, 'The investigation could not run.'); }
+    },
+  },
+  {
+    name: 'jose_verify',
+    description: 'Independently check a claim that a connected system works or is fixed. Jose reads the system himself and does not trust the claim. ' +
+      'system is a check id such as source:dispatch or deploy:ledger (see jose_investigate). blocked means it could not be checked, not that it passed. Administrators only.',
+    annotations: hints, inputSchema: schema({ system: { type: 'string', maxLength: 80 }, claim: { type: 'string', enum: ['working', 'failing'] } }, ['system', 'claim']),
+    scope: 'desk:read', risk: 'read', mcp: true, chatOnly: true, enabled: intelOn,
+    run: async ({ system, claim }, ctx) => {
+      try {
+        const { report, note } = await intelligence('audit', { subject: { kind: 'system', ref: system }, criteria: ['working'],
+          claims: [{ id: 'claim', criterion: 'working', says: claim === 'working' ? 'pass' : 'fail', text: system + ' is ' + claim }] }, ctx);
+        const state = { pass: 'working', fail: 'failing', blocked: 'unknown' }[report.verdict];
+        return { system, observed: state, claimHolds: state === 'unknown' ? null : state === claim, reason: report.criteria[0].reason, findings: report.findings,
+          evidence: report.evidence.filter(item => item.independent), ...(note && { note }) };
+      } catch (error) { return reason(error, 'The check could not run.'); }
     },
   },
   {

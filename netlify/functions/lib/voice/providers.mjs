@@ -239,6 +239,13 @@ function limitFault(ms) {
 // light: a small job such as picking an address out of a sentence. It prefers the small model, which leaves the large one's limit
 // for answers, and it never waits for a limit because its caller has a fallback.
 export async function reason(ctx, messages, { onSentence, maxTokens = 256, light = false } = {}) {
+  if (ctx.localReason) {
+    const result = await ctx.localReason({ messages, maxTokens, signal: ctx.signal });
+    const answer = typeof result?.text === 'string' ? result.text.trim().slice(0, 1600) : '';
+    if (!answer) throw fault(503, 'Local reasoning is unavailable.');
+    if (onSentence) await onSentence(answer);
+    return { provider: 'local', model: 'local', answer };
+  }
   const providers = reasoningProviders(ctx.env);
   if (!providers.length) throw fault(503, 'Configure an approved voice reasoning provider.');
   if (light) providers.sort((a, b) => Number(b[2] === BACKUP_MODEL) - Number(a[2] === BACKUP_MODEL));

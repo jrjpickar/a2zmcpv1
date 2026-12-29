@@ -4,12 +4,14 @@ import { createTailnetVoice } from './voice-tailnet.mjs';
 import { isInterruption, isNoiseTranscript } from './voice-noise.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
 import { createTurnJoiner } from './voice-endpoint.mjs';
+import { initialRoute, reduceRoute, routeQuiet, routeText } from './voice-status.mjs';
+import { createOnce } from './voice-once.mjs';
 
 const panel = `
   <div class="call" data-stage data-state="idle" data-mic-state="off">
     <header class="call-head">
       <h1 id="voice-title">Call Jose</h1>
-      <p class="voice-meta"><span data-micstate class="micchip">Mic off</span><span data-duration>00:00</span><span data-timings></span></p>
+      <p class="voice-meta"><span data-micstate class="micchip">Mic off</span><span data-route class="micchip" aria-live="polite" hidden></span><span data-duration>00:00</span><span data-timings></span></p>
     </header>
     <div class="avatar-wrap">
       <svg class="jose" viewBox="0 0 200 200" role="img" aria-label="Jose, your A2Z assistant" focusable="false">
@@ -51,10 +53,12 @@ const panel = `
     <form class="voice-text">
       <label for="voice-question">Message Jose</label>
       <div><input id="voice-question" data-text maxlength="1000" placeholder="Type a message" autocomplete="off" enterkeyhint="send" disabled required><button disabled>Send</button></div>
+      <div class="voice-approval" role="group" aria-label="Approve Jose’s last action" data-approval hidden><button type="button" data-confirm>Confirm</button><button type="button" data-cancel>Cancel</button></div>
     </form>
     <div class="voice-options">
       <label class="voice-option"><input type="checkbox" data-speak checked> Speak replies</label>
       <label class="voice-option"><input type="checkbox" data-fastvoice> Use fast local voice</label>
+      <details class="voice-details"><summary>Voice details</summary><p class="voice-facts" data-facts></p></details>
     </div>
     <div class="voice-controls" role="group" aria-label="Call controls">
       <button type="button" class="btn-start" data-start>Start call</button>
@@ -95,7 +99,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   try { get('fastvoice').checked = window.localStorage.getItem('a2z-voice-fast') === '1'; } catch { /* storage can be unavailable */ }
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
-  let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, audioContext = null;
+  let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, privateMode = false, audioContext = null;
   let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '';
   // Presentation state. Every value here is set from a real call event, never from a timer.
   let failure = null, micIssue = '', hearing = false, soundHeld = false;
@@ -310,6 +314,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     controls();
   }
   function interrupt(showStatus = true) {
+    if (pending || playback) count('interruptions');
     if (pending) {
       const { id, controller } = pending;
       pending = null;
@@ -348,6 +353,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let retries = 0, retryTimer = null, micWasOn = false;
   function recover() {
     clearTimeout(retryTimer);
+    // Retries are used up: say so, instead of Reconnecting for good.
+    if (token && !closed && !ready && retries >= RETRY_MS.length) setRoute({ type: 'gaveUp' });
     if (!token || closed || ready || retries >= RETRY_MS.length) return;
     retryTimer = setTimeout(async () => {
       if (!token || closed || ready || connection || navigator.onLine === false) return;
@@ -357,7 +364,54 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (micWasOn) { micWasOn = false; void enableMic(); }
     }, RETRY_MS[retries++]);
   }
+  // Route status: the one short line and the Voice details section. Only fixed words and codes are shown, never hosts or raw errors.
+  let route = initialRoute(), firstAudio = null;
+  const guards = createOnce();
+  const tally = { duplicates: 0, interruptions: 0 };
+  function setRoute(event) {
+    route = reduceRoute(route, { ...event, at: Date.now() });
+    refresh();
+  }
+  function refresh() {
+    const line = get('route');
+    line.textContent = routeText(route);
+    line.hidden = routeQuiet(route);
+    get('facts').textContent = [
+      'Worker: ' + (route.role || 'not reported yet'),
+      'Last switch: ' + (route.at ? new Date(route.at).toLocaleTimeString() : 'none'),
+      'Last error code: ' + (route.code || 'none'),
+      'First audio: ' + (firstAudio == null ? 'none yet' : firstAudio + ' ms'),
+      'Switches: ' + route.switches,
+      'Duplicates dropped: ' + tally.duplicates,
+      'Interruptions: ' + tally.interruptions,
+    ].join('\n');
+  }
+  function count(name) { tally[name]++; refresh(); }
+  // Approval: a pending action shows Confirm and Cancel. A click sends the words the voice path already understands, plus the approval id.
+  // The buttons stay through a drop; a click while offline is not sent, and the buttons wait for the call to come back.
+  let approval = null;
+  // Voice refused for isolation (DENIED) keeps the mic off until the call ends.
+  let denied = false;
+  function showApproval(next) { approval = next; get('approval').hidden = false; }
+  function hideApproval() { approval = null; get('approval').hidden = true; }
+  function decide(text) {
+    if (!approval) return;
+    if (!ready) return status('Reconnect the call, then confirm.', { help: 'Your choice is kept until the call is back.' });
+    const offered = approval;
+    hideApproval();
+    void send({ text, approvalId: offered.id }, undefined, offered);
+  }
+  get('confirm').onclick = () => decide('confirm');
+  get('cancel').onclick = () => decide('cancel');
+  // A long task returns a reference. The call stays usable. Each state is written to the log once, keyed by task id:
+  // its result can come back on a later turn, so the turn id is not the key.
+  function taskNotice(task) {
+    const text = task.state === 'done' ? 'Your background task is finished.' : task.state === 'running' ? 'Still working in the background. You can keep talking.' : '';
+    if (text && guards.once(String(task.id), 'task', task.state)) addLine('Jose', text);
+  }
+  refresh();
   function dropped(message, opts) {
+    setRoute({ type: 'lost' });
     micWasOn ||= Boolean(mic || openingMic);
     disconnect(message, false, opts);
     recover();
@@ -382,6 +436,9 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     connection = null;
     retries = 0;
     micWasOn = false;
+    denied = false;
+    hideApproval();
+    setRoute({ type: 'ended' });
     if (token) void request('end', {}, { keepalive: true }).catch(() => {});
     micIssue = '';
     disconnect(launch === '' ? 'Call ended. Open a fresh Call Jose link.' : 'Call ended.', true);
@@ -419,13 +476,18 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (connection !== controller) return;
       if (response.token) {
         token = response.token;
+        denied = false; // a new call starts clean
         if (launch) launch = '';
         started = Date.now();
         preset = getPreset();
       }
       expires = response.expires;
       modes = response.stt;
-      serverTts = response.tts?.engine === 'server';
+      privateMode = response.tts?.engine === 'private';
+      serverTts = response.tts?.engine === 'server' || privateMode;
+      if (privateMode) get('fastvoice').checked = false;
+      const fastLabel = get('fastvoice').closest?.('label');
+      if (fastLabel) fastLabel.hidden = privateMode;
       if (serverTts) {
         audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
         void audioContext.resume().catch(() => {});
@@ -436,6 +498,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       kokoro?.setPass?.(ttsPass);
       void kokoro?.unlock().catch(() => {});
       ready = true;
+      setRoute({ type: 'resumed' });
       void keepAwake();
       idle();
       openMic = wantMic && modes.length > 0;
@@ -521,7 +584,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       });
       controls();
     }
-    if (get('fastvoice').checked) return browserSpeech();
+    if (privateMode && !result.audio) {
+      status('Reply ready · private voice unavailable'); controls(); return;
+    }
+    if (get('fastvoice').checked && !privateMode) return browserSpeech();
     if (kokoro) return kokoroSpeech();
     if (!result.audio) return browserSpeech();
     const samples = Uint8Array.from(atob(result.audio.base64), byte => byte.charCodeAt(0));
@@ -535,6 +601,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (playback !== owner) return;
       owner.stop();
       playback = null;
+      if (privateMode) { status('Reply ready · private voice unavailable'); controls(); return; }
       browserSpeech();
     };
     audio.onerror = fallback;
@@ -566,7 +633,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     controls();
   }
 
-  async function send(input, at = performance.now()) {
+  async function send(input, at = performance.now(), offered = null) {
     if (!ready) return;
     interrupt(false);
     const current = { id: crypto.randomUUID(), controller: new AbortController() };
@@ -576,6 +643,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     get('timings').textContent = '';
     controls();
     let shown = Boolean(input.text), shownAnswer = false;
+    // The turn id is made once per send. Any retry must reuse it, so the server can say "already handled".
     let ackJob = null, sentenceJob = null, sentenceOwner = null, sentenceFailed = false, sentenceStarted = false, completedResult = null, pieceTiming = '';
     let chunkJob = null, chunkOwner = null, answered = false, firstSoundMs = null;
     function stopAck() {
@@ -638,6 +706,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
     const onEvent = event => {
       if (pending !== current) return;
+      // A switched or replayed stream can repeat a piece. Each transcript, answer and audio piece is handled once.
+      if (['transcript', 'answer'].includes(event.type) && !guards.once(current.id, event.type)) return count('duplicates');
+      // Sentences and audio are numbered by the server (seq), each kind on its own, so sentence 0 never blocks audio 0.
+      if (['sentence', 'audio'].includes(event.type) && typeof event.seq === 'number' && !guards.once(current.id, event.type, event.seq)) return count('duplicates');
       if (event.type === 'transcript' && !shown && event.text) {
         shown = true;
         addLine('You', event.text);
@@ -677,6 +749,10 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         ...(kokoro && !get('fastvoice').checked && get('speak').checked ? { textStream: true } : {}), ...(serverTts && !get('fastvoice').checked ? { audioStream: true } : {}),
       }, { signal: current.controller.signal, onEvent });
       if (pending !== current) return;
+      if (result.worker) setRoute({ type: 'served', role: result.worker });
+      if (result.task?.id) taskNotice(result.task);
+      // A new answer without an approval removes the old buttons. A finished approval does too.
+      if (result.approval?.id && result.approval.expires > Date.now()) showApproval(result.approval); else hideApproval();
       completedResult = result;
       stopAck();
       pending = null;
@@ -705,6 +781,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       if (ttsMs != null) segments.push('TTS ' + ttsMs + ' ms');
       if (result.ttsFirstMs != null) segments.push('TTS first piece ' + result.ttsFirstMs + ' ms');
       if (firstSoundMs != null) segments.push('First sound ' + firstSoundMs + ' ms');
+      if (firstSoundMs != null) { firstAudio = firstSoundMs; refresh(); }
       if (pieceTiming) segments.push(pieceTiming);
       get('timings').textContent = segments.join(' · ');
       if (sentenceJob) {
@@ -727,6 +804,9 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         return;
       }
       chunkJob?.stop();
+      if (privateMode && get('speak').checked && !result.audio) {
+        status('Reply ready · private voice unavailable'); controls(); return;
+      }
       if (serverTts && !get('fastvoice').checked && get('speak').checked && !result.audio) {
         return backupVoice(result.answer, 'Reply ready · Jose’s voice is unavailable');
       }
@@ -737,9 +817,24 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
+      if (error.code) setRoute({ type: 'failure', code: error.code });
+      // A click refused before the server ran it keeps the choice open. A timeout may have run it, so it is not offered again.
+      if (offered && (error.status === 429 || error.status === 503 || (!error.status && error.name !== 'TimeoutError')) && offered.expires > Date.now()) showApproval(offered);
+      // Voice refused for isolation. The mic stops and stays off for this call; typing stays on and nothing goes to another route.
+      if (error.code === 'DENIED') {
+        denied = true;
+        micWasOn = false;
+        stopMic();
+        return status('Voice temporarily unavailable', { error: true, help: 'Type your message instead. Voice is off for this call.' });
+      }
+      if (error.code === 'already_handled') return status('Jose already has that message. It was not sent again.', { help: 'Wait for the answer, or type something new.' });
+      if (error.code === 'approval_changed') {
+        hideApproval();
+        return status(error.message, { help: 'Check the Desk before you ask Jose for it again.' });
+      }
       if (error.status === 401) return disconnect(error.message, true, { error: true, help: 'This call link has expired. Open Call Jose from the dashboard or Slack.' });
-      if (error.name === 'TimeoutError') return dropped('Voice request timed out. Reconnecting…', { error: true, help: 'Jose took too long to reply. The call comes back by itself. Then ask again.' });
-      if (!error.status) return dropped('Connection dropped. Reconnecting…', { error: true, help: 'The call comes back by itself. If it does not, press Reconnect.' });
+      if (error.name === 'TimeoutError') return dropped('Voice request timed out. Reconnecting…', { error: true, help: 'Jose took too long to reply. The call comes back by itself. Your message was not sent again, so Jose may already have answered it.' });
+      if (!error.status) return dropped('Connection dropped. Reconnecting…', { error: true, help: 'The call comes back by itself. Your message was not sent again, so Jose may already have answered it.' });
       if (input.audio && error.code === 'speech_unavailable') {
         // No server choice answered. Move to the browser once and keep the call. The words just said are gone, so say that.
         if (mic?.type === 'worklet') {
@@ -757,6 +852,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   const NO_SPEECH = 'No speech service is working right now, so Jose cannot hear you. Your connection is fine. Type your message instead.';
   const installed = () => navigator.standalone === true || Boolean(window.matchMedia?.('(display-mode: standalone)').matches);
   async function enableMic(forceBrowser = false, notice = '') {
+    if (denied) return status('Voice temporarily unavailable', { error: true, help: 'Type your message instead. Voice is off for this call.' });
     if (!ready || openingMic) return;
     if (!window.isSecureContext) { micIssue = 'The microphone only works on a secure HTTPS page. You can still type to Jose.'; return status('Microphone requires a secure HTTPS connection.'); }
     const server = serverSpeech();
@@ -937,6 +1033,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     }
   };
   get('fastvoice').onchange = () => {
+    if (privateMode) { get('fastvoice').checked = false; return; }
     try { window.localStorage.setItem('a2z-voice-fast', get('fastvoice').checked ? '1' : '0'); } catch { /* keep this page's choice */ }
     interrupt(false);
     prepareVoice(configuredTts);
