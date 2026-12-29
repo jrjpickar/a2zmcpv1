@@ -13,8 +13,17 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { readBoundedBody } from './request-body.mjs';
 import { clientAddress } from './client-address.mjs';
+import { loadJoseVoiceIntegration } from './jose-integrations.mjs';
 
 const env = process.env;
+let privateVoice;
+try { privateVoice = await loadJoseVoiceIntegration(env); }
+catch {
+  console.error('Private voice routing configuration is invalid.');
+  const unavailable = async () => { throw new Error('Private voice is unavailable.'); };
+  privateVoice = { transcribe: unavailable, synthesize: unavailable, reason: unavailable };
+}
+
 const token = env.MCP_AUTH_TOKEN?.trim() || '';
 if (token.length < 16) {
   console.error('MCP_AUTH_TOKEN is missing or shorter than 16 characters. Set it in .env. Generate one with: openssl rand -hex 32');
@@ -291,7 +300,7 @@ async function handle(req, res) {
     res.once('close', () => { if (!res.writableFinished) controller.abort(); });
     const request = new Request(url, { method: req.method, headers, body, signal: controller.signal });
     const response = await fn(request, {
-      openStore,
+      openStore, privateVoice,
       ...((path === '/api/voice' || (path === '/api/ask' && headers['x-a2z-voice'])) && { store: voiceStore }),
     });
     // Streamed voice turns (application/x-ndjson) go out as they are produced. Everything else is sent whole.

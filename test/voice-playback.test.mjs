@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createTurnJoiner } from '../public/voice-endpoint.mjs';
+import { initialRoute, reduceRoute, routeQuiet, routeText } from '../public/voice-status.mjs';
+import { createOnce } from '../public/voice-once.mjs';
 
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -53,8 +55,8 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     if (body.action === 'turn') return new Response(new ReadableStream({ start(c) { turnController = c; } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
     return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt, tts, ttsPass: 'test-pass' });
   };
-  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'createTailnetVoice', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, createTailnetVoice, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
+  const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'createTailnetVoice', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'initialRoute', 'reduceRoute', 'routeQuiet', 'routeText', 'createOnce', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
+    (window, document, fetch, createKokoro, createTailnetVoice, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, initialRoute, reduceRoute, routeQuiet, routeText, createOnce, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));

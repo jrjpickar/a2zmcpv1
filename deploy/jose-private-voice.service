@@ -1,0 +1,24 @@
+[Unit]
+Description=Jose private voice worker
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=jose-voice
+Group=jose-voice
+WorkingDirectory=/opt/jose
+EnvironmentFile=/etc/jose/private-voice.env
+ExecStart=/usr/bin/node /opt/jose/deploy/voice-private-host.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

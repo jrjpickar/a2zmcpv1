@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { withBackupKeys } from './lib/groq-vault.mjs';
 import { identityRefusal, resolveActor, sharedKeyAllowed, slackAdmins } from './lib/users.mjs';
 import { addressIn, deskRequest, projectIn } from './lib/jose-desk-read.mjs';
@@ -125,6 +126,34 @@ export function rotating(lines) {
   return line;
 }
 const CONFIRM = /^\s*(?:confirm|yes[, ]+confirm)[.!]?\s*$/i;
+// The approval id is a digest of the pending action, so the page never holds its content. Expiry and hold state are not part of it.
+// Returns null when nothing can be approved: no pending action, expired, or set aside for a newer request.
+export function approvalOf(pending, now = Date.now()) {
+  if (!pending || pending.suspended || !(pending.expires > now)) return null;
+  return { id: pendingIdOf(pending), expires: pending.expires };
+}
+export function pendingIdOf(pending) {
+  const { expires, suspended, ...action } = pending;
+  return createHash('sha256').update(JSON.stringify(action)).digest('hex').slice(0, 24);
+}
+// A pending action whose approval was already claimed is spent: no turn may treat it as open again.
+const spentBy = current => Boolean(current?.pending) && (current.approved || []).includes(pendingIdOf(current.pending));
+const SENT = 'That was already sent. Check the Desk.';
+// Words that decide on a pending action. Said about a spent one, they get SENT. Anything else is a new request and goes on as usual.
+export const DECISION = new RegExp('^\\s*(?:(?:ok(?:ay)?|sure|please|perfect|great|good|nice|alright|now|jose|hey|and|then|actually|wait|hold on|yes|yeah|yep|yup|no|nope)[,.\\s]+)*' +
+  "(?:yes|yeah|yep|yup|no|nope|confirm(?:ed)?|approved?|do it|go ahead|save|submit|cancel|stop|never ?mind|i changed my mind|(?:that |it |this )?(?:looks|sounds) (?:good|great|fine|right)|that works" +
+  "|don'?t(?: (?:do|save|create|send|submit)(?: (?:it|that|this))?)?|(?:create|start|make|book|save|use|send|run|undo|submit|put|add|open|confirm|approve|cancel|stop|forget|scrap) (?:it|that|this|the (?:bid|lead|opportunity|proposal|change order)))" +
+  '(?: (?:in|into|on|to) the (?:(?:estimating )?desk|(?:demo )?pipeline|job))?(?:[,\\s]+(?:please|now|then|thanks|thank you|jose|for me))*[\\s.!]*$', 'i');
+// The same action with the same details, whatever its preview hash or key.
+const actOf = pending => createHash('sha256').update(JSON.stringify([pending.action, pending.args])).digest('hex').slice(0, 24);
+// Desk answers that settle what happened. Anything else leaves the outcome unknown.
+const SETTLED = [200, 202, 400, 403, 404, 409, 422];
+const LOST = 'Jose lost track of the last Desk request. Check the Desk before you ask again.';
+const addNotice = (held, text) => (!held ? text : held.includes(text) ? held : held + ' ' + text);
+const MAYBE_DONE = 'Check the Desk first. A request just like this may already have gone through. ';
+// A Desk write is a request body with dryRun false. Previews and reads say dryRun true or leave it out.
+const writesToDesk = body => { try { return typeof body === 'string' && JSON.parse(body).dryRun === false; } catch { return false; } };
+const approvalChanged = () => Object.assign(fault(409, 'That approval changed or was already used. Nothing was run again.'), { code: 'approval_changed' });
 export function ackFor(text, { lookup = null, pending = null, context = null, now = Date.now(), pick = lines => lines[0] } = {}) {
   if (lookup) return lookup.flow || lookup.unsupported || lookup.choicesPending ? '' : pick(ACKS.check);
   if (pending && pending.expires > now && CONFIRM.test(text)) return pick(ACKS.go);
@@ -146,14 +175,14 @@ function validateWav(wav) {
   }
 }
 
-async function begin(request, body, env, store, openStore, directory, countBackups) {
+async function begin(request, body, env, store, openStore, directory, countBackups, privateVoice) {
   const launch = body.launch ? launchIdentity(env, body.launch, directory) : null;
   const identity = launch?.identity || await verifiedDashboardAccess(request, env, openStore);
   if (!identity) throw fault(401, 'Dashboard sign-in required.');
   // A shared key is not a person. Once users exist it cannot open a call unless A2Z_LEGACY_SHARED_KEY=1.
   if (!identity.userId && !identity.donut && !(identity.slackUserId && slackAdmins(directory, env).includes(identity.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose. The shared dashboard key no longer opens calls.');
   if (identity.userId && directory.revokedGhl(identity.userId)) throw fault(403, 'This A2Z user is deactivated.');
-  if (!reasoningProviders(env).length || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
+  if ((privateVoice ? typeof privateVoice.reason !== 'function' : !reasoningProviders(env).length) || (env.MCP_KEY || '').length < 16) throw fault(503, 'Voice reasoning or MCP is not configured.');
   if (launch) {
     const claim = await store.setJSON('redeemed/' + launch.launchId, { at: Date.now() }, { onlyIfNew: true });
     if (!claim.modified) throw fault(409, launch.slackId ? 'This Slack link has already been used. Run /call-a2z again.' : 'This call link has already been used. Open Call Jose again.');
@@ -177,7 +206,8 @@ async function begin(request, body, env, store, openStore, directory, countBacku
   if (!saved.modified) throw fault(503, 'Unable to create voice session.');
   void warmVoiceInstructions(env, openStore);
   await recordCall({ env, openStore }, { counts: { calls: 1 } });
-  return json({ token, expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
+  return json(privateVoice ? { token, expires, stt: ['private'], tts: { engine: 'private' } } :
+    { token, expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
 }
 
 function turnInput(body) {
@@ -200,16 +230,64 @@ function turnInput(body) {
   return { wav, history, prefix, force };
 }
 
-async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory) {
+const WRITE_MS = 30000;
+
+// Every result says which approval is open now, or null, so the page never keeps a stale one.
+async function answerTurn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory, privateVoice) {
+  const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit, directory, privateVoice);
+  let current;
+  // The turn is done. A failed read here must not turn its answer into an error.
+  try { current = (await store.getWithMetadata(key, { type: 'json' }))?.data; } catch { return response; }
+  // A spent action is not open, so it is not offered again.
+  const approval = spentBy(current) ? null : approvalOf(current?.pending);
+  return json({ ...(await response.json()), approval: approval ?? null });
+}
+
+async function turn(request, body, env, store, key, fetchImpl, openStore, emit = null, directory, privateVoice) {
+  const callerSignal = request.signal; // `request` is reused below for the rewritten question
   const { text, wav, history, prefix, force } = turnInput(body);
+  const clicked = typeof body.approvalId === 'string' ? body.approvalId : null;
   const modes = speechModes(env);
-  if (wav && !modes.some(mode => mode !== 'browser')) throw noSpeech(503, 'Server transcription is unavailable.');
+  if (wav && !privateVoice && !modes.some(mode => mode !== 'browser')) throw noSpeech(503, 'Server transcription is unavailable.');
   const session = await update(store, key, current => {
     assertSession(current, env, directory);
-    if (current.turns.includes(body.id)) throw fault(409, 'This turn was already accepted. Send a new turn to continue.');
+    // A repeated turn id is refused, never run again. The page reuses the id on a retry, so this is the once-only guard.
+    if (current.turns.includes(body.id)) throw Object.assign(fault(409, 'Jose already has that message. It was not run again.'), { code: 'already_handled' });
     if (current.turns.length >= limit(env, 'VOICE_SESSION_TURNS', 20, 60)) throw fault(429, 'Session turn limit reached.');
+    // A click on a spent action is refused here, before any claim.
+    if (clicked !== null && spentBy(current) && pendingIdOf(current.pending) === clicked) throw Object.assign(fault(409, SENT), { code: 'approval_changed' });
+    // A click must name the pending action it means. Refused here, before any claim.
+    if (clicked !== null && approvalOf(current.pending)?.id !== clicked) throw approvalChanged();
     return { ...current, turns: [...current.turns, body.id], active: body.id };
   });
+  // The pending action this turn read. The claim below only takes that one.
+  const pendingId = approvalOf(session.pending)?.id ?? null;
+  // One claim, inside one update. It needs the turn still active and the pending action unchanged and unused.
+  // A failure before this point claims nothing, so the person can confirm again. After it, the outcome is unknown and it is never run again.
+  async function claimApproval() {
+    await update(store, key, current => {
+      assertSession(current, env, directory);
+      const used = current.approved || [];
+      if (pendingId === null || current.active !== body.id || approvalOf(current.pending)?.id !== pendingId || used.includes(pendingId)) throw used.includes(pendingId) ? Object.assign(fault(409, 'It may already be done. Check the Desk first.'), { code: 'approval_changed' }) : approvalChanged();
+      return { ...current, approved: [...used, pendingId].slice(-20), claimed: body.id, sent: [...(current.sent || []), actOf(current.pending)].slice(-10) };
+    });
+  }
+  // Every Desk write this turn goes through here, so the first one claims the pending action before it leaves.
+  // A refused claim stops every later write and the turn answers approval_changed. Previews and reads pass straight through.
+  let deskRefused = null, claimedWrite = false, settled = false, outcomeSaved = false, outcome = null, noticed = false;
+  const deskWrites = async (url, init) => {
+    if (deskRefused) throw deskRefused;
+    if (!claimedWrite && writesToDesk(init?.body)) {
+      if (signal.aborted) throw fault(409, 'Voice turn interrupted.');
+      claimedWrite = true;
+      try { await claimApproval(); } catch (error) { deskRefused = error; throw error; }
+      // Once claimed, the write is not tied to the caller or to a newer turn. It has its own limit, and its outcome is saved.
+      const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(WRITE_MS) });
+      settled = SETTLED.includes(response.status) && await response.clone().json().then(() => true, () => false);
+      return response;
+    }
+    return fetchImpl(url, init);
+  };
   const controller = new AbortController();
   const runKey = key + '/' + body.id;
   running.set(runKey, controller);
@@ -218,24 +296,34 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   const expire = ms => setTimeout(() => late.abort(new DOMException('Voice turn timed out', 'TimeoutError')), Math.max(0, Math.min(ms, session.expires - Date.now())));
   let clock = expire(25000);
   const signal = AbortSignal.any([controller.signal, request.signal, late.signal]);
-  const ctx = { env, signal, fetchImpl, openStore };
+  const ctx = { env, signal, fetchImpl, openStore, ...(privateVoice && { localReason: privateVoice.reason || (async () => { throw fault(503, 'Local reasoning is unavailable.'); }) }) };
   function answerReady() {
     clearTimeout(clock);
     clock = expire(SPEECH_MS + 4000);
     ctx.speechUntil = Date.now() + Math.min(SPEECH_MS, session.expires - Date.now() - 1000);
   }
   async function currentTurn() {
-    signal.throwIfAborted();
+    // A claimed write keeps going when the caller leaves; its outcome is saved below.
+    if (!claimedWrite) signal.throwIfAborted();
     directory = await accessDirectory(env, openStore);
-    signal.throwIfAborted();
+    if (!claimedWrite) signal.throwIfAborted();
     const current = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
-    if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
+    // A turn that already claimed an approval finishes it, even if a newer turn started; its outcome must be saved.
+    if (current.active !== body.id && current.claimed !== body.id) throw fault(409, 'Voice turn interrupted.');
   }
   // Spoken reply. With audioStream the pieces go out as events while the rest is made; otherwise one blob as before.
-  const streamAudio = emit && body.speak === true && body.audioStream === true && ttsStreaming(env);
+  const streamAudio = !privateVoice && emit && body.speak === true && body.audioStream === true && ttsStreaming(env);
   let sentenceAudio = null;
   async function audioOut(answer) {
     if (body.speak !== true) return { audio: null };
+    if (privateVoice) {
+      await currentTurn();
+      try {
+        const wav = await privateVoice.synthesize({ session, directory, turnId: key + '/' + body.id,
+          payload: answer, signal });
+        return { audio: { type: 'audio/wav', base64: wav.toString('base64') } };
+      } catch { signal.throwIfAborted(); return { audio: null }; }
+    }
     if (!streamAudio) return { audio: await synthesize(ctx, answer) };
     answerReady();
     const started = performance.now();
@@ -252,7 +340,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const started = performance.now();
     const transcriptionSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
     let sttBy = null;
-    const said = text ?? await transcribe({ ...ctx, signal: transcriptionSignal, onProvider: name => { sttBy = name; } }, wav, modes).catch(error => {
+    const said = text ?? await (privateVoice
+      ? privateVoice.transcribe({ session, directory, turnId: key + '/' + body.id, payload: wav,
+          signal: transcriptionSignal }).then(value => { sttBy = 'private'; return value; })
+      : transcribe({ ...ctx, signal: transcriptionSignal, onProvider: name => { sttBy = name; } }, wav, modes)).catch(error => {
       signal.throwIfAborted();
       if (transcriptionSignal.aborted) throw noSpeech(504, 'Speech transcription timed out. Try again.');
       throw noSpeech(error.status || 502, 'Speech transcription failed. ' + (error.status === 429 ? 'Try again shortly.' : 'Try again or use text.'));
@@ -273,15 +364,29 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     }
     if (force) diagnostics.record('forced_after_hold', { user: session.userId || 'dashboard' });
     if (wav) emit?.({ type: 'transcript', text: heard });
-    if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) {
-      const answer = 'Yes, I received your words. What do you need?';
+    // A confirmed action is never open again. Answer with what happened to it, and do not run the request again.
+    const fixedReply = async answer => {
       if (streamAudio) emit({ type: 'answer', answer });
       const ttsStart = performance.now();
       const { audio, ...spoken } = await audioOut(answer);
       await currentTurn();
       return json({ answer, transcript, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', audio, ...spoken,
         timings: { sttMs, ...(sttBy ? { sttBy } : {}), mcpMs: 0, reasoningMs: 0, ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null } });
+    };
+    const deciding = clicked !== null || DECISION.test(transcript);
+    // The outcome of a confirmed action that finished while the call moved on. Noise or a dropped turn leaves it for the next one.
+    const notice = (await store.getWithMetadata(key, { type: 'json' }))?.data?.notice;
+    // A decision about a newer open action goes to that action first. The outcome then waits for the next turn.
+    if (notice && !(deciding && approvalOf(session.pending) && !spentBy(session))) {
+      const response = await fixedReply(notice + (deciding ? '' : ' Now, say that last part again.'));
+      await update(store, key, current => current.active === body.id && current.notice === notice ? { ...current, notice: null, pending: spentBy(current) ? null : current.pending } : current);
+      return response;
     }
+    if (spentBy(session)) {
+      if (deciding) return await fixedReply(SENT);
+      session.pending = null; // a new request goes on; the spent action is not part of it
+    }
+    if (/^(?:hey[, ]+)?(?:jose[,!:.]?\s+)?can you hear me[?!.]*$/i.test(transcript)) return await fixedReply('Yes, I received your words. What do you need?');
     const access = voiceAccess(session, env, directory);
     const who = resolveActor(access, env, directory);
     const refusal = identityRefusal(who);
@@ -329,7 +434,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       : skipDesk ? null
       : lookup ? await read(lookup)
       : await joseDesk(request, (session.deskActor ?? null) === operator ? session.pending : null, {
-        env, fetchImpl, signal, voice: true, actor: operator || 'dashboard key', actorName: 'Jose voice',
+        env, fetchImpl: deskWrites, signal, voice: true, localOnly: Boolean(privateVoice), actor: operator || 'dashboard key', actorName: 'Jose voice',
         access: who.deskAccess, extract: voiceExtract(ctx), scoped: Boolean(operator), lastState: context,
         resolveJob: operator ? (text, job, options = {}) => {
           const query = addressIn(text) || job || projectIn(text);
@@ -337,6 +442,9 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
         } : null,
       });
     if (desk && route?.note && !desk.routed) desk.answer = route.note + ' ' + desk.answer;
+    if (deskRefused) throw deskRefused;
+    // A new preview of something whose outcome is not known yet. The Desk cannot tell that it is a repeat, so the person must check.
+    if (desk?.pending && !settled && desk.pending !== session.pending && (await store.getWithMetadata(key, { type: 'json' }))?.data?.sent?.includes(actOf(desk.pending))) desk.answer = MAYBE_DONE + desk.answer;
     const firm = desk && !desk.private ? avoidRepeat(desk.answer, session.lastAnswer, transcript) : null;
     if (firm?.repeated) desk.answer = firm.answer;
     if (desk?.reason) diagnostics.record('lookup_' + desk.reason, { user, source: route?.source || 'estimating', reason: desk.reason });
@@ -345,7 +453,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     // Saved only if this turn is still the live one, so a late result from an earlier turn cannot overwrite the current task.
     const saveState = mutate => update(store, key, current => {
       assertSession(current, env, directory);
-      if (current.active !== body.id) throw fault(409, 'Voice turn interrupted.');
+      // A turn that already claimed an approval finishes it, even if a newer turn started; its outcome must be saved.
+      if (current.active !== body.id && current.claimed !== body.id) throw fault(409, 'Voice turn interrupted.');
       return mutate(current);
     });
     if (desk) {
@@ -357,14 +466,26 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const aside = Boolean(route?.source) && isNewRequest(transcript);
       const learnt = learned(desk.answer, { memory: Boolean(kept), note: kept?.note, fact: Boolean(desk.verified || desk.private || desk.answer.length > 240), names: route?.task?.recipient ? [route.task.recipient] : [] });
       if (desk.private) learnt.lastAnswer = ''; // email text is not kept with the call
-      await saveState(current => {
+      let approval = null;
+      if (claimedWrite) outcome = desk.answer;
+      const act = settled && session.pending ? actOf(session.pending) : null;
+      await saveState(latest => {
+        const current = act ? { ...latest, sent: (latest.sent || []).filter(item => item !== act) } : latest;
+        // A claimed write that outlived its turn: keep only its own outcome. A newer preview or task stays as it is.
+        noticed = current.active !== body.id;
+        if (noticed) {
+          return { ...current, pending: current.pending && pendingIdOf(current.pending) === pendingId ? null : current.pending, notice: addNotice(current.notice, desk.answer) };
+        }
         const held = (lookup && session.deskActor === operator) || desk.routed ? current.pending : desk.pending || null;
+        const pending = held && aside && !held.suspended ? { ...held, suspended: true } : held;
+        approval = approvalOf(pending);
         return { ...current,
-          pending: held && aside && !held.suspended ? { ...held, suspended: true } : held,
+          pending,
           deskActor: operator,
           deskContext: lookup || desk.state ? desk.state : context,
           task: taskAfterDesk(task, desk.state, now) ?? null, ...learnt };
       });
+      outcomeSaved = true;
       const repeated = Boolean(route?.repeated || firm?.repeated);
       const counts = { tasksStarted: Number((route?.task?.action === 'draft_email' && openTask?.action !== 'draft_email') || (Boolean(desk.pending) && !session.pending)),
         tasksFinished: Number(Boolean(route?.finished) || (confirming && !desk.pending && /^Done\b/.test(desk.answer))), repeatQuestions: Number(repeated) };
@@ -376,7 +497,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       const ttsStart = performance.now();
       const { audio, ...spoken } = await audioOut(desk.answer);
       await currentTurn();
-      return json({ answer: desk.answer, provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio, ...spoken,
+      return json({ answer: desk.answer, ...(approval && { approval }), provider: 'jose', preset: presets.includes(body.preset) ? body.preset : 'mtd', transcript, audio, ...spoken,
         deskLinks: desk.links,
         timings: { sttMs, ...(sttBy ? { sttBy } : {}), ttsMs: audio || spoken.audioChunks ? Math.round(performance.now() - ttsStart) : null,
           ...(lookup ? { lookupMs, modelMs: 0, storageMs } : { deskMs, storageMs }) } });
@@ -390,6 +511,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     // clientSpeech: the app (Flutter) speaks on its own device. It gets each model sentence as it arrives and never server audio.
     const clientSpeech = Boolean(emit) && body.clientSpeech === true && body.speak !== true;
     const textStream = clientSpeech || (emit && body.textStream === true && ttsConfig(env)?.engine === 'kokoro');
+    // Sentences are numbered so the page can tell a replayed one from a new one.
+    let sentenceSeq = 0;
     if (streamAudio) sentenceAudio = createSpeechStream(ctx, chunk => emit({ type: 'audio', kind: 'answer', ...chunk }), { before: currentTurn });
     const personal = personalTextFor(memory);
     const remembered = await recallFor(transcript, memory);
@@ -397,7 +520,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
       ...(textStream || sentenceAudio ? { onSentence: async text => {
         await currentTurn();
         if (sentenceAudio) sentenceAudio.push(text);
-        else emit({ type: 'sentence', text });
+        else emit({ type: 'sentence', text, seq: sentenceSeq++ });
       } } : {}),
     }, transcript, history, presets.includes(body.preset) ? body.preset : 'mtd', { source: route?.source, capabilities: capabilityAnswer(env, access, { readMail: true }), ...(remembered.length && { remembered, memoryRule: RECALL_RULE }) });
     await currentTurn();
@@ -417,6 +540,11 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (signal.aborted && !error.status) throw fault(504, 'Voice turn timed out.');
     throw error;
   } finally {
+    // The write went out, but its outcome was not saved or the caller left before the reply. The next turn tells it.
+    if (claimedWrite && !deskRefused && !(outcomeSaved && noticed) && (!outcomeSaved || controller.signal.aborted || callerSignal.aborted)) {
+      const leave = () => update(store, key, current => ({ ...current, notice: addNotice(current.notice, outcome ?? LOST) }));
+      await leave().catch(leave).catch(() => {});
+    }
     clearTimeout(clock);
     sentenceAudio?.cancel();
     running.delete(runKey);
@@ -424,11 +552,13 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
 }
 
 const failureOf = error => ({ status: error instanceof SyntaxError ? 400 : error.status || 503,
-  error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.', ...(error.code === 'speech_unavailable' ? { code: error.code } : {}) });
+  error: error instanceof SyntaxError ? 'Invalid JSON.' : error.status ? error.message : 'Voice temporarily unavailable.', ...(SAFE_CODES.includes(error.code) ? { code: error.code } : {}) });
+// Only these codes reach the page. Anything else from a lower layer stays on the server.
+const SAFE_CODES = ['speech_unavailable', 'already_handled', 'approval_changed', 'DENIED', 'UNAVAILABLE', 'TIMEOUT', 'DELIVERY_UNKNOWN'];
 
 // Same turn, sent as newline-delimited JSON events as it goes: transcript, ack, then the result (or an error).
 // The caller opts in with { stream: true }. Without it nothing changes.
-function streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) {
+function streamTurn(request, body, env, store, key, fetchImpl, openStore, directory, privateVoice) {
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream({
@@ -438,7 +568,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore, direct
         try { controller.enqueue(encoder.encode(JSON.stringify(event) + '\n')); } catch { closed = true; }
       };
       try {
-        const response = await turn(request, body, env, store, key, fetchImpl, openStore, emit, directory);
+        const response = await answerTurn(request, body, env, store, key, fetchImpl, openStore, emit, directory, privateVoice);
         emit({ type: 'result', ...(await response.json()) });
       } catch (error) {
         emit({ type: 'error', ...failureOf(error) });
@@ -452,7 +582,7 @@ function streamTurn(request, body, env, store, key, fetchImpl, openStore, direct
   return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' } });
 }
 
-export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore } = {}, isAsk = false) {
+export async function voice(request, { env = process.env, store, fetchImpl = fetch, voiceOrigin, openStore, privateVoice } = {}, isAsk = false) {
   if (request.method !== 'POST') return json({ error: 'POST required' }, 405, { Allow: 'POST' });
   fetchImpl = withBackupKeys(fetchImpl, { env, openStore });
   if (env.VOICE_ENABLED !== '1') return json({ error: 'Call Jose is disabled.' }, 503);
@@ -472,7 +602,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       const access = body.launch ? null : await verifiedDashboardAccess(request, env, openStore);
       if (!(body.launch ? launchIdentity(env, body.launch, directory)?.identity : access)) throw fault(401, 'Dashboard sign-in required.');
       if (!body.launch && !access?.userId && !access?.donut && !(access?.slackUserId && slackAdmins(directory, env).includes(access.slackUserId)) && !sharedKeyAllowed(directory, env)) throw fault(401, 'Sign in as yourself to call Jose.');
-      return json({ tts: ttsConfig(env) });
+      return json({ tts: privateVoice ? { engine: 'private' } : ttsConfig(env) });
     }
     // Inside a HighLevel frame the microphone can be blocked. A signed-in person gets a two minute, single use link to a normal tab.
     if (body.action === 'launch') {
@@ -488,13 +618,14 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       return json({ url: target + '/voice.html#launch=' + payload + '.' + signature.toString('base64url') });
     }
     store ||= stateStore(env);
-    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory, fetchImpl.countBackups);
+    if (body.action === 'start') return await begin(request, body, env, store, openStore, directory, fetchImpl.countBackups, privateVoice);
     const token = request.headers.get('x-a2z-voice') || '';
     if (!issueKey.test(token)) throw invalidSession();
     const key = 'session/' + digest(token);
     if (body.action === 'resume') {
       const { expires } = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
-      return json({ expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
+      return json(privateVoice ? { expires, stt: ['private'], tts: { engine: 'private' } } :
+        { expires, stt: speechModes(env), tts: ttsConfig(env), ...voicePass(env, expires) });
     }
     if (body.action === 'feedback') {
       const session = assertSession((await store.getWithMetadata(key, { type: 'json' }))?.data, env, directory);
@@ -505,8 +636,7 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
       return json({ ok: true });
     }
     if (body.action !== 'end' && !uuid.test(body.id || '')) throw fault(400, 'Invalid turn ID.');
-    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore, directory) : await turn(request, body, env, store, key, fetchImpl, openStore, null, directory);
-    let last = null;
+    if (body.action === 'turn') return body.stream === true ? streamTurn(request, body, env, store, key, fetchImpl, openStore, directory, privateVoice) : await answerTurn(request, body, env, store, key, fetchImpl, openStore, null, directory, privateVoice);    let last = null;
     await update(store, key, session => {
       last = assertSession(session, env, directory);
       if (body.action === 'end') return { ...session, ended: true, active: null };

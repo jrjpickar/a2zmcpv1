@@ -437,6 +437,8 @@ const aiState = (ctx, open) => ({ joseIntent: 'ai', joseAt: ctx.now(), jobId: op
 const ASK_JOB = 'What is the job? Give me the work and the sizes, like: demo 2,400 square feet of carpet and T-bar ceiling, ground floor.';
 const oldDesk = (status, data) => status === 400 && /unsupported|invalid desk action/i.test(data?.error || '');
 async function startAi({ jobId, jobName = '', notes = '' }, ctx) {
+  if (ctx.localOnly) return { answer: 'The Desk AI bid is unavailable in private mode. No bid was started.',
+    pending: null, state: { view: 'status', jobId } };
   const open = { jobId, jobName, notes: notes.slice(0, 4000) };
   const { status, data } = await deskAction({ action: 'ask_ai_start', args: { jobId, ...(open.notes ? { notes: open.notes } : {}) }, actor: ctx.actor }, ctx);
   if (data?.missing_fields) return { answer: ASK_JOB, pending: null, state: aiState(ctx, { ...open, needsNotes: true }) };

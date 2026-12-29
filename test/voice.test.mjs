@@ -349,3 +349,24 @@ test('HighLevel dashboard launch maintains the caller identity and rejects revok
   assert.equal(record.data.userId, 'ghl-user');
   assert.equal(record.data.dashboard, undefined);
 });
+
+test('private voice advertises only private services and never falls back on failure', async () => {
+  const f = fixture({ VOICE_WHISPER_URL: 'http://stt.test/transcriptions', VOICE_TTS_URL: 'http://tts.test/speech' });
+  let stt = 0, tts = 0;
+  f.context.privateVoice = {
+    async reason() { throw new Error('Unexpected inference'); },
+    async transcribe({ payload }) { stt++; assert.ok(Buffer.isBuffer(payload)); return 'Can you hear me?'; },
+    async synthesize() { tts++; throw new Error('Unavailable'); }
+  };
+  const start = await f.call('start', {}, { 'x-a2z-key': f.env.DASHBOARD_KEY });
+  const body = await start.json();
+  assert.deepEqual(body.stt, ['private']);
+  assert.deepEqual(body.tts, { engine: 'private' });
+  assert.equal(body.ttsPass, undefined);
+  const auth = { 'x-a2z-voice': body.token };
+  const resumed = await (await f.call('resume', {}, auth)).json();
+  assert.deepEqual(resumed.stt, ['private']);
+  const result = await (await f.call('turn', { id: randomUUID(), audio: wav(), history: [], speak: true }, auth)).json();
+  assert.equal(result.audio, null);
+  assert.equal(stt, 1); assert.equal(tts, 1); assert.equal(f.calls.length, 0);
+});

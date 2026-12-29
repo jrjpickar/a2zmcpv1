@@ -81,6 +81,14 @@
 /* Status text */
 .call-caption { margin: 0; text-align: center; font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
 .call[data-state="error"] .call-caption { color: var(--call-bad); }
+/* Route line: hidden while the primary voice is fine. Shown beside the mic chip, so the layout does not move. */
+[data-route][hidden] { display: none; }
+/* Approval buttons under the message box. Hidden unless a pending action waits for a yes or no. */
+.voice-approval { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
+[data-approval][hidden] { display: none; }
+.voice-details { flex-basis: 100%; color: #cfd6cf; font-size: .8125rem; }
+.voice-details summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.voice-facts { margin: 0 0 .5rem; white-space: pre-line; overflow-wrap: anywhere; }
 .call-help { margin: 0 auto; max-width: 30rem; text-align: center; color: #cfd6cf; font-size: .875rem; line-height: 1.4; }
 .call[data-state="error"] .call-help, .call[data-mic-state="blocked"] .call-help { padding: .5rem .75rem; border: 1px solid color-mix(in srgb, var(--call-bad) 55%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--call-bad) 10%, transparent); }
 .call-partial { justify-content: center; min-height: 1.1rem; font-style: italic; }
