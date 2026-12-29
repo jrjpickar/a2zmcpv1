@@ -65,7 +65,7 @@ export function createJoseWorker({ env = process.env, fetchImpl = fetch, managed
   let localInfer;
   if (env.JOSE_WORKER_OLLAMA_MODEL) {
     localInfer = createLocalInference({ model: env.JOSE_WORKER_OLLAMA_MODEL,
-      origin: env.JOSE_WORKER_OLLAMA_URL, fetchImpl });
+      origin: env.JOSE_WORKER_OLLAMA_URL, fetchImpl, training: env.JOSE_TRAINING === '1' });
     actions.analyze = { capability: cap('jose', 'analyze', 'read'), reasoning: 'strictly-local', retrySafe: true,
       async execute(input, context) {
         if (!input || Object.keys(input).some(k => !['messages', 'maxTokens'].includes(k)))

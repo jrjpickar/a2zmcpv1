@@ -104,7 +104,7 @@ export async function loadJoseVoiceIntegration(env = process.env) {
   const config = JSON.parse(await readFile(await privateFile(env.JOSE_PRIVATE_VOICE_CONFIG), 'utf8'));
   const policy = await import(pathToFileURL(await privateFile(config.policyModule)).href);
   return createJoseVoiceIntegration({ workers: config.workers, resolveScope: policy.resolveScope,
-    reason: createLocalInference({ model: config.localModel, origin: config.localOrigin }) });
+    reason: createLocalInference({ model: config.localModel, origin: config.localOrigin, training: env.JOSE_TRAINING === '1' }) });
 }
 
 // Load a local operator-owned module. No network URLs or shared-writable files.
