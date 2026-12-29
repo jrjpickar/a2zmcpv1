@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
-import { clearUsersCache, createDirectory, loadDirectory, newUid, parseUsers, resolveActor, slackAdmins, slackAllowed, UID_PATTERN, UNLINKED_SLACK } from '../netlify/functions/lib/users.mjs';
+import { clearUsersCache, createDirectory, loadDirectory, newUid, parseUsers, resolveActor, slackAdmins, slackAllowed, UID_PATTERN } from '../netlify/functions/lib/users.mjs';
 import { cleanupUsers, migrateUsers } from '../netlify/functions/lib/users-migrate.mjs';
 import { createMemory, memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { saveBehavior } from '../netlify/functions/lib/behavior.mjs';
@@ -85,12 +85,13 @@ test('Slack allow and admin lists use the directory, with env fallback', () => {
   assert.deepEqual(slackAdmins(createDirectory(), { A2Z_SLACK_ADMIN_USERS: 'U0OLD' }), []);
 });
 
-test('only a dashboard-key call may name a Slack sender', () => {
+test('unverified Slack sender headers are rejected even with the dashboard key', () => {
   const env = { DASHBOARD_KEY: key };
-  const keyed = dashboardAccess(new Request('https://a.test', { headers: { 'x-a2z-key': key, 'x-a2z-slack-user': 'U0JESSE' } }), env);
-  assert.equal(keyed.slackUserId, 'U0JESSE');
-  const bad = dashboardAccess(new Request('https://a.test', { headers: { 'x-a2z-key': key, 'x-a2z-slack-user': 'nope' } }), env);
-  assert.equal(bad.slackUserId, undefined);
+  for (const sender of ['U0JESSE', 'nope']) {
+    assert.equal(dashboardAccess(new Request('https://a.test', {
+      headers: { 'x-a2z-key': key, 'x-a2z-slack-user': sender },
+    }), env), null);
+  }
   assert.equal(dashboardAccess(new Request('https://a.test', { headers: { 'x-a2z-slack-user': 'U0JESSE' } }), env), null);
 });
 
@@ -115,14 +116,14 @@ test('Slack worker sends the sender, admits directory users, and grants admin li
   clearUsersCache();
 });
 
-test('unlinked Slack users get read-only Jose with no Desk access', async () => {
+test('unverified Slack claims cannot access Jose or the Desk', async () => {
   clearUsersCache();
   const env = { DASHBOARD_KEY: 'a2z-dashboard-test-key', ESTIMATING_DASHBOARD_USER_ID: 'ghlJesse', ESTIMATING_URL: 'https://desk.test',
     ESTIMATING_ACTION_KEY: 'local-fixture', A2Z_USERS: JSON.stringify([jesse]) };
   const store = memoryAdapter();
   const handler = createJarvisHandler({ env, openStore: async () => store, fetchImpl: async () => assert.fail('No Desk call for unlinked users') });
   const response = await handler(post('/api/jarvis', { role: 'main', prompt: 'What is the status of our AutoZone bid?', newThread: true }, { 'x-a2z-slack-user': 'U0OTHER' }));
-  assert.equal((await response.json()).answer, UNLINKED_SLACK);
+  assert.equal(response.status, 401);
   clearUsersCache();
 });
 
@@ -155,4 +156,21 @@ test('email code does not use the user directory', async () => {
   assert.ok(files.length >= 5);
   for (const file of files) assert.doesNotMatch(await readFile(file, 'utf8'), /users\.mjs/, file.pathname);
   assert.doesNotMatch(await readFile(new URL('../netlify/functions/lib/users.mjs', import.meta.url), 'utf8'), /email:|userByEmail/);
+});
+
+test('directory callers time out while underlying loads retain their slots', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = {}, resolveLoads = [];
+  const openStore = () => new Promise(resolve => resolveLoads.push(resolve));
+  const first = assert.rejects(loadDirectory({ env, openStore, strict: true, now: 1000 }), /timed out/);
+  const shared = assert.rejects(loadDirectory({ env, openStore, strict: true, now: 1000 }), /timed out/);
+  t.mock.timers.tick(10000);
+  await Promise.all([first, shared]);
+  const second = assert.rejects(loadDirectory({ env, openStore, strict: true, now: 11001 }), /timed out/);
+  t.mock.timers.tick(10000);
+  await second;
+  await assert.rejects(loadDirectory({ env, openStore, strict: true, now: 21002 }), /unavailable/);
+  assert.equal(resolveLoads.length, 2);
+  for (const resolve of resolveLoads) resolve({ async getWithMetadata() { return null; } });
+  await new Promise(resolve => setImmediate(resolve));
 });

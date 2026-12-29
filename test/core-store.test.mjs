@@ -133,8 +133,29 @@ test('core_calls_summary, core_bids_list and core_sync_health clamp and stay rea
   await assert.rejects(bidsList(sql, { dueFrom: '2026-02-30' }), RangeError);
   await assert.rejects(bidsList(sql, { status: 'open' }), RangeError);
   const health = await syncHealth(sql, {});
-  assert.equal(health.healthy, true);
+  assert.equal(health.healthy, false);
+  assert.deepEqual(health.missingSources, ['dispatch', 'twilio', 'ledger']);
+  assert.deepEqual(health.staleSources, ['ghl']);
   await assert.rejects(syncHealth(sql, { x: 1 }), RangeError);
+  assertReadOnly(log);
+});
+
+test('sync health requires successful, recent runs for every scheduled source', async () => {
+  const now = new Date('2026-12-28T12:00:00Z');
+  const rows = ['ghl', 'dispatch', 'twilio', 'ledger'].map(source => ({ source, last_status: 'ok',
+    consecutive_failures: 0, last_success_at: '2026-12-28T11:30:00Z' }));
+  const { sql, log } = fakeSql(() => rows);
+  assert.equal((await syncHealth(sql, {}, now)).healthy, true);
+  rows[0].last_success_at = '2026-12-28T10:29:59Z';
+  rows[1].last_success_at = '2026-12-28T12:00:01Z';
+  rows[2].last_success_at = 'invalid';
+  rows[3].last_success_at = '2026-12-28T09:00:00Z';
+  const stale = await syncHealth(sql, {}, now);
+  assert.equal(stale.healthy, false);
+  assert.deepEqual(stale.staleSources, ['ghl', 'dispatch', 'twilio']);
+  rows[3].last_status = 'partial';
+  assert.equal((await syncHealth(sql, {}, now)).healthy, false);
+  assert.deepEqual((await syncHealth(fakeSql().sql, {}, now)).missingSources, ['ghl', 'dispatch', 'twilio', 'ledger']);
   assertReadOnly(log);
 });
 
@@ -291,7 +312,7 @@ test('MCP lists core tools only when the flag and reader URL are set, and maps e
   const env = { MCP_KEY: key, USE_CORE_STORAGE: 'true', CORE_READER_DB_URL: coreUrl };
   const names = (await rpc(env, 'tools/list')).result.tools.map(tool => tool.name).filter(n => n.startsWith('core_'));
   assert.deepEqual(names, ['core_jobs_search', 'core_job_detail', 'core_revenue_summary', 'core_contacts_search', 'core_recent_messages',
-    'core_calls_summary', 'core_bids_list', 'core_sync_health']);
+    'core_calls_summary', 'core_bids_list', 'core_bid_triage', 'core_sync_health']);
   const call = await rpc(env, 'tools/call', { name: 'core_jobs_search', arguments: { query: 'harbor', limit: 999 } });
   assert.equal(call.result.structuredContent.limit, 50);
   const bad = await rpc(env, 'tools/call', { name: 'core_jobs_search', arguments: { status: 'nope' } });

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Deployment checks with evidence for the e2-micro VM (IPv6 only egress through NAT64). Run from the repo folder, before and after "sudo reboot":
 #   deploy/verify.sh
-# Includes a DNS failover test: it blocks the nat64.net resolvers for a few seconds, checks that names with IPv6 records
-# still resolve through the Cloudflare backup, then removes the block and confirms nat64.net is back.
+# Set A2Z_VERIFY_DNS_FAILOVER=1 to run the disruptive DNS failover test. It temporarily blocks the nat64.net resolvers,
+# checks the Cloudflare backup, then removes the block and restarts systemd-resolved.
+# Set A2Z_VERIFY_ACTIVE_PROBES=1 to start the healthcheck service and send the public voice rejection probe.
+# The healthcheck can restart systemd-resolved and sends a Healthchecks.io ping.
 # Exit code 0 only when every check passes.
 set -Euo pipefail
 # Never die silently: print the failing line and command.
@@ -31,7 +33,7 @@ for u in docker unattended-upgrades a2z-healthcheck.timer; do
 done
 
 echo; echo "== /health and Healthchecks.io"
-code=$(curl -sS -o /tmp/a2z-health -w '%{http_code}' http://127.0.0.1:8080/health); echo "local GET /health -> $code $(cat /tmp/a2z-health)"
+health_response=$(curl -sS -w '\n%{http_code}' http://127.0.0.1:8080/health); code=${health_response##*$'\n'}; echo "local GET /health -> $code ${health_response%$'\n'*}"
 [ "$code" = 200 ] && ok "/health 200" || bad "/health $code"
 ready_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 http://127.0.0.1:8080/ready || true)
 [ "$ready_code" = 200 ] && ok "/ready 200" || bad "/ready $ready_code"
@@ -50,7 +52,7 @@ if [[ $voice_enabled == 1 ]]; then
   if [[ $voice_origin =~ ^https://[a-zA-Z0-9.-]+\.ts\.net$ ]]; then
     voice_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$voice_origin/voice.html" || true)
     [ "$voice_code" = 200 ] && ok "Tailscale voice HTTPS page" || bad "Tailscale voice HTTP $voice_code"
-    if [[ -n ${MCP_PUBLIC_ORIGIN:-} && $MCP_PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9.-]+$ && $MCP_PUBLIC_ORIGIN != "$voice_origin" ]]; then
+    if [[ ${A2Z_VERIFY_ACTIVE_PROBES:-0} == 1 && -n ${MCP_PUBLIC_ORIGIN:-} && $MCP_PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9.-]+$ && $MCP_PUBLIC_ORIGIN != "$voice_origin" ]]; then
       public_voice_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H "Origin: $MCP_PUBLIC_ORIGIN" -H 'Content-Type: application/json' --data '{"action":"start"}' "$MCP_PUBLIC_ORIGIN/api/voice" || true)
       [ "$public_voice_code" = 403 ] && ok "public voice origin rejected" || bad "public voice HTTP $public_voice_code (expected 403)"
     fi
@@ -61,12 +63,16 @@ case "$(grep -E '^HC_PING_URL=' .env | cut -d= -f2-)" in
   *) bad "HC_PING_URL missing or not https://hc-ping.com/...";;
 esac
 show systemctl list-timers a2z-healthcheck.timer; systemctl list-timers a2z-healthcheck.timer --no-pager | sed -n '1,2p'
-sudo systemctl start a2z-healthcheck.service
-r=$(systemctl show a2z-healthcheck.service -p Result --value)
-show journalctl -u a2z-healthcheck -n 3; sudo journalctl -u a2z-healthcheck.service -n 3 --no-pager -o short-iso | grep -v '^--'
-journal=$(sudo journalctl -u a2z-healthcheck.service -n 20 --no-pager -o cat)
-last=$(grep -E '^health HTTP' <<<"$journal" | tail -n 1)
-[ "$r" = success ] && [[ "$last" == "health HTTP 200, success ping sent" ]] && ok "health check ran and pinged Healthchecks.io" || bad "health check: result=$r last='$last'"
+if [[ ${A2Z_VERIFY_ACTIVE_PROBES:-0} == 1 ]]; then
+  sudo systemctl start a2z-healthcheck.service
+  r=$(systemctl show a2z-healthcheck.service -p Result --value)
+  show journalctl -u a2z-healthcheck -n 3; sudo journalctl -u a2z-healthcheck.service -n 3 --no-pager -o short-iso | grep -v '^--'
+  journal=$(sudo journalctl -u a2z-healthcheck.service -n 20 --no-pager -o cat)
+  last=$(grep -E '^health HTTP' <<<"$journal" | tail -n 1)
+  [ "$r" = success ] && [[ "$last" == "health HTTP 200, success ping sent" ]] && ok "health check ran and pinged Healthchecks.io" || bad "health check: result=$r last='$last'"
+else
+  echo 'SKIPPED  Active healthcheck and voice rejection probes. Set A2Z_VERIFY_ACTIVE_PROBES=1 to run them.'
+fi
 
 echo; echo "== Network: DNS64/NAT64 on the host"
 show resolvectl dns; resolvectl dns
@@ -93,29 +99,33 @@ out=$(timeout 30 git ls-remote https://github.com/git/git HEAD 2>&1); echo "$out
 [[ "$out" =~ ^[0-9a-f]{40}[[:space:]]HEAD ]] && ok "git ls-remote over NAT64" || bad "git ls-remote failed"
 getent hosts metadata.google.internal >/dev/null && ok "metadata.google.internal still resolves" || bad "metadata.google.internal does not resolve"
 
-echo; echo "== DNS failover: nat64.net blocked, Cloudflare backup answers"
-NAT64=(2a01:4f9:c010:3f02::1 2a00:1098:2c::1 2a01:4f8:c2c:123f::1)
-unblock() { for ip in "${NAT64[@]}"; do for p in udp tcp; do sudo ip6tables -D OUTPUT -d "$ip" -p "$p" --dport 53 -j REJECT 2>/dev/null; done; done; }
-trap 'unblock; sudo systemctl restart systemd-resolved' EXIT
-for ip in "${NAT64[@]}"; do for p in udp tcp; do sudo ip6tables -I OUTPUT -d "$ip" -p "$p" --dport 53 -j REJECT; done; done
-sudo resolvectl flush-caches
-resolved=0
-# Names that publish IPv6 (AAAA) records. supabase.com has none, so it can never answer AAAA through Cloudflare.
-for name in cloudflare.com archive.ubuntu.com www.google.com; do
-  if out=$(resolvectl query --cache=no --type=AAAA "$name" 2>&1); then resolved=$((resolved + 1)); echo "blocked: ${out%%$'\n'*}"; else echo "blocked: $name FAILED: ${out%%$'\n'*}"; fi
-done
-current_dns() { local st; st=$(resolvectl status 2>&1 || true); awk -v tag="$1" '/^Global/ {g = 1} g && /Current DNS Server:/ {print tag ": " $0; exit}' <<<"$st"; }
-current_dns blocked
-unblock
-sudo systemctl restart systemd-resolved; sleep 2
-trap - EXIT
-[ "$resolved" = 3 ] && ok "names with IPv6 records resolve with nat64.net blocked" || bad "only $resolved of 3 names resolved with nat64.net blocked"
-rules=$(sudo ip6tables -S OUTPUT)
-grep -q -- '--dport 53 -j REJECT' <<<"$rules" && bad "temporary DNS block still present" || ok "temporary DNS block removed"
-out=$(resolvectl query --cache=no --type=AAAA github.com 2>&1); out="${out%%$'\n'*}"; echo "restored: $out"
-current_dns restored
-# systemd 255 prints "github.com IN AAAA <address> -- link: ens4".
-[[ "$out" =~ ^github\.com[:[:space:]].*AAAA ]] && ok "nat64.net back in use (github.com resolves to IPv6 again)" || bad "github.com does not resolve after restore"
+if [[ ${A2Z_VERIFY_DNS_FAILOVER:-0} == 1 ]]; then
+  echo; echo "== DNS failover: nat64.net blocked, Cloudflare backup answers"
+  NAT64=(2a01:4f9:c010:3f02::1 2a00:1098:2c::1 2a01:4f8:c2c:123f::1)
+  unblock() { for ip in "${NAT64[@]}"; do for p in udp tcp; do sudo ip6tables -D OUTPUT -d "$ip" -p "$p" --dport 53 -j REJECT 2>/dev/null; done; done; }
+  trap 'unblock; sudo systemctl restart systemd-resolved' EXIT
+  for ip in "${NAT64[@]}"; do for p in udp tcp; do sudo ip6tables -I OUTPUT -d "$ip" -p "$p" --dport 53 -j REJECT; done; done
+  sudo resolvectl flush-caches
+  resolved=0
+  # Names that publish IPv6 (AAAA) records. supabase.com has none, so it can never answer AAAA through Cloudflare.
+  for name in cloudflare.com archive.ubuntu.com www.google.com; do
+    if out=$(resolvectl query --cache=no --type=AAAA "$name" 2>&1); then resolved=$((resolved + 1)); echo "blocked: ${out%%$'\n'*}"; else echo "blocked: $name FAILED: ${out%%$'\n'*}"; fi
+  done
+  current_dns() { local st; st=$(resolvectl status 2>&1 || true); awk -v tag="$1" '/^Global/ {g = 1} g && /Current DNS Server:/ {print tag ": " $0; exit}' <<<"$st"; }
+  current_dns blocked
+  unblock
+  sudo systemctl restart systemd-resolved; sleep 2
+  trap - EXIT
+  [ "$resolved" = 3 ] && ok "names with IPv6 records resolve with nat64.net blocked" || bad "only $resolved of 3 names resolved with nat64.net blocked"
+  rules=$(sudo ip6tables -S OUTPUT)
+  grep -q -- '--dport 53 -j REJECT' <<<"$rules" && bad "temporary DNS block still present" || ok "temporary DNS block removed"
+  out=$(resolvectl query --cache=no --type=AAAA github.com 2>&1); out="${out%%$'\n'*}"; echo "restored: $out"
+  current_dns restored
+  # systemd 255 prints "github.com IN AAAA <address> -- link: ens4".
+  [[ "$out" =~ ^github\.com[:[:space:]].*AAAA ]] && ok "nat64.net back in use (github.com resolves to IPv6 again)" || bad "github.com does not resolve after restore"
+else
+  echo 'SKIPPED  DNS failover test. Set A2Z_VERIFY_DNS_FAILOVER=1 during an approved maintenance window.'
+fi
 
 echo; echo "== Network: from inside the container (IPv6)"
 show docker exec a2z-mcp node reachability check

@@ -2,7 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createJarvisMemoryHandler } from '../netlify/functions/jarvis-memory.mjs';
 import { createMemory, limits, memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
-import { env, fakeGroq, get, post } from './jarvis-helpers.mjs';
+import { env as baseEnv, fakeGroq, get as baseGet, post as basePost } from './jarvis-helpers.mjs';
+import { mailScope } from '../netlify/functions/lib/caller-mailbox.mjs';
+import { createMarketplaceSession } from '../netlify/functions/lib/dashboard-auth.mjs';
+
+const env = { ...baseEnv, GHL_APP_SHARED_SECRET: 'fixture', GHL_SESSION_SECRET: 's'.repeat(32),
+  GHL_MARKETPLACE_COMPANY_ID: 'company', GHL_LOCATION_ID: 'location',
+  GHL_MARKETPLACE_ALLOWED_USERS: 'ghl-fixture', GHL_MARKETPLACE_ADMIN_USERS: 'ghl-fixture', GHL_MARKETPLACE_MAIL_USERS: 'ghl-fixture' };
+const session = createMarketplaceSession({ userId: 'ghl-fixture', companyId: 'company', activeLocation: 'location' }, env).token;
+const identity = { 'x-a2z-key': '', 'x-a2z-session': session };
+const get = (path, headers) => baseGet(path, headers?.['x-a2z-key'] ? headers : { ...identity, ...headers });
+const post = (path, body, headers) => basePost(path, body, { ...identity, ...headers });
 
 const api = (store, fetchImpl = fakeGroq({ playbook: ['Lead with numbers'] }).fetchImpl, extraEnv = {}) =>
   createJarvisMemoryHandler({ env: { ...env, ...extraEnv }, fetchImpl, openStore: async () => store });
@@ -27,15 +37,15 @@ test('memory endpoint enforces auth, origin, JSON, valid actions and storage ava
   assert.equal((await run(get('/api/jarvis-memory?role=../etc'))).status, 400);
   assert.equal((await run(new Request('https://ops.a2z.test/api/jarvis-memory?role=systems', { method: 'DELETE', headers: { 'x-a2z-key': env.DASHBOARD_KEY } }))).status, 405);
   const down = createJarvisMemoryHandler({ env, openStore: async () => { throw new Error('down'); } });
-  assert.equal((await down(get('/api/jarvis-memory?role=systems'))).status, 503);
+  assert.equal((await down(get('/api/jarvis-memory?role=systems'))).status, 401, 'sign-in fails closed when the directory is unavailable');
   const failing = memoryAdapter();
   failing.getWithMetadata = async () => { throw new Error('blob outage'); };
-  assert.equal((await api(failing)(get('/api/jarvis-memory?role=systems'))).status, 503);
+  assert.equal((await api(failing)(get('/api/jarvis-memory?role=systems'))).status, 401, 'directory failure rejects sign-in');
 });
 
 test('chats: list, open, rename, pin, search and delete', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const a = await seedThread(memory, 'systems', 'Runway check', 'Runway is 2.8 months.');
   const b = await seedThread(memory, 'systems', 'Crew status', 'Eight workers are available on the bench.');
   const run = api(store);
@@ -65,7 +75,7 @@ test('chats: list, open, rename, pin, search and delete', async () => {
 
 test('search results are capped and pinned chats are never trimmed', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const pinned = await seedThread(memory, 'systems', 'Keep me', 'pinned answer');
   await memory.pinThread('systems', pinned.thread.id, true);
   for (let i = 0; i < limits.threads + 5; i++) await seedThread(memory, 'systems', 'Wins question ' + i, 'answer');
@@ -118,7 +128,7 @@ test('custom bots: create, update, delete', async () => {
 
 test('feedback makes approved examples, credits the delegated agent and reflects after 5 ratings', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const groq = fakeGroq((body) => {
     assert.equal(body.response_format.type, 'json_object');
     assert.match(body.messages[0].content, /playbook for the Email agent/);
@@ -127,7 +137,7 @@ test('feedback makes approved examples, credits the delegated agent and reflects
   const run = api(store, groq.fetchImpl);
   // A main chat whose reply came from the Email agent.
   const seeded = [];
-  for (let i = 0; i < 5; i++) seeded.push(await seedThread(memory, 'main', 'Email question ' + i, 'Answer ' + i, { trace: ['main', 'email'], agent: 'email' }));
+  for (let i = 0; i < 5; i++) seeded.push(await seedThread(memory, 'main', 'Email question ' + i, 'Answer ' + i, { trace: ['main', 'email'], agent: 'email', mailOwner: mailScope({ userId: 'ghl-fixture' }).person }));
   let result;
   for (const [i, { thread, reply }] of seeded.entries()) {
     result = await send(run, { action: 'feedback', role: 'main', threadId: thread.id, messageId: reply.id, rating: i < 4 ? 1 : -1, ...(i === 4 ? { note: 'Mention the sender' } : {}) });
@@ -149,7 +159,7 @@ test('feedback makes approved examples, credits the delegated agent and reflects
 
 test('reflection output is validated strictly and manual lessons are always kept', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   await memory.addLesson('systems', 'Always show runway first');
   for (const bad of [{ playbook: 'one rule' }, { playbook: Array(11).fill('rule') }, { playbook: ['ok', 7] }, { playbook: ['ok'], extra: true }, { playbook: ['x'.repeat(241)] }]) {
     const { status, data } = await send(api(store, fakeGroq(bad).fetchImpl), { action: 'reflect', role: 'systems' });
@@ -164,7 +174,7 @@ test('reflection output is validated strictly and manual lessons are always kept
 
 test('a playbook that drops the helpful rate 20+ points is rolled back after 6 ratings, and can be restored manually', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const rate = async (rating, n) => {
     for (let i = 0; i < n; i++) {
       const { thread, reply } = await seedThread(memory, 'systems', 'q', 'a');
@@ -192,7 +202,7 @@ test('a playbook that drops the helpful rate 20+ points is rolled back after 6 r
 
   // No rollback when the drop is under 20 points.
   const store2 = memoryAdapter();
-  const memory2 = createMemory(store2);
+  const memory2 = createMemory(store2, 'ghl-fixture');
   const rate2 = async (rating, n) => { for (let i = 0; i < n; i++) { const { thread, reply } = await seedThread(memory2, 'systems', 'q', 'a'); await memory2.feedback('systems', thread.id, reply.id, rating); } };
   await rate2(1, 3); await rate2(-1, 1); // 75%
   await memory2.reflect('systems', async () => ({ playbook: ['Rule'] }), 'Systems');
@@ -211,7 +221,7 @@ test('a playbook that drops the helpful rate 20+ points is rolled back after 6 r
 
 test('conditional writes retry on a concurrent change and give up with 409', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const original = store.setJSON.bind(store);
   let conflicts = 2;
   store.setJSON = async (key, data, condition) => {

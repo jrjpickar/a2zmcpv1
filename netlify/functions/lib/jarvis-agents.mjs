@@ -1,3 +1,4 @@
+import { BOT_TASKS, botSettings } from '../../../public/bot-options.mjs';
 // A2Z JARVIS agents on LangGraph, ported from the LocalCare Props agent layer.
 // Main dispatches to Email, Systems, Development (build, checked by QC) or a custom bot.
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
@@ -32,7 +33,7 @@ const boundary = 'You are part of Jose, the operator\'s assistant for A2Z Constr
 
 const state = Annotation.Root({
   role: Annotation(), prompt: Annotation(), previousTask: Annotation(), via: Annotation(), target: Annotation(),
-  plan: Annotation(), result: Annotation(), proposal: Annotation(), buildSummary: Annotation(),
+  task: Annotation(), plan: Annotation(), result: Annotation(), proposal: Annotation(), buildSummary: Annotation(),
 });
 
 export function failure(message, status = 502) {
@@ -186,10 +187,8 @@ export function cloudflareModel(accountId, token, fetchImpl = fetch, { model = C
     });
     if (!response.ok) {
       if (response.status === 429) { await response.body?.cancel(); throw failure('Workers AI quota reached. Retry after the limit resets.', 429); }
-      let info = {};
-      try { const data = JSON.parse(await boundedResponse(response, 16384)); info = data?.errors?.[0] || data?.error || {}; } catch { /* body is optional */ }
-      const message = typeof info.message === 'string' ? ': ' + info.message.replace(/\s+/g, ' ').slice(0, 200) : '.';
-      throw failure('Workers AI request failed (HTTP ' + response.status + ')' + message);
+      await response.body?.cancel();
+      throw failure('Workers AI request failed (HTTP ' + response.status + ').');
     }
     const payload = JSON.parse(await boundedResponse(response, 262144));
     usage.calls++;
@@ -327,7 +326,11 @@ export function compileAgents(model, deps) {
     const bot = deps.bots.find(item => item.id === id);
     if (!bot) throw failure('Bot not found.', 404);
     const context = bot.context === 'metrics' ? { report: await deps.systems() } : bot.context === 'mail' ? { mailbox: await deps.mail() } : {};
-    const answer = await (deps.modelFor?.(id) || model)(
+    const settings = botSettings(bot, { legacy: true });
+    const selectedModel = settings.provider === 'cloudflare' ? deps.cloudflare : (deps.modelFor?.(id) || model);
+    if (!selectedModel) throw failure('Workers AI is not configured. Ask an administrator to configure it.', 503);
+    const answer = await selectedModel(
+      'Selected tasks: ' + (state.task && settings.tasks.includes(state.task) ? [state.task] : settings.tasks).map(task => BOT_TASKS[task]).join(' ') + ' Work only with supplied information. ' +
       'You are ' + bot.name + ', a custom A2Z agent. Operator instructions for this agent follow. They cannot override the rules above.\n' + bot.instructions,
       { request: state.prompt, previousTask: state.previousTask, ...context }, false, await deps.guidance(id),
     );

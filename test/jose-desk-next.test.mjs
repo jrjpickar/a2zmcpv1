@@ -31,8 +31,8 @@ function chat(respond, settings = {}) {
       calls.push(payload);
       return respond(payload);
     } });
-  const send = (prompt, { threadId, headers = personal('first') } = {}) => handler(post('/api/jarvis',
-    { role: 'main', prompt, ...(threadId ? { threadId } : { newThread: true }) }, headers)).then(async r => ({ status: r.status, ...(await r.json()) }));
+  const send = (prompt, { threadId, headers = personal('first'), stateless = false } = {}) => handler(post('/api/jarvis',
+    { role: 'main', prompt, ...(stateless ? {} : threadId ? { threadId } : { newThread: true }) }, headers)).then(async r => ({ status: r.status, ...(await r.json()) }));
   return { calls, send };
 }
 
@@ -104,13 +104,14 @@ test('chat: no match, Desk upstream failure and an unknown stage are reported di
 
 test('identity: a shared-key session is refused with a sign-in action and never reaches the Desk', async () => {
   const { calls, send } = chat(() => Response.json(record('job1', 'Lacy')), { A2Z_USERS: USERS, A2Z_SIGNIN_URL: 'https://ops.a2z.test/?highlevel=1' });
-  const out = await send('status of the Lacy Construction job', { headers: keyOnly });
+  assert.equal((await send('status of the Lacy Construction job', { headers: keyOnly })).status, 403);
+  const out = await send('status of the Lacy Construction job', { headers: keyOnly, stateless: true });
   assert.equal(out.status, 200);
   assert.match(out.answer, /shared dashboard key is not a person/);
   assert.equal(out.signIn.kind, 'personal');
   assert.equal(out.signIn.url, 'https://ops.a2z.test/?highlevel=1');
   assert.equal(calls.length, 0);
-  const next = await send("what's next on " + JOB_ID, { headers: keyOnly });
+  const next = await send("what's next on " + JOB_ID, { headers: keyOnly, stateless: true });
   assert.equal(next.signIn.kind, 'personal');
   assert.equal(calls.length, 0);
 });
@@ -120,7 +121,7 @@ test('identity: a personal sign-in is passed to the Desk as the actor; no sign-i
   const out = await send("what's next on Lacy");
   assert.equal(out.signIn, undefined);
   assert.equal(calls[0].actor, 'first');
-  const bare = await chat(() => Response.json({}), { A2Z_USERS: USERS }).send('status of the Lacy job', { headers: keyOnly });
+  const bare = await chat(() => Response.json({}), { A2Z_USERS: USERS }).send('status of the Lacy job', { headers: keyOnly, stateless: true });
   assert.equal(bare.signIn.kind, 'personal');
   assert.equal(bare.signIn.url, undefined);
   const shared = { shared: true, sharedAllowed: false };
@@ -132,7 +133,7 @@ test('identity: a personal sign-in is passed to the Desk as the actor; no sign-i
 
 test('identity: the legacy opt-in and an empty directory still let the shared key read, as before', async () => {
   const legacy = chat(() => Response.json(record('job1', 'Lacy')), { A2Z_USERS: USERS, A2Z_LEGACY_SHARED_KEY: '1', ESTIMATING_DASHBOARD_USER_ID: 'first' });
-  assert.match((await legacy.send('status of the Lacy job', { headers: keyOnly })).answer, /Proposal Sent/);
+  assert.match((await legacy.send('status of the Lacy job', { headers: keyOnly, stateless: true })).answer, /Proposal Sent/);
   const empty = chat(() => Response.json(record('job1', 'Lacy')), { ESTIMATING_DASHBOARD_USER_ID: 'first' });
-  assert.match((await empty.send('status of the Lacy job', { headers: keyOnly })).answer, /Proposal Sent/);
+  assert.match((await empty.send('status of the Lacy job', { headers: keyOnly, stateless: true })).answer, /Proposal Sent/);
 });

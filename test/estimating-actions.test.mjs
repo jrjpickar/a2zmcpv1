@@ -4,11 +4,12 @@ import { test } from 'node:test';
 import { createOpportunity } from '../netlify/functions/lib/estimating-actions.mjs';
 import { createHandler } from '../netlify/functions/jarvis-confirm.mjs';
 
-const env = { DASHBOARD_KEY: 'dashboard-test-admin-key', ESTIMATING_URL: 'https://desk.example', ESTIMATING_ACTION_KEY: 'shared' };
+const OWNER = 'c0ffee00'.repeat(4);
+const env = { DONUT_KEY: OWNER, A2Z_OWNER_GHL_USER_ID: 'operator-ghl', ESTIMATING_DASHBOARD_USER_ID: 'operator-ghl', DASHBOARD_KEY: 'dashboard-test-admin-key', ESTIMATING_URL: 'https://desk.example', ESTIMATING_ACTION_KEY: 'shared' };
 const hash = 'a'.repeat(64);
 const args = { address: '13281 Brookhurst St. Suite B', companyName: 'Acme', rebid: true };
 const idempotencyKey = randomUUID();
-const createRequest = (body, key = 'dashboard-test-admin-key', origin = 'https://operations.example') =>
+const createRequest = (body, key = OWNER, origin = 'https://operations.example') =>
   new Request('https://operations.example/api/jarvis/confirm', {
     method: 'POST', headers: { 'x-a2z-key': key, 'content-type': 'application/json', origin },
     body: JSON.stringify({ action: 'create_opportunity', args, ...body }),
@@ -32,14 +33,14 @@ test('the Desk receives the unchanged opportunity args, hash, and idempotency ke
 test('admin and same-origin checks and confirm validation prevent forwarding invalid requests', async () => {
   const handler = createHandler({ env, book: assert.fail });
   assert.equal((await handler(createRequest({ dryRun: true }, 'wrong'))).status, 401);
-  assert.equal((await handler(createRequest({ dryRun: true }, 'dashboard-test-admin-key', 'https://other.example'))).status, 403);
+  assert.equal((await handler(createRequest({ dryRun: true }, OWNER, 'https://other.example'))).status, 403);
   assert.equal((await handler(createRequest({ dryRun: false, hash: 'tampered', idempotencyKey }))).status, 400);
   assert.equal((await handler(createRequest({ dryRun: false, hash }))).status, 400);
 });
 
 test('preview requests cannot carry confirm credentials or spoof the actor', async () => {
   const handler = createHandler({ env, book: async body => {
-    assert.deepEqual(body, { dryRun: true, args, actor: 'dashboard key' });
+    assert.deepEqual(body, { dryRun: true, args, actor: 'operator-ghl' });
     return { status: 200, data: { preview: { outcome: 'new_opportunity', hash } } };
   } });
   const response = await handler(createRequest({ dryRun: true, actor: 'spoofed', hash, idempotencyKey }));

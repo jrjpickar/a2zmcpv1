@@ -71,6 +71,11 @@ export function setupMap(canvas, labels, select, options = {}) {
         chip.className = 'agent-chip';
         chip.dataset.state = 'idle';
         const dot = document.createElement('i');
+        if (agent.id === 'main') {
+          dot.className = 'jose-avatar';
+          dot.setAttribute('aria-hidden', 'true');
+          dot.innerHTML = '<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg"><circle cx="16" cy="16" r="15" fill="#242047"/><path d="M8 24q8 8 16 0v-4H8z" fill="#59d4cd"/><ellipse cx="16" cy="17" rx="8" ry="9" fill="#d99a69"/><path d="M4 13q12-5 24 0l-2 3H6z" fill="#e4bd69"/><path d="M9 12l3-7h8l3 7z" fill="#edcb78"/><path d="M12 21q4 3 8 0" fill="none" stroke="#58382e" stroke-width="2"/><circle cx="13" cy="17" r="1"/><circle cx="19" cy="17" r="1"/></svg>';
+        }
         const name = document.createElement('span');
         const bubble = document.createElement('span');
         bubble.className = 'agent-bubble';

@@ -10,7 +10,7 @@ import mcp from '../netlify/functions/mcp.mjs';
 import { createSlackWorkerHandler } from '../netlify/functions/slack-worker-background.mjs';
 import { newAdminSession } from '../netlify/functions/lib/admin-session.mjs';
 import { clearWrongKeys } from '../netlify/functions/lib/auth-limit.mjs';
-import { verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { slackSigningKey, verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { workerSignature } from '../netlify/functions/lib/slack.mjs';
 import { clearUsersCache } from '../netlify/functions/lib/users.mjs';
@@ -61,9 +61,9 @@ test('a key stops at the next call when it is revoked or its person is turned of
 test('contracts: a Slack admin who was removed loses the portal, with the cookie still in date', async () => {
   const store = memoryAdapter(), calls = [];
   await saveUsers(store, person);
-  const handler = createContractsHandler({ env: { ...env, ESTIMATING_URL: 'https://desk.example', ESTIMATING_ACTION_KEY: 'desk-key-sample-1234' }, openStore: async () => store,
+  const handler = createContractsHandler({ env: { ...env, SLACK_SIGNING_SECRET: 'fixture-slack-secret', ESTIMATING_URL: 'https://desk.example', ESTIMATING_ACTION_KEY: 'desk-key-sample-1234' }, openStore: async () => store,
     fetchImpl: async url => { calls.push(url); return Response.json({ files: [] }); } });
-  const cookie = newAdminSession(KEY, person.slackUserId).split(';')[0];
+  const cookie = newAdminSession(slackSigningKey({ SLACK_SIGNING_SECRET: 'fixture-slack-secret' }), person.slackUserId).split(';')[0];
   const ask = () => handler(from('/api/contracts', null, { origin: ORIGIN, cookie }, { action: 'list', jobId: 'AbCdEfGhIjKlMnOp' }));
   assert.equal((await ask()).status, 200);
   await saveUsers(store, { ...person, roles: [] });

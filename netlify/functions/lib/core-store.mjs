@@ -288,14 +288,28 @@ export async function bidsList(sql, args = {}) {
   return { count: bids.length, limit, bids: [...bids] };
 }
 
-export async function syncHealth(sql, args = {}) {
+// Core schedules GHL, Dispatch and Twilio every 30 minutes and Ledger hourly.
+// Allow two missed runs before a source is considered stale.
+const SYNC_MAX_AGE_MS = Object.freeze({ ghl: 90 * 60_000, dispatch: 90 * 60_000, twilio: 90 * 60_000, ledger: 3 * 60 * 60_000 });
+
+export async function syncHealth(sql, args = {}, now) {
   only(args, []);
   const rows = await readOnly(sql, tx => tx`
     select source, last_run_at, last_success_at, last_status, left(last_error, 500) as last_error, consecutive_failures, last_counts
       from core_api.sync_health
      order by source
      limit 50`);
-  return { sources: [...rows], healthy: rows.every(r => r.last_status === 'ok' && !r.consecutive_failures) };
+  now ??= new Date();
+  const present = new Set(rows.map(r => r.source));
+  const missingSources = Object.keys(SYNC_MAX_AGE_MS).filter(source => !present.has(source));
+  const staleSources = rows.filter(r => {
+    if (!Object.hasOwn(SYNC_MAX_AGE_MS, r.source)) return false;
+    const success = r.last_success_at == null ? NaN : new Date(r.last_success_at).getTime();
+    const age = now.getTime() - success;
+    return !Number.isFinite(age) || age < 0 || age > SYNC_MAX_AGE_MS[r.source];
+  }).map(r => r.source);
+  return { sources: [...rows], missingSources, staleSources,
+    healthy: missingSources.length === 0 && staleSources.length === 0 && rows.every(r => r.last_status === 'ok' && !r.consecutive_failures) };
 }
 
 // ---------------- Operating report (Phase 4) ----------------

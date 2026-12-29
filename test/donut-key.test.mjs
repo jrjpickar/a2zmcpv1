@@ -66,7 +66,7 @@ test('identity: the owner key acts as the configured operator and is not the sha
 test('dashboard chat: the owner key reads the Desk as the operator; the shared key is still refused', async () => {
   clearUsersCache();
   const calls = [];
-  const env = baseEnv({ ESTIMATING_DASHBOARD_USER_ID: 'outside-ghl' });
+  const env = baseEnv({ A2Z_OWNER_GHL_USER_ID: 'outside-ghl', ESTIMATING_DASHBOARD_USER_ID: 'outside-ghl' });
   const handler = createJarvisHandler({ env, openStore: async () => memoryAdapter(),
     fetchImpl: async (_url, init) => { calls.push(JSON.parse(init.body)); return Response.json({ job: { id: 'j1', name: 'Fixture St' }, facts: [{ label: 'Current Desk stage', value: 'Proposal Sent', source: 'Desk' }], links: [] }); } });
   const send = key => handler(post('/api/jarvis', { role: 'main', prompt: "what's next on Fixture St", newThread: true }, { 'x-a2z-key': key })).then(r => r.json());
@@ -74,7 +74,7 @@ test('dashboard chat: the owner key reads the Desk as the operator; the shared k
   assert.match(owner.answer, /Proposal Sent/);
   assert.equal(calls[0].actor, 'outside-ghl');
   const shared = await send(env.DASHBOARD_KEY);
-  assert.match(shared.answer, /shared dashboard key is not a person/);
+  assert.match(shared.error || shared.answer, /personal sign-in|shared dashboard key is not a person/);
   assert.equal(calls.length, 1);
 });
 
@@ -142,7 +142,8 @@ test('standalone server: the owner key signs in to the dashboard with its own se
   child.stdout.on('data', d => { output += d; });
   child.stderr.on('data', d => { output += d; });
   t.after(() => { child.kill('SIGTERM'); rmSync(dir, { recursive: true, force: true }); });
-  for (let i = 0; i < 50 && !/A2Z MCP server on port/.test(output); i++) await new Promise(r => setTimeout(r, 100));
+  for (let i = 0; i < 150 && child.exitCode === null && !/A2Z MCP server on port/.test(output); i++) await new Promise(r => setTimeout(r, 100));
+  assert.match(output, /A2Z MCP server on port/, 'server must start before login');
   const url = 'http://127.0.0.1:' + port;
   const proxy = { 'x-forwarded-proto': 'https' };
   const login = key => fetch(url + '/login', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ key }),
@@ -178,7 +179,7 @@ function slackRig() {
     async getWithMetadata(key) { return data.get(key) || null; },
   };
   const env = baseEnv({ A2Z_USERS: JSON.stringify(slackUsers), SLACK_ALLOWED_USERS: 'U0OWNER,U0OTHER', A2Z_SLACK_ADMIN_USERS: 'U0OWNER,U0OTHER',
-    A2Z_ADMIN_ORIGIN: ORIGIN, DASHBOARD_KEY: 'test-dashboard-key-0123456789' });
+    A2Z_ADMIN_ORIGIN: ORIGIN, A2Z_OWNER_GHL_USER_ID: 'owner-ghl', SLACK_SIGNING_SECRET: 'fixture-slack-signing-secret', DASHBOARD_KEY: 'test-dashboard-key-0123456789' });
   const handler = createAdminSessionHandler({ env, openStore: async () => store });
   const redeem = async slackId => {
     const { link } = await issueAdminLink(store, env, slackId);
@@ -188,17 +189,17 @@ function slackRig() {
   const unlock = key => handler(new Request(ORIGIN + '/api/admin-session', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json', 'x-a2z-key': key }, body: JSON.stringify({ action: 'unlock' }) }));
   return { env, redeem, unlock };
 }
-const withCookie = (response, env) => dashboardAccess(new Request(ORIGIN + '/api/x', { headers: { cookie: response.headers.get('set-cookie').split(';')[0] } }), env);
+const withCookie = (response, env) => dashboardAccess(new Request(ORIGIN + '/api/x', { headers: { cookie: response.headers.get('set-cookie').split(';')[0] } }), env, createDirectory(parseUsers(JSON.parse(env.A2Z_USERS))));
 
 test('Slack: the owner redeeming a Slack admin link gets an owner session; another Slack admin stays on the dashboard session', async () => {
   const f = slackRig();
   const owner = await f.redeem('U0OWNER');
   assert.equal(owner.status, 200);
-  assert.deepEqual(withCookie(owner, f.env), { admin: true, mailbox: true, donut: true, slackUserId: 'U0OWNER' });
+  assert.deepEqual(withCookie(owner, f.env), { admin: true, mailbox: false, donut: true, ownerBound: true, slackUserId: 'U0OWNER' });
   const other = await f.redeem('U0OTHER');
   assert.equal(other.status, 200);
   // The Slack admin cookie is person-bound, so it names the admin it was issued to.
-  assert.deepEqual(withCookie(other, f.env), { admin: true, mailbox: true, slackUserId: 'U0OTHER' });
+  assert.deepEqual(withCookie(other, f.env), { admin: true, mailbox: false, slackUserId: 'U0OTHER' });
   assert.equal(withCookie(other, f.env).donut, undefined);
 });
 

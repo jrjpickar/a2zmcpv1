@@ -1,10 +1,11 @@
-import { canOpenApp, loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
+import { canOpenApp, currentAccess, loadDirectory, slackAdmins, slackAllowed } from './users.mjs';
 import { openJarvisStore } from './jarvis-store.mjs';
 import { adminSessionIdentity } from './admin-session.mjs';
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { authorized } from './http.mjs';
 import { guessingBlocked, wrongKey } from './auth-limit.mjs';
 import { hasPersonCookie, personAccess } from './person-session.mjs';
+import { verifiedSlackSender } from './slack-request-capability.mjs';
 
 const lifetimeSeconds = 900;
 const list = value => (value || '').split(',').map(item => item.trim()).filter(Boolean);
@@ -102,16 +103,24 @@ export const donutKey = env => (/^[0-9a-f]{32,128}$/i.test(env?.DONUT_KEY || '')
 
 // Admin sessions for the owner are signed with this derived key, so a dashboard-key session can never pass as the owner and the reverse.
 export const ownerSigningKey = env => (donutKey(env) ? 'donut-session:' + donutKey(env) : null);
+// A dashboard key cannot sign a Slack identity. Slack sessions use a separate derived key.
+export const slackSigningKey = env => env.SLACK_SIGNING_SECRET?.trim()
+  ? createHmac('sha256', env.SLACK_SIGNING_SECRET.trim()).update('a2z-slack-admin-session-v1').digest('hex') : null;
 
 // A Slack admin cookie is person-bound. It stops working once that person is no longer a Slack admin or was offboarded after it was issued.
 const cookieRevoked = (identity, directory, env) => Boolean(identity?.slackUserId && directory &&
   (!slackAdmins(directory, env).includes(identity.slackUserId) || (directory.userBySlack(identity.slackUserId)?.accessRevokedAt || 0) > identity.issuedAt));
 
 // Both the dashboard-key and the owner-key admin cookie, verified. Used to decide whether the directory must be loaded.
-export const adminCookies = (request, env) => ({
-  adminCookie: env.DASHBOARD_KEY?.length >= 24 ? adminSessionIdentity(request, env.DASHBOARD_KEY) : null,
+export const adminCookies = (request, env) => {
+  const dashboard = env.DASHBOARD_KEY?.length >= 24 ? adminSessionIdentity(request, env.DASHBOARD_KEY) : null;
+  const slackKey = slackSigningKey(env);
+  const slack = slackKey ? adminSessionIdentity(request, slackKey) : null;
+  return {
+  adminCookie: dashboard && !dashboard.slackUserId ? dashboard : slack?.slackUserId ? slack : null,
   ownerCookie: ownerSigningKey(env) ? adminSessionIdentity(request, ownerSigningKey(env)) : null,
-});
+  };
+};
 
 // May this Slack-linked admin use mail? With no known person the credential itself decides, and callerMailbox still needs a person's address.
 export function slackMailbox(slackUserId, directory, env) {
@@ -122,24 +131,58 @@ export function slackMailbox(slackUserId, directory, env) {
 export function dashboardAccess(request, env = process.env, directory) {
   if (request.headers.has('x-a2z-session')) return marketplaceSession(request, env, Date.now(), directory);
   const { adminCookie, ownerCookie } = adminCookies(request, env);
-  const cookieSlack = adminCookie?.slackUserId;
   if (cookieRevoked(adminCookie, directory, env) || cookieRevoked(ownerCookie, directory, env)) return null;
   const keyed = authorized(request, env.DASHBOARD_KEY, 'x-a2z-key');
   const owner = donutKey(env);
   if (!adminCookie && !keyed && owner && authorized(request, owner, 'x-a2z-key')) return { admin: true, mailbox: true, donut: true };
   // An owner session opened from Slack is still that person: their own mailbox and their own mailbox permission.
-  if (!adminCookie && !keyed && ownerCookie) return { admin: true, mailbox: slackMailbox(ownerCookie.slackUserId, directory, env), donut: true, ...(ownerCookie.slackUserId ? { slackUserId: ownerCookie.slackUserId } : {}) };
+  if (!adminCookie && !keyed && ownerCookie) {
+    const ownerId = env.A2Z_OWNER_GHL_USER_ID?.trim();
+    const ownerPerson = ownerCookie.slackUserId && directory?.userBySlack(ownerCookie.slackUserId);
+    const ownerBound = !ownerCookie.slackUserId || Boolean(ownerPerson?.ghlUserId === ownerId && ownerId);
+    if (!ownerBound) return null;
+    return { admin: true, mailbox: slackMailbox(ownerCookie.slackUserId, directory, env), donut: true, ownerBound,
+      ...(ownerCookie.slackUserId ? { slackUserId: ownerCookie.slackUserId } : {}) };
+  }
   if (!adminCookie && !keyed) return null;
   // The Slack worker calls JARVIS with the dashboard key and names the sender. Only a keyed call may name one.
   const slackUserId = keyed && request.headers.get('x-a2z-slack-user');
+  if (slackUserId && verifiedSlackSender(request) !== slackUserId) return null;
   if (slackUserId && directory && !slackAllowed(directory, env).includes(slackUserId)) {
     // Maintain legacy read-only behavior for unlinked worker requests, but deny explicitly inactive users.
     if (directory.managed || directory.knownSlack(slackUserId)) return null;
   }
-  const sender = cookieSlack || slackUserId;
+  const verifiedSender = keyed && verifiedSlackSender(request);
+  if (verifiedSender && verifiedSender === slackUserId && directory) {
+    const person = directory.userBySlack(verifiedSender);
+    if (!person) return null;
+    const permissions = currentAccess(person, env);
+    return { admin: slackAdmins(directory, env).includes(verifiedSender), mailbox: permissions.mailbox,
+      slackUserId: verifiedSender };
+  }
+  const sender = adminCookie?.slackUserId || slackUserId;
   return { admin: true, mailbox: slackMailbox(sender, directory, env), ...(/^[UW][A-Z0-9]{2,20}$/.test(sender || '') ? { slackUserId: sender } : {}) };
 }
 
+
+// Private data requires an individually verified session. The shared dashboard
+// key can sign ordinary admin cookies, so those cookies cannot identify a person.
+export function personBoundAccess(request, access, env = process.env) {
+  if (!access) return false;
+  if (access.userId) return true; // Verified HighLevel or personal-key session.
+  if (access.donut) {
+    const owner = env.A2Z_OWNER_GHL_USER_ID?.trim(), operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
+    return Boolean(owner && owner === operator && access.ownerBound !== false &&
+      (!access.slackUserId || access.ownerBound === true));
+  }
+  if (access.slackUserId && verifiedSlackSender(request) === access.slackUserId &&
+      request.headers.get('x-a2z-slack-user') === access.slackUserId) return true;
+  if (request.headers.has('x-a2z-slack-user') || request.headers.has('x-a2z-key') ||
+      request.headers.has('x-a2z-session') || !access.slackUserId) return false;
+  const { adminCookie, ownerCookie } = adminCookies(request, env);
+  return Boolean((adminCookie?.slackUserId && adminCookie.slackUserId === access.slackUserId) ||
+    (ownerCookie?.slackUserId && ownerCookie.slackUserId === access.slackUserId));
+}
 
 // A standalone dashboard credential represents one configured Desk operator.
 // Keep this mapping server-side and separate from Marketplace identity.
@@ -181,6 +224,7 @@ export async function opensAdminMenu(request, access, env = process.env, openSto
   const owner = env.A2Z_OWNER_GHL_USER_ID?.trim();
   if (!owner || access.donut || isOwner(access, env)) return true;
   // A request header that names a Slack user is only a claim by whoever holds the dashboard key. Only a signed admin cookie counts here.
-  if (!access.slackUserId || request.headers.has('x-a2z-slack-user')) return false;
+  if (!access.slackUserId || request.headers.has('x-a2z-slack-user') ||
+      !personBoundAccess(request, access, env)) return false;
   try { return (await accessDirectory(env, openStore)).userBySlack(access.slackUserId)?.ghlUserId === owner; } catch { return false; }
 }

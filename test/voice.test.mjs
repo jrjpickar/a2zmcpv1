@@ -11,7 +11,7 @@ const response = content => Response.json({ choices: [{ message: { content } }] 
 
 function fixture(overrides = {}) {
   const env = {
-    DATA_MODE: 'sample', VOICE_ENABLED: '1', VOICE_ORIGIN: base, DASHBOARD_KEY: 'test-dashboard-key',
+    DATA_MODE: 'sample', VOICE_ENABLED: '1', VOICE_ORIGIN: base, DASHBOARD_KEY: 'test-dashboard-key-0123456789abcdef',
     MCP_KEY: 'test-internal-mcp-key', VOICE_APPROVED_REASONING: 'groq,gemini', GROQ_API_KEY: 'test-groq',
     GEMINI_API_KEY: 'test-gemini', VOICE_GEMINI_MODEL: 'test-model',
     SLACK_SIGNING_SECRET: 'test-slack-signing-secret', VOICE_SLACK_APP_ID: 'A99',
@@ -293,4 +293,59 @@ test('Jose confirms a voice connection check without waiting for the model or re
   assert.equal(result.timings.mcpMs, 0);
   assert.equal(result.timings.reasoningMs, 0);
   assert.equal(f.calls.length, 0);
+});
+
+
+test('dashboard launch targets private HTTPS and its ticket is single-use', async () => {
+  const { default: link } = await import('../netlify/functions/voice-link.mjs');
+  const target = 'https://ops.example.ts.net';
+  const f = fixture({ VOICE_ORIGIN: target });
+  const request = (headers = {}) => new Request('https://dashboard.example/api/voice-link', {
+    method: 'POST', headers: { Origin: 'https://dashboard.example', ...headers },
+  });
+  assert.equal((await link(request(), f.context)).status, 401);
+  const auth = { 'x-a2z-key': f.env.DASHBOARD_KEY };
+  assert.equal((await link(request({ ...auth, Origin: 'https://other.example' }), f.context)).status, 403);
+  const response = await link(request(auth), f.context);
+  assert.equal(response.status, 200);
+  const url = new URL((await response.json()).url);
+  assert.equal(url.origin, target);
+  assert.equal(url.pathname, '/voice.html');
+  assert.ok(!url.href.includes(f.env.DASHBOARD_KEY));
+  const launch = new URLSearchParams(url.hash.slice(1)).get('launch');
+  const start = () => voice(new Request(target + '/api/voice', {
+    method: 'POST', headers: { Origin: target, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'start', launch }),
+  }), f.context);
+  assert.equal((await start()).status, 200);
+  assert.equal((await start()).status, 409);
+  f.env.VOICE_ORIGIN = 'https://public.example';
+  assert.equal((await link(request(auth), f.context)).status, 503);
+});
+
+
+test('HighLevel dashboard launch maintains the caller identity and rejects revoked access', async () => {
+  const { default: link } = await import('../netlify/functions/voice-link.mjs');
+  const { createMarketplaceSession } = await import('../netlify/functions/lib/dashboard-auth.mjs');
+  const target = 'https://ops.example.ts.net';
+  const f = fixture({ VOICE_ORIGIN: target });
+  const { token } = createMarketplaceSession({ userId: 'ghl-user', companyId: 'company', activeLocation: 'location' }, f.env);
+  const response = await link(new Request('https://dashboard.example/api/voice-link', {
+    method: 'POST', headers: { Origin: 'https://dashboard.example', 'x-a2z-session': token },
+  }), f.context);
+  assert.equal(response.status, 200);
+  const launch = new URLSearchParams(new URL((await response.json()).url).hash.slice(1)).get('launch');
+  const start = () => voice(new Request(target + '/api/voice', {
+    method: 'POST', headers: { Origin: target, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'start', launch }),
+  }), f.context);
+  f.env.GHL_MARKETPLACE_ALLOWED_USERS = '';
+  assert.equal((await start()).status, 401);
+  f.env.GHL_MARKETPLACE_ALLOWED_USERS = 'ghl-user';
+  const session = await start();
+  assert.equal(session.status, 200);
+  const { digest } = await import('../netlify/functions/lib/voice/state.mjs');
+  const record = await f.context.store.getWithMetadata('session/' + digest((await session.json()).token));
+  assert.equal(record.data.userId, 'ghl-user');
+  assert.equal(record.data.dashboard, undefined);
 });

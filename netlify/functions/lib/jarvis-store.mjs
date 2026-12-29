@@ -72,10 +72,15 @@ export async function openJarvisStore(env = process.env) {
   return sealedStore(await openRawJarvisStore(env), { store: STORE_NAME, env, where: env.SUPABASE_URL?.trim() || 'blobs' });
 }
 
+export const sharedStoreRequired = env => env.REQUIRE_SHARED_MEMORY === '1' ||
+  (env.NODE_ENV === 'production' && env.DATA_MODE !== 'sample');
+export const sharedStoreConfigured = env => Boolean(env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim());
+
 export async function openRawJarvisStore(env = process.env) {
   const url = env.SUPABASE_URL?.trim();
   const key = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (url && key) return supabaseStore({ url, key });
+  if (url || key || sharedStoreRequired(env)) throw new Error('A2Z JARVIS Supabase storage is required. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
   const { getStore } = await import('@netlify/blobs');
   const store = getStore({ name: STORE_NAME, consistency: 'strong' });
   return {

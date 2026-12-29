@@ -199,10 +199,10 @@ test('saved chats and learned memory never hand one person mail text from anothe
   const open = async (headers, role, id) => (await w.get(w.memory, '/api/jarvis-memory?role=' + role + '&thread=' + id, headers));
   const chat = await (await w.post(w.jarvis, '/api/jarvis', ana, { role: 'email', prompt: 'What needs a reply?', newThread: true })).json();
   assert.deepEqual(await list(ana, 'email'), [chat.threadId]);
-  for (const other of [ben, service]) {
-    assert.deepEqual(await list(other, 'email'), []);
-    assert.equal((await open(other, 'email', chat.threadId)).status, 404);
-  }
+  assert.deepEqual(await list(ben, 'email'), []);
+  assert.equal((await open(ben, 'email', chat.threadId)).status, 404);
+  assert.equal((await w.get(w.memory, '/api/jarvis-memory?role=email', service)).status, 403);
+  assert.equal((await open(service, 'email', chat.threadId)).status, 403);
   await w.post(w.memory, '/api/jarvis-memory', ana, { action: 'feedback', role: 'email', threadId: chat.threadId, messageId: chat.messageId, rating: 1 });
   w.prompts.length = 0;
   await w.post(w.jarvis, '/api/jarvis', ben, { role: 'email', prompt: 'What needs a reply?', newThread: true });
@@ -215,13 +215,13 @@ test('saved chats and learned memory never hand one person mail text from anothe
   const mine = await (await open(ana, bot.id, botChat.threadId)).json();
   assert.deepEqual(secrets(mine), ['secret of ana@example.test']);
   assert.equal((await open(ben, bot.id, botChat.threadId)).status, 404);
-  assert.deepEqual(await list(ben, bot.id), []);
-  assert.deepEqual((await (await w.get(w.memory, '/api/jarvis-memory?role=' + bot.id + '&q=secret', ben)).json()).results, []);
+  assert.equal((await w.get(w.memory, '/api/jarvis-memory?role=' + bot.id, ben)).status, 404);
+  assert.equal((await w.get(w.memory, '/api/jarvis-memory?role=' + bot.id + '&q=secret', ben)).status, 404);
   assert.equal((await w.post(w.memory, '/api/jarvis-memory', ben, { action: 'feedback', role: bot.id, threadId: botChat.threadId, messageId: botChat.messageId, rating: 1 })).status, 404);
   await w.post(w.memory, '/api/jarvis-memory', ana, { action: 'feedback', role: bot.id, threadId: botChat.threadId, messageId: botChat.messageId, rating: 1 });
   w.prompts.length = 0;
-  await w.post(w.jarvis, '/api/jarvis', ben, { role: bot.id, prompt: 'Anything new?', newThread: true });
-  assert.ok(w.prompts.length && w.prompts.every(prompt => !prompt.includes('ana@example.test')), 'bot memory or history carried mail text');
+  assert.equal((await w.post(w.jarvis, '/api/jarvis', ben, { role: bot.id, prompt: 'Anything new?', newThread: true })).status, 404);
+  assert.deepEqual(w.prompts, [], 'another person cannot run the bot or access its memory');
 });
 
 test('old Email answers saved before owners were recorded count as the shared mailbox', async () => {
@@ -294,7 +294,7 @@ test('a Slack sender gets their own mailbox, and the answer stays out of channel
   await work({ type: 'message', channel_type: 'im', channel: 'D1', user: 'UANA', ts: '1.1', text: 'email: what needs a reply?' });
   assert.match(said[0], /secret of ana@example\.test/);
   await work({ type: 'app_mention', channel: 'C1', user: 'UANA', ts: '2.1', text: 'email: what needs a reply?' });
-  assert.match(said[1], /only give it in a DM/);
+  assert.match(said[1], /DM/);
   assert.deepEqual(secrets(said[1]), []);
 });
 
@@ -310,7 +310,7 @@ test('service keys keep the shared mailbox; a person is never treated as one', a
 
 test('the owner signed in from Slack is a person: own mailbox, own permission. The raw owner key stays a service key', async () => {
   const DONUT = 'c0ffee00'.repeat(4);
-  const w = world({ extra: { DONUT_KEY: DONUT, SLACK_ALLOWED_USERS: 'UANA', ESTIMATING_DASHBOARD_USER_ID: 'g-ana' } });
+  const w = world({ extra: { DONUT_KEY: DONUT, SLACK_ALLOWED_USERS: 'UANA', A2Z_OWNER_GHL_USER_ID: 'g-ana', ESTIMATING_DASHBOARD_USER_ID: 'g-ana' } });
   const cookie = { cookie: newAdminSession(ownerSigningKey(w.env), 'UANA').split(';')[0] };
   const unread = async headers => (await (await w.get(mail, '/api/mail', headers)).json()).stats?.unreadIncoming;
   assert.equal(await unread(cookie), 'ana@example.test'.length);

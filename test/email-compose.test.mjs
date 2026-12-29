@@ -210,8 +210,8 @@ test('jose_chat: drafts, revises, then hands the exact draft to the save tool; a
 test('dashboard chat: the same flow, and "save it" writes one draft', async () => {
   const store = memoryAdapter(), { seen, fetchImpl } = world((input, n) => text({ to: 'sam@one.example', body: 'Version ' + n }));
   clearUsersCache();
-  const handler = createJarvisHandler({ env: { ...env, DASHBOARD_KEY: 'test-dashboard-key-0123456789' }, fetchImpl, openStore: async () => store });
-  const say = async (prompt, extra) => (await handler(new Request('https://ops.test/api/jarvis', { method: 'POST', headers: { origin: 'https://ops.test', 'content-type': 'application/json', 'x-a2z-key': 'test-dashboard-key-0123456789' }, body: JSON.stringify({ role: 'main', prompt, ...extra }) }))).json();
+  const handler = createJarvisHandler({ env: { ...env, DONUT_KEY: 'c0ffee00'.repeat(4), A2Z_OWNER_GHL_USER_ID: 'g-dana', ESTIMATING_DASHBOARD_USER_ID: 'g-dana', A2Z_USERS: USERS(['mailbox']) }, fetchImpl, openStore: async () => store });
+  const say = async (prompt, extra) => (await handler(new Request('https://ops.test/api/jarvis', { method: 'POST', headers: { origin: 'https://ops.test', 'content-type': 'application/json', 'x-a2z-key': 'c0ffee00'.repeat(4) }, body: JSON.stringify({ role: 'main', prompt, ...extra }) }))).json();
   const first = await say('Draft an email to sam@one.example about the crew', { newThread: true });
   assert.match(first.answer, /Version 1/, JSON.stringify(first));
   assert.match((await say('make it shorter', { threadId: first.threadId })).answer, /Version 2/);

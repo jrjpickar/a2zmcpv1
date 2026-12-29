@@ -190,7 +190,8 @@ test('prepare refuses the wrong app, version, password and an unprotected or in-
   assert.equal(statSync(t.keyFile).mode & 0o777, 0o600); assert.match(readFileSync(t.keyFile, 'utf8'), /ENCRYPTED PRIVATE KEY/);
   assert.throws(() => keygen(t.keyFile, PASSWORD), /EEXIST/);
   assert.throws(() => keygen(join(t.root, 'k2.pem'), 'short'), /12 characters/);
-  assert.throws(() => keygen('test/k.pem', PASSWORD), /inside a git repository/);
+  mkdirSync(join(t.root, '.git'));
+  assert.throws(() => keygen(join(t.root, 'inside.pem'), PASSWORD), /inside a git repository/);
   const sample = JSON.parse(preview(t.ready(z)).record.payload);
   for (const change of [{ platform: 'linux-x64' }, { appId: 'x' }, { size: 0 }, { build: 1.5 }, { url: 'https://evil.test' }]) assert.throws(() => parsePayload(JSON.stringify({ ...sample, ...change })), RangeError);
   assert.equal(latestRelease([], { platform: 'darwin-x64', channel: 'stable' }), null);

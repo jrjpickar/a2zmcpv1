@@ -11,6 +11,8 @@ import { WebSocketServer } from 'ws';
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
+import { readBoundedBody } from './request-body.mjs';
+import { clientAddress } from './client-address.mjs';
 
 const env = process.env;
 const token = env.MCP_AUTH_TOKEN?.trim() || '';
@@ -24,7 +26,7 @@ if (!env.SUPABASE_SERVICE_ROLE_KEY && env.SUPABASE_KEY) env.SUPABASE_SERVICE_ROL
 const dataDir = env.DATA_DIR || '/data';
 env.A2Z_STORE_DIR ||= join(dataDir, 'operations');
 
-const { openJarvisStore, openRawJarvisStore, STORE_NAME } = await import('../netlify/functions/lib/jarvis-store.mjs');
+const { openJarvisStore, openRawJarvisStore, STORE_NAME, sharedStoreRequired } = await import('../netlify/functions/lib/jarvis-store.mjs');
 const { dataSettings, dataStatus, isLocked, sealedStore } = await import('../netlify/functions/lib/data-seal.mjs');
 const { convertLocalFiles } = await import('../netlify/functions/lib/data-convert.mjs');
 const { OPERATIONS_STORE } = await import('../netlify/functions/lib/store.mjs');
@@ -63,7 +65,7 @@ try {
 } catch (error) { console.error(isLocked(error) ? error.message : 'Local data files could not be checked.'); }
 // Encryption sits outside the outbox, so the queue and the mirror on disk hold only what Supabase would hold.
 const sealed = inner => sealedStore(inner, { store: STORE_NAME, env });
-const localJarvis = supabase ? null : sealed(localKeyedStore(join(dataDir, 'jarvis')));
+const localJarvis = supabase || sharedStoreRequired(env) ? null : sealed(localKeyedStore(join(dataDir, 'jarvis')));
 const sharedJarvis = supabase
   ? sealed(withMemoryOutbox(await openRawJarvisStore(env), localKeyedStore(join(dataDir, 'jarvis-outbox')))) : null;
 let dataLocked = false;
@@ -74,8 +76,11 @@ const checkDataKey = async () => {
 // Without a data key the start does not wait for storage, as before.
 if (dataStatus(env).encryption === 'off') void checkDataKey();
 else await checkDataKey();
-const openStore = async () => sharedJarvis || localJarvis;
-const requiredSharedMemory = env.REQUIRE_SHARED_MEMORY === '1';
+const openStore = async () => {
+  if (!sharedJarvis && !localJarvis) throw new Error('A2Z JARVIS Supabase storage is required.');
+  return sharedJarvis || localJarvis;
+};
+const requiredSharedMemory = sharedStoreRequired(env);
 if (requiredSharedMemory && !sharedJarvis) console.error('Required Supabase memory is unconfigured.');
 
 // Every Netlify function with a path becomes a route. JARVIS handlers get the server's store.
@@ -134,7 +139,7 @@ const sessionAge = 8 * 60 * 60, rememberAge = 30 * 86400;
 const sessionName = '__Host-a2z-session';
 const loginAttempts = new Map();
 function checkLoginLimit(headers, remoteAddress) {
-  const address = headers['x-forwarded-for']?.split(',').at(-1)?.trim() || remoteAddress;
+  const address = clientAddress(remoteAddress, headers, env);
   const now = Date.now();
   const attempt = loginAttempts.get(address);
   if (attempt && attempt.until > now) {
@@ -150,7 +155,7 @@ function checkLoginLimit(headers, remoteAddress) {
 const mcpIngress = new Map();
 let mcpReading = 0;
 function admitMcpIngress(req, res) {
-  const address = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
+  const address = clientAddress(req.socket.remoteAddress, req.headers, env);
   const now = Date.now();
   let entry = mcpIngress.get(address);
   if (!entry || now >= entry.until) {
@@ -268,7 +273,17 @@ async function handle(req, res) {
   if (path === '/api/slack/events' && env.SLACK_APP_TOKEN) return send(res, 404, '');
   const fn = routes[path];
   if (fn) {
-    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readRequestBody(req, bodyLimits[path] || 65536);
+    let body;
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      if (path === '/mcp' || path === '/mcp/jose') {
+        const configured = Number(env.MCP_BODY_TIMEOUT_MS);
+        const timeout = Number.isInteger(configured) && configured > 0 ? Math.min(configured, 30000) : 10000;
+        try { body = await readBoundedBody(req, bodyLimits[path] || 16384, timeout); }
+        catch (error) {
+          return send(res, error.status || 400, JSON.stringify({ error: error.message }), { 'Content-Type': 'application/json', Connection: 'close' });
+        }
+      } else body = await readRequestBody(req, bodyLimits[path] || 65536);
+    }
     if (body === null) return send(res, 413, JSON.stringify({ error: 'Request body exceeds the size limit.' }), { 'Content-Type': 'application/json' });
     url.pathname = path;
     const controller = new AbortController();

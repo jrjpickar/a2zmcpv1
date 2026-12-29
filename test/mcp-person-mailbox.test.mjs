@@ -10,13 +10,14 @@ import { isPersonCaller } from '../netlify/functions/lib/caller-mailbox.mjs';
 
 const base = 'http://127.0.0.1:8888';
 const DASH = 'test-dashboard-key-0123456789';
+const OWNER = 'c0ffee00'.repeat(4);
 const MCP_KEY = 'main-mcp-key-at-least-sixteen';
 const person = (uid, name, ghl, extra = {}) => ({ uid, name, ghlUserId: ghl, slackUserId: null, deskAdmin: false, roles: [], active: true, ...extra });
 const USERS = [person('u_aaaaaaaaaa', 'Admin (sample)', 'g-admin', { roles: ['admin', 'mailbox'] }), person('u_bbbbbbbbbb', 'Rider (sample)', 'g-rider', { roles: ['admin', 'mailbox'] }),
   person('u_cccccccccc', 'Nomail (sample)', 'g-nomail', { roles: ['admin', 'mailbox'] })];
 // GHL users: the sample admins' emails. g-nomail has none.
 const GHL = [{ id: 'g-admin', name: 'Admin', email: 'Admin@Example.test' }, { id: 'g-rider', name: 'Rider', email: 'rider@example.test' }, { id: 'g-nomail', name: 'Nomail' }];
-const env = (extra = {}) => ({ DASHBOARD_KEY: DASH, A2Z_LEGACY_SHARED_KEY: '1', MCP_KEY, DATA_MODE: 'sample', A2Z_USERS: JSON.stringify(USERS),
+const env = (extra = {}) => ({ DONUT_KEY: OWNER, A2Z_OWNER_GHL_USER_ID: 'g-admin', ESTIMATING_DASHBOARD_USER_ID: 'g-admin', DASHBOARD_KEY: DASH, A2Z_LEGACY_SHARED_KEY: '1', MCP_KEY, DATA_MODE: 'sample', A2Z_USERS: JSON.stringify(USERS),
   GHL_PIT_TOKEN: 'ghl-test-token', GHL_LOCATION_ID: 'loc-' + Math.random().toString(36).slice(2), // fresh email cache per test
   MCP_MAIL_TOKEN: 'read-only-token', MCP_MAIL_DRAFT_TOKEN: 'draft-only-token', EMAIL_MCP_API_KEY: 'email-read-key', ...extra });
 
@@ -42,7 +43,7 @@ function services({ echo = true, emailMailbox = null } = {}) {
 
 const setup = () => { clearUsersCache(); const store = memoryAdapter(); return { openStore: async () => store }; };
 const makeKey = async (e, openStore, uid, roles = ['admin']) => (await (await keys(new Request(base + '/api/keys', { method: 'POST',
-  headers: { origin: base, 'content-type': 'application/json', 'x-a2z-key': DASH }, body: JSON.stringify({ action: 'create', uid, roles }) }), { env: e, openStore })).json()).key;
+  headers: { origin: base, 'content-type': 'application/json', 'x-a2z-key': OWNER }, body: JSON.stringify({ action: 'create', uid, roles }) }), { env: e, openStore })).json()).key;
 const rpc = async (e, openStore, token, method, params, fetchImpl) => (await mcp(new Request(base + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + token },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }), { env: e, openStore, fetchImpl, audit: () => {} })).json();
 const call = (e, openStore, token, name, args, fetchImpl) => rpc(e, openStore, token, 'tools/call', { name, arguments: args ?? {} }, fetchImpl);
@@ -185,7 +186,7 @@ test('Mailbox off beats the admin role; a revoked key opens nothing', async () =
   const key = await makeKey(e, openStore, 'u_bbbbbbbbbb');
   assert.equal((await call(e, openStore, key, 'a2z_mail_list', {}, services().fetchImpl)).error.message, 'Unknown tool');
   const on = flip(e, 'u_bbbbbbbbbb', ['admin', 'mailbox', 'brain']);
-  const headers = { origin: base, 'content-type': 'application/json', 'x-a2z-key': DASH };
+  const headers = { origin: base, 'content-type': 'application/json', 'x-a2z-key': OWNER };
   const { keys: list } = await (await keys(new Request(base + '/api/keys', { headers }), { env: on, openStore })).json();
   await keys(new Request(base + '/api/keys', { method: 'POST', headers, body: JSON.stringify({ action: 'revoke', id: list[0].id }) }), { env: on, openStore });
   for (const name of ['a2z_mail_list', 'brain_snapshot', 'whoami']) {
@@ -206,7 +207,7 @@ test('whoami says why mail is off when the switch is on', async () => {
 });
 
 test('an admin turns brain_snapshot on for one person; it is read only and leaves out admin-only parts', async () => {
-  const { openStore } = setup(); const e = flip(env({ DONUT_KEY: 'c0ffee00'.repeat(4), ESTIMATING_DASHBOARD_USER_ID: 'g-admin' }), 'u_bbbbbbbbbb', []);
+  const { openStore } = setup(); const e = flip(env({ DONUT_KEY: 'c0ffee00'.repeat(4), A2Z_OWNER_GHL_USER_ID: 'g-admin', ESTIMATING_DASHBOARD_USER_ID: 'g-admin' }), 'u_bbbbbbbbbb', []);
   const key = await makeKey(e, openStore, 'u_bbbbbbbbbb', ['viewer']);
   const { fetchImpl } = services();
   assert.equal((await call(e, openStore, key, 'brain_snapshot', {}, fetchImpl)).error.message, 'Unknown tool');

@@ -15,6 +15,16 @@ const GHL_ID = /^[\w-]{1,100}$/;
 const ROLE = /^[a-z][a-z0-9-]{0,30}$/;
 const FIELDS = new Set(['uid', 'name', 'ghlUserId', 'slackUserId', 'deskAdmin', 'roles', 'active', 'accessManaged', 'accessRevokedAt', 'deactivatedAt']);
 const TTL = 5000;
+const DIRECTORY_PENDING_MS = 10000;
+const directoryLoads = new WeakMap();
+async function waitForDirectory(entry, now) {
+  let timer;
+  try {
+    return await Promise.race([entry.pending, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('User directory lookup timed out.')), Math.max(1, DIRECTORY_PENDING_MS - (now - entry.started)));
+    })]);
+  } finally { clearTimeout(timer); }
+}
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 
 // May this person open the app and see company numbers? An admin has to grant it: the 'dashboard' role ("Can open the app"), or a
@@ -140,8 +150,13 @@ export async function loadDirectory({ env = process.env, openStore, now = Date.n
   const matches = previous?.signature === signature && previous.hasStore === Boolean(openStore);
   if (matches && previous.until > now && previous.error && strict) throw previous.error;
   if (!fresh && matches && previous.until > now && previous.directory && (!strict || previous.verified)) return previous.directory;
-  if (matches && previous.pending && (!strict || previous.strict)) return previous.pending;
-  const entry = { signature, hasStore: Boolean(openStore), strict, verified: true };
+  if (matches && previous.pending && now - previous.started < DIRECTORY_PENDING_MS && (!strict || previous.strict)) return waitForDirectory(previous, now);
+  let loads = directoryLoads.get(env);
+  if (!loads) { loads = new Set(); directoryLoads.set(env, loads); }
+  if (loads.size >= 2) throw new Error('User directory is unavailable.');
+  const entry = { signature, hasStore: Boolean(openStore), strict, verified: true, started: now };
+  loads.add(entry);
+  caches.set(env, entry);
   entry.pending = (async () => {
     let users = null, managed = false;
     if (openStore) {
@@ -151,19 +166,16 @@ export async function loadDirectory({ env = process.env, openStore, now = Date.n
         if (value !== undefined && value !== null) { users = parseUsers(value); managed = state.managed === true; }
       } catch (error) {
         entry.verified = false;
-        // A short outage may use A2Z_USERS. Locked data may not: the list could let in a person who was turned off.
         if (strict || isLocked(error)) { entry.error = error; entry.until = now + 1000; throw error; }
         console.error(error instanceof RangeError ? 'config:users is invalid. Using A2Z_USERS.' : 'config:users is unavailable. Using A2Z_USERS.');
       }
     }
+    if (caches.get(env) !== entry) throw new Error('User directory lookup expired.');
     entry.directory = createDirectory(users || usersFromEnv(env), users !== null || Boolean(signature), managed);
     entry.until = now + TTL;
     return entry.directory;
-  })();
-  caches.set(env, entry);
-  try { return await entry.pending; }
-  finally { entry.pending = null; }
-
+  })().finally(() => { entry.pending = null; loads.delete(entry); });
+  return waitForDirectory(entry, now);
 }
 
 // Once the directory has users, the shared dashboard key no longer stands in for a person on Desk actions and voice.
@@ -220,7 +232,8 @@ export function resolveActor(access, env, directory = createDirectory()) {
   const deskActor = access?.admin && dashboardId ? dashboardId : null;
   if (deskActor && directory.revokedGhl(deskActor)) return revoked();
   const user = deskActor && directory.userByGhl(deskActor);
-  return user ? mapped(user, deskActor) : legacy(deskActor, deskActor && 'dashboard:' + deskActor, true);
+  return user ? { ...mapped(user, deskActor), shared: true, sharedAllowed: sharedKeyAllowed(directory, env) }
+    : legacy(deskActor, deskActor && 'dashboard:' + deskActor, true);
 }
 
 // What this resolved person may do, in one place. Each flag is the existing per-system rule, not a new tier:

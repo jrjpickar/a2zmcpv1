@@ -10,7 +10,7 @@ import { startSlackSocket } from '../server/slack-socket.mjs';
 test('Slack admin links are DM-only, allowlisted, and single-use', async () => {
   const origin = 'https://ops.a2z.test';
   const env = { DASHBOARD_KEY: 'test-dashboard-key-at-least-24', A2Z_ADMIN_ORIGIN: origin,
-    SLACK_ALLOWED_USERS: 'U123,U456', A2Z_SLACK_ADMIN_USERS: 'U123', SLACK_BOT_TOKEN: 'fixture' };
+    SLACK_ALLOWED_USERS: 'U123,U456', A2Z_SLACK_ADMIN_USERS: 'U123', SLACK_BOT_TOKEN: 'fixture', SLACK_SIGNING_SECRET: 'fixture-slack-secret' };
   const store = memoryAdapter();
   const openStore = async () => store;
   const sent = [];

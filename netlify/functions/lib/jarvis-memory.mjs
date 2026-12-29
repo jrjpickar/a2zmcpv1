@@ -1,3 +1,4 @@
+import { botSettings } from '../../../public/bot-options.mjs';
 // Persistent chat threads and learned memory for the A2Z JARVIS agents.
 // Ported from the LocalCare Props V3 memory layer, plus A2Z additions: shared company memory,
 // playbook versions with automatic rollback, pinned chats, chat search, custom bots and a history budget.
@@ -103,37 +104,23 @@ export const mailOwnerOf = (message, mailBots = []) => message.meta?.mailOwner
 
 export function createMemory(store, userId, { person = null, mailbox = true } = {}) {
   const viewer = mailbox ? person || 'shared' : null;
-  const own = role => (role === 'email' && person ? 'people/' + person + '/' : '');
   const namespace = userId ? 'users/' + createHash('sha256').update(userId).digest('hex') + '/' : '';
+  // All chats, learned rules and custom bots belong to the authenticated person.
+  // Only explicitly shared company facts use the global key.
   const keys = { ...sharedKeys,
-    index: role => (role === 'main' ? namespace : own(role)) + sharedKeys.index(role),
-    thread: (role, id) => (role === 'main' ? namespace : own(role)) + sharedKeys.thread(role, id),
-    memory: role => own(role) + sharedKeys.memory(role),
+    index: role => namespace + sharedKeys.index(role),
+    thread: (role, id) => namespace + sharedKeys.thread(role, id),
+    memory: role => namespace + sharedKeys.memory(role),
+    bots: () => namespace + sharedKeys.bots(),
   };
-  // What a bot that reads mail has learned can hold mail text, so each person has their own, like the Email agent.
   const readsMail = bot => bot.context === 'mail' || bot.hadMail;
-  const mailMemoryKey = async role => (person && role.startsWith('bot-') && (await memory.getBots()).some(bot => bot.id === role && readsMail(bot))
-    ? 'people/' + person + '/' + sharedKeys.memory(role) : keys.memory(role));
-  // Who sees what, once a person is signed in (namespace):
-  //   Jose (main): chats and everything he learned are theirs. A new person starts from the playbook and rules an admin taught,
-  //   without the rated chat text in the old shared copy, because nobody can say whose it was. That copy stays stored.
-  //   Other agents: chats are theirs. Rules and playbooks stay shared, because an admin teaches the agent for everyone,
-  //   but the chat text behind a rating stays with the person who rated (examplesKey).
-  //   Chats from before this rule have no recorded owner. They stay listed for administrators, marked shared.
-  const memoryKey = async role => (role === 'main' ? namespace + sharedKeys.memory(role) : mailMemoryKey(role));
-  const startOf = async role => {
-    if (role !== 'main' || !namespace) return emptyMemory;
-    const taught = await read(store, sharedKeys.memory(role), () => null);
-    if (!taught) return emptyMemory;
-    return () => structuredClone({ ...emptyMemory(), playbook: taught.playbook || [], playbookMeta: { ...emptyMemory().playbookMeta, version: taught.playbookMeta?.version || 0, at: taught.playbookMeta?.at || null },
-      lessons: (taught.lessons || []).filter(item => item.source === 'manual') });
-  };
-  const examplesKey = role => (namespace && role !== 'main' && role !== 'email' ? namespace + 'examples/' + role : null);
+  const memoryKey = async role => keys.memory(role);
+  const startOf = async () => emptyMemory;
+  const examplesKey = () => null;
+  const splitChats = () => false;
+  const mine = keys;
+  const chatKeys = async () => keys;
   const noExamples = () => ({ exemplars: [], disliked: [] });
-  const splitChats = role => Boolean(namespace) && role !== 'main' && role !== 'email';
-  const mine = { index: role => namespace + sharedKeys.index(role), thread: (role, id) => namespace + sharedKeys.thread(role, id) };
-  // The keys that hold this chat: the person's own, or the older shared ones.
-  const chatKeys = async (role, id) => (splitChats(role) && await store.getWithMetadata(mine.thread(role, id), { type: 'json' }) ? mine : keys);
   const memory = {
     async listThreads(role) {
       const list = async key => (await read(store, key, () => ({ threads: [] }))).threads;
@@ -333,7 +320,9 @@ export function createMemory(store, userId, { person = null, mailbox = true } = 
     },
 
     async resetMemory(role) {
-      await store.setJSON(await memoryKey(role), emptyMemory(), {});
+      await update(store, await memoryKey(role), await startOf(role), data => {
+        Object.assign(data, emptyMemory());
+      });
     },
 
     // Shared company memory: facts and rules every agent receives. Separate from per-agent memory.
@@ -370,39 +359,63 @@ export function createMemory(store, userId, { person = null, mailbox = true } = 
       const description = clip(input?.description, limits.botDescription);
       const instructions = clip(input?.instructions, limits.botInstructions);
       const context = input?.context ?? 'none';
+      const settings = botSettings(input, { legacy: true });
       if (!name || !instructions || !botContexts.includes(context)) throw fail('Enter a name, instructions and a valid data source for the bot.', 400);
       let saved;
       await update(store, keys.bots(), () => ({ bots: [] }), data => {
         if (existingId) {
           const bot = data.bots.find(item => item.id === existingId);
           if (!bot) throw fail('Bot not found.', 404);
+          if (bot.deleting) throw fail('Bot deletion is in progress. Retry deletion.', 409);
           if (readsMail(bot) && context !== 'mail') bot.hadMail = true;
-          Object.assign(bot, { name, description, instructions, context, updatedAt: now() });
+          Object.assign(bot, { name, description, instructions, context, ...settings, updatedAt: now() });
           saved = bot;
           return;
         }
-        const id = 'bot-' + slug(name);
-        if (id.length < 6) throw fail('Use a bot name with at least 2 letters or digits.', 400);
-        if (data.bots.some(item => item.id === id)) throw fail('A bot with this name already exists.', 409);
+        const baseId = 'bot-' + slug(name);
+        if (baseId.length < 6) throw fail('Use a bot name with at least 2 letters or digits.', 400);
+        if (data.bots.some(item => item.id === baseId || slug(item.name) === slug(name))) {
+          throw fail('A bot with this name already exists or is being deleted.', 409);
+        }
         if (data.bots.length >= limits.bots) throw fail('Up to ' + limits.bots + ' custom bots. Delete one first.', 409);
-        saved = { id, name, description, instructions, context, createdAt: now() };
+        // Recreated bots must have a different storage role. An older delete may still be running.
+        let id = baseId;
+        if (data.retiredIds?.includes(baseId)) {
+          data.generation = (data.generation || 0) + 1;
+          if (!Number.isSafeInteger(data.generation)) throw fail('Bot generation limit reached.', 409);
+          id = 'bot--' + data.generation.toString(36);
+        }
+        saved = { id, name, description, instructions, context, ...settings, createdAt: now() };
         data.bots.push(saved);
       });
       return saved;
     },
 
     async deleteBot(id) {
-      let found = false;
+      // Keep the tombstone until every cleanup step succeeds. A failed delete can be retried.
       await update(store, keys.bots(), () => ({ bots: [] }), data => {
-        const before = data.bots.length;
-        data.bots = data.bots.filter(item => item.id !== id);
-        found = data.bots.length !== before;
-        if (!found) return false;
+        const bot = data.bots.find(item => item.id === id);
+        if (!bot) throw fail('Bot not found.', 404);
+        if (bot.deleting) return false;
+        bot.deleting = true;
+        if (!id.startsWith('bot--')) {
+          data.retiredIds = [...new Set([...(data.retiredIds || []), id])];
+        }
       });
-      if (!found) throw fail('Bot not found.', 404);
       const threads = await memory.listThreads(id);
-      await Promise.all([...threads.map(entry => store.delete((entry.shared || !splitChats(id) ? keys : mine).thread(id, entry.id))), store.delete(keys.index(id)),
-        ...(splitChats(id) ? [store.delete(mine.index(id)), store.delete(examplesKey(id))] : []), store.delete(await memoryKey(id))]);
+      // Retain the index until all indexed threads and memory have been removed.
+      await Promise.all(threads.map(entry => store.delete((entry.shared || !splitChats(id) ? keys : mine).thread(id, entry.id))));
+      await store.delete(await memoryKey(id));
+      await store.delete(keys.index(id));
+      if (splitChats(id)) {
+        await store.delete(mine.index(id));
+        await store.delete(examplesKey(id));
+      }
+      await update(store, keys.bots(), () => ({ bots: [] }), data => {
+        const bot = data.bots.find(item => item.id === id && item.deleting);
+        if (!bot) return false;
+        data.bots = data.bots.filter(item => item !== bot);
+      });
     },
 
     // Rates an assistant message. Positive replies become retrievable examples,

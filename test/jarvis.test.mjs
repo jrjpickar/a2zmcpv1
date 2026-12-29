@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 import { createJarvisHandler } from '../netlify/functions/jarvis.mjs';
 import { createMemory, historyFor, memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { routeIntent } from '../netlify/functions/lib/jarvis-agents.mjs';
-import { env, fakeGroq, plan, post } from './jarvis-helpers.mjs';
+import { createMarketplaceSession } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { env as baseEnv, fakeGroq, plan, post } from './jarvis-helpers.mjs';
 
 const report = { range: { from: '2026-11-01', to: '2026-11-18' }, funnel: { leads: 18, proposals: 7, wins: 4 } };
 const mailbox = { syncedAt: '2026-11-18T16:00:00Z', stats: { unreadIncoming: 3 }, messages: [{ subject: 'Bid invitation', receivedAt: '2026-11-18T15:00:00Z', text: 'Due Friday' }] };
 const noStore = () => { throw new Error('storage must not be opened'); };
-const call = (run, body, headers) => run(post('/api/jarvis', body, headers));
+const env = { ...baseEnv, GHL_APP_SHARED_SECRET: 'fixture', GHL_SESSION_SECRET: 's'.repeat(32),
+  GHL_MARKETPLACE_COMPANY_ID: 'company', GHL_LOCATION_ID: 'location', GHL_MARKETPLACE_ALLOWED_USERS: 'ghl-fixture',
+  GHL_MARKETPLACE_ADMIN_USERS: 'ghl-fixture', GHL_MARKETPLACE_MAIL_USERS: 'ghl-fixture' };
+const session = createMarketplaceSession({ userId: 'ghl-fixture', companyId: 'company', activeLocation: 'location' }, env).token;
+const personal = { 'x-a2z-key': '', 'x-a2z-session': session };
+const call = (run, body, headers) => run(post('/api/jarvis', body,
+  headers ?? ((body.newThread || body.threadId || body.role.startsWith('bot-') ||
+    body.prompt === 'Ask bid coach for help') ? personal : undefined)));
 
 test('JARVIS rejects missing key, foreign origin, wrong content type, bad role and GET', async () => {
   const run = createJarvisHandler({ env, fetchImpl: fakeGroq('x').fetchImpl, readSystems: async () => report, openStore: noStore });
@@ -70,7 +78,7 @@ test('main delegates by keyword without a classifier call, and uses the classifi
 
 test('Development returns a validated plan only when automatic QC approves, and QC never sees the builder playbook', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   await memory.addLesson('build', 'Always name views with a _v suffix');
   await memory.addShared('Labor rate is 65 dollars per hour');
   for (const approved of [true, false]) {
@@ -127,7 +135,7 @@ test('chat mode saves the thread, injects the last turns as messages, lessons, e
   assert.equal(all.shared, true);
 
   // Rate the first reply helpful so it becomes an approved example.
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   await memory.feedback('systems', first.threadId, first.messageId, 1);
 
   await call(run, { role: 'systems', prompt: 'And how are wins compared to last month?', threadId: first.threadId });
@@ -143,7 +151,11 @@ test('chat mode saves the thread, injects the last turns as messages, lessons, e
 
   // Shared memory reaches every agent, including email.
   const mail = fakeGroq('ok');
-  await call(createJarvisHandler({ env, fetchImpl: mail.fetchImpl, readMail: async () => mailbox, openStore: async () => store }), { role: 'email', prompt: 'Summarize', newThread: true });
+  const fetchMail = (url, init) => String(url).startsWith('https://services.leadconnectorhq.com/users/')
+    ? Promise.resolve(Response.json({ users: [{ id: 'ghl-fixture', email: 'fixture@example.test' }] }))
+    : mail.fetchImpl(url, init);
+  await call(createJarvisHandler({ env: { ...env, GHL_PIT_TOKEN: 'fixture' }, fetchImpl: fetchMail,
+    readMail: async () => mailbox, openStore: async () => store }), { role: 'email', prompt: 'Summarize', newThread: true });
   assert.match(mail.calls[0].messages[0].content, /crews are 6 laborers/);
 
   const thread = await memory.getThread('systems', first.threadId);
@@ -162,7 +174,7 @@ test('history is trimmed by the character budget as well as the turn count', () 
 test('storage failure returns 503 in chat mode while stateless calls still work', async () => {
   const groq = fakeGroq('ok');
   const run = createJarvisHandler({ env, fetchImpl: groq.fetchImpl, readSystems: async () => report, openStore: async () => { throw new Error('down'); } });
-  assert.equal((await call(run, { role: 'systems', prompt: 'x', newThread: true })).status, 503);
+  assert.equal((await call(run, { role: 'systems', prompt: 'x', newThread: true })).status, 503, 'directory verification fails closed');
   assert.equal((await call(run, { role: 'bot-estimator', prompt: 'x' })).status, 503);
   assert.equal((await call(run, { role: 'systems', prompt: 'x' })).status, 200);
 });
@@ -170,7 +182,7 @@ test('storage failure returns 503 in chat mode while stateless calls still work'
 test('/execute validates a plan in chat without a Groq call', async () => {
   const store = memoryAdapter();
   const groq = fakeGroq('unused');
-  const run = createJarvisHandler({ env: { DASHBOARD_KEY: env.DASHBOARD_KEY }, fetchImpl: groq.fetchImpl, openStore: async () => store });
+  const run = createJarvisHandler({ env, fetchImpl: groq.fetchImpl, openStore: async () => store });
   const data = await (await call(run, { role: 'main', prompt: '/execute ' + JSON.stringify({ ...plan, report: { dials: 1 } }), newThread: true })).json();
   assert.equal(data.validation.ok, true);
   assert.match(data.validation.warnings[0], /report field was ignored/);
@@ -180,12 +192,12 @@ test('/execute validates a plan in chat without a Groq call', async () => {
   assert.equal(bad.validation.ok, false);
   assert.equal(bad.planHash, undefined);
   assert.equal(groq.calls.length, 0);
-  assert.equal((await createMemory(store).getMemory('main')).stats.runs, 0, 'validation is not counted as an agent run');
+  assert.equal((await createMemory(store, 'ghl-fixture').getMemory('main')).stats.runs, 0, 'validation is not counted as an agent run');
 });
 
 test('custom bots run with their own instructions and selected data', async () => {
   const store = memoryAdapter();
-  const memory = createMemory(store);
+  const memory = createMemory(store, 'ghl-fixture');
   const bot = await memory.saveBot({ name: 'Bid Coach', description: 'Bid strategy', instructions: 'Coach the estimator on bid strategy.', context: 'metrics' });
   assert.equal(bot.id, 'bot-bid-coach');
   const groq = fakeGroq('Bid tighter.');

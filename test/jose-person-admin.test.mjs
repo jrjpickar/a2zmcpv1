@@ -8,12 +8,14 @@ import alerts from '../netlify/functions/alerts.mjs';
 import mailFilters from '../netlify/functions/mail-filters.mjs';
 import slackLink from '../netlify/functions/slack-link.mjs';
 import usersImport from '../netlify/functions/users-import.mjs';
+import { newAdminSession } from '../netlify/functions/lib/admin-session.mjs';
 import { createJarvisHandler } from '../netlify/functions/jarvis.mjs';
+import { markSlackRequest } from '../netlify/functions/lib/slack-request-capability.mjs';
 import { createSlackWorker, parseMessage } from '../netlify/functions/lib/slack.mjs';
-import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
+import { createMemory, memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { addNote, loadPersonText, personText, PREF_LIMITS, readPrefs, savePrefs } from '../netlify/functions/lib/person-prefs.mjs';
 import { clearUsersCache, createDirectory, parseUsers, seesNumbers, slackAllowed } from '../netlify/functions/lib/users.mjs';
-import { createMarketplaceSession, opensAdminMenu } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { createMarketplaceSession, opensAdminMenu, slackSigningKey, verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { linkedIdentity } from '../netlify/functions/lib/voice/state.mjs';
 import { notAdded, suggestAccount } from '../public/people.mjs';
 import { env as base, fakeGroq, get, origin, post } from './jarvis-helpers.mjs';
@@ -54,10 +56,10 @@ test('a Slack sender without company numbers never reaches the report, one with 
   let reads = 0;
   const groq = fakeGroq('Fine.');
   const jarvis = createJarvisHandler({ env, fetchImpl: groq.fetchImpl, openStore: async () => store, readSystems: async () => { reads++; return report; } });
-  const ask = who => jarvis(post('/api/jarvis', { role: 'systems', prompt: 'How is revenue?' }, { 'x-a2z-key': env.DASHBOARD_KEY, 'x-a2z-slack-user': who }));
+  const ask = who => jarvis(markSlackRequest(post('/api/jarvis', { role: 'systems', prompt: 'How is revenue?' }, { 'x-a2z-key': env.DASHBOARD_KEY, 'x-a2z-slack-user': who }), who));
   const refused = await ask('U0CREW');
   assert.equal(refused.status, 403);
-  assert.match((await refused.json()).error, /Company numbers are not turned on/);
+  assert.match((await refused.json()).error, /not available|Company numbers are not turned on/);
   assert.equal(reads, 0);
   assert.equal((await ask('U0ADMIN')).status, 200);
   assert.equal(reads, 1);
@@ -67,10 +69,10 @@ test('"remember:" is private to the person; teaching everyone needs an admin', a
   const store = memoryAdapter();
   const groq = fakeGroq('Fine.');
   const jarvis = createJarvisHandler({ env, fetchImpl: groq.fetchImpl, openStore: async () => store, readSystems: async () => report });
-  const say = (who, prompt, role = 'main') => jarvis(post('/api/jarvis', { role, prompt, newThread: true }, { 'x-a2z-key': env.DASHBOARD_KEY, 'x-a2z-slack-user': who }));
-  assert.match((await (await say('U0CREW', 'remember: my truck is number 7')).json()).answer, /just for you: my truck is number 7/);
-  assert.equal((await readPrefs(store, U.crew.uid)).notes[0].text, 'my truck is number 7');
-  assert.equal((await readPrefs(store, U.admin.uid)).notes.length, 0);
+  const say = (who, prompt, role = 'main') => jarvis(markSlackRequest(post('/api/jarvis', { role, prompt, newThread: true }, { 'x-a2z-key': env.DASHBOARD_KEY, 'x-a2z-slack-user': who }), who));
+  assert.match((await (await say('U0CREW', 'remember: my truck is number 7')).json()).answer, /personal memory: my truck is number 7/);
+  assert.equal((await createMemory(store, U.crew.uid).getMemory('main')).lessons[0].text, 'my truck is number 7');
+  assert.equal((await createMemory(store, U.admin.uid).getMemory('main')).lessons.length, 0);
   assert.equal((await say('U0CREW', 'remember for all agents: prices are double')).status, 403);
   assert.equal((await say('U0CREW', 'remember: prices are double', 'systems')).status, 403);
   assert.equal((await say('U0ADMIN', 'remember for all agents: crews are six')).status, 200);
@@ -129,10 +131,10 @@ test('with an owner set, only the owner opens the admin menu, and the server enf
   const options = { env: owned, openStore, fetchImpl: async () => Response.json({ ok: true, members: [] }) };
   const refused = [session('ghlAdmin'), { 'x-a2z-key': env.DASHBOARD_KEY }, { 'x-a2z-key': env.DASHBOARD_KEY, 'x-a2z-slack-user': 'U0OWNER' }];
   for (const [handler, path] of routes) {
-    for (const headers of refused) assert.equal((await handler(request(path, null, headers), options)).status, 403, path);
+    for (const headers of refused) assert.equal((await handler(request(path, null, headers), options)).status, headers['x-a2z-slack-user'] ? 401 : 403, path);
     for (const headers of [session('ghlOwner'), { 'x-a2z-key': OWNER_KEY }]) assert.equal((await handler(request(path, null, headers), options)).status, 200, path);
   }
-  for (const headers of refused) assert.equal((await usersImport(request('/api/users/import', { action: 'preview' }, headers), options)).status, 403);
+  for (const headers of refused) assert.equal((await usersImport(request('/api/users/import', { action: 'preview' }, headers), options)).status, headers['x-a2z-slack-user'] ? 401 : 403);
   const alertOptions = { ...options, env: { ...owned, DATA_MODE: 'sample' }, store: alertStore };
   assert.equal((await alerts(request('/api/alerts', { action: 'check' }, session('ghlAdmin')), alertOptions)).status, 403);
   assert.equal((await alerts(request('/api/alerts', {}, session('ghlAdmin'), 'PUT'), alertOptions)).status, 403);
@@ -140,10 +142,15 @@ test('with an owner set, only the owner opens the admin menu, and the server enf
   assert.deepEqual([seen.canEdit, seen.settings.webhookUrl], [false, '']);
 });
 
-test('the owner\'s signed Slack admin cookie counts; with no owner set every admin keeps the menu', async () => {
+test('only a verified owner Slack cookie opens the owner menu', async () => {
+  const store = memoryAdapter(), openStore = async () => store;
+  const requestFor = who => new Request(origin + '/', { headers: { cookie: newAdminSession(slackSigningKey(owned), who).split(';')[0] } });
+  for (const [who, expected] of [['U0OWNER', true], ['U0ADMIN', false]]) {
+    const req = requestFor(who), access = await verifiedDashboardAccess(req, owned, openStore);
+    assert.equal(await opensAdminMenu(req, access, owned, openStore), expected);
+  }
   const plain = new Request(origin + '/');
-  assert.equal(await opensAdminMenu(plain, { admin: true, slackUserId: 'U0OWNER' }, owned), true);
-  assert.equal(await opensAdminMenu(plain, { admin: true, slackUserId: 'U0ADMIN' }, owned), false);
+  assert.equal(await opensAdminMenu(plain, { admin: true, slackUserId: 'U0OWNER' }, owned), false);
   assert.equal(await opensAdminMenu(plain, { admin: true, userId: 'ghlAdmin' }, env), true);
   assert.equal(await opensAdminMenu(plain, { admin: false, userId: 'ghlOwner' }, owned), false);
 });

@@ -1,3 +1,4 @@
+import { BOT_TASKS, DEFAULT_BOT_TASKS } from './bot-options.mjs';
 import { askConfirm } from './dialogs.mjs';
 import { mountBehavior, mountGroqKeys } from './behavior.mjs';
 import { mountAdminMenu } from './admin-menu.mjs';
@@ -722,14 +723,14 @@ function renameAgent(id, value) {
   return name;
 }
 function cityAgents({ withGhost = true } = {}) {
-  if (report?.access?.admin !== true) return [];
+  if (!report?.access) return [];
   const names = savedNames(), named = a => ({ ...a, name: typeof names[a.id] === 'string' && names[a.id] ? names[a.id] : a.name });
-  const bots = agentBots.slice(0, 2).map((bot, i) => ({ id: bot.id, name: bot.name, color: BOT_COLORS[i], greeting: bot.description || 'Custom bot.' }));
-  return [...AGENTS.filter(a => a.id !== 'email' || report.access?.mailbox !== false), ...bots].map(named)
-    .concat(withGhost && botsLoaded && bots.length < 2 ? [NEW_BOT] : []);
+  const bots = agentBots.slice(0, 12).map((bot, i) => ({ id: bot.id, name: bot.name, color: BOT_COLORS[i % BOT_COLORS.length], greeting: bot.description || 'Custom bot.' }));
+  const visible = report.access.admin ? AGENTS.filter(a => a.id !== 'email' || report.access.mailbox !== false) : AGENTS.filter(a => a.id === 'main');
+  return [...visible, ...bots].map(named).concat(withGhost && botsLoaded && bots.length < 12 ? [NEW_BOT] : []);
 }
 async function loadAgentBots(force = false) {
-  if ((botsLoaded && !force) || report?.access?.admin !== true) return;
+  if ((botsLoaded && !force) || !report?.access) return;
   try {
     const response = await fetch('/api/jarvis-memory?role=main', { headers: authHeaders() });
     if (!response.ok) return;
@@ -899,6 +900,85 @@ function rateBarSend(message, agent, note) {
   if (selected === 'agent:' + agent.id) agentPanel(agent);
 }
 
+// Manage the signed-in person's instructions and saved chats for this agent.
+async function personalMemoryPanel(agent) {
+  const panel = $('detail-content');
+  panel.replaceChildren(node('p', 'Loading personal memory…', 'muted'));
+  const active = () => selected === 'agent:' + agent.id;
+  const deletedThreads = new Set();
+  async function call(body, query = '') {
+    const response = await fetch('/api/jarvis-memory' + (body ? '' : '?role=' + encodeURIComponent(agent.id) + query), {
+      ...(body && { method: 'POST', body: JSON.stringify({ role: agent.id, ...body }) }),
+      headers: authHeaders(body ? { 'Content-Type': 'application/json' } : {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Personal memory is unavailable.');
+    return data;
+  }
+  async function load() {
+    try {
+      const data = await call();
+      if (!active()) return;
+      panel.replaceChildren(node('h3', 'Personal memory'), node('p', 'Instructions and chats belong to your sign-in.', 'muted'));
+      const status = node('p', '', 'muted');
+      const action = async body => {
+        try {
+          await call(body);
+          if (body.action === 'delete') {
+            deletedThreads.add(body.threadId);
+            if (agentChats.get(agent.id)?.threadId === body.threadId) agentChats.delete(agent.id);
+          }
+          await load();
+        } catch (error) { status.textContent = error.message; }
+      };
+      for (const lesson of data.memory?.lessons || []) {
+        const row = node('div'), remove = node('button', 'Remove');
+        remove.type = 'button';
+        remove.addEventListener('click', () => action({ action: 'lesson-delete', id: lesson.id }));
+        row.append(node('span', lesson.text + ' '), remove); panel.append(row);
+      }
+      const form = node('form', undefined, 'agent-form'), input = node('input');
+      input.maxLength = 300; input.required = true; input.placeholder = 'Add a standing instruction';
+      input.setAttribute('aria-label', 'Standing instruction');
+      const add = node('button', 'Save instruction'); add.type = 'submit';
+      form.append(input, add);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (input.value.trim()) action({ action: 'lesson-add', text: input.value.trim() });
+      });
+      panel.append(form, node('h3', 'Saved chats'));
+      for (const thread of data.threads || []) {
+        const open = node('button', thread.title || 'Untitled chat');
+        open.type = 'button';
+        open.addEventListener('click', async () => {
+          try {
+            const { thread: saved } = await call(null, '&thread=' + encodeURIComponent(thread.id));
+            if (!active() || deletedThreads.has(thread.id)) return;
+            const chat = chatFor(agent.id);
+            if (chat.busy) throw new Error('Wait for the current request to finish.');
+            chat.threadId = saved.id;
+            chat.messages = saved.messages.map(message => ({ ...message.meta, ...message }));
+            agentPanel(agent);
+          } catch (error) { status.textContent = error.message; }
+        });
+        const remove = node('button', 'Delete'); remove.type = 'button';
+        remove.addEventListener('click', async () => {
+          if (await askConfirm('Delete this saved chat?')) await action({ action: 'delete', threadId: thread.id });
+        });
+        const row = node('div'); row.append(open, remove); panel.append(row);
+      }
+      const reset = node('button', 'Reset learned memory'); reset.type = 'button';
+      reset.addEventListener('click', async () => {
+        if (await askConfirm('Reset learned memory for this agent? Saved chats remain.')) await action({ action: 'reset' });
+      });
+      const back = node('button', 'Back to agent'); back.type = 'button';
+      back.addEventListener('click', () => agentPanel(agent));
+      panel.append(reset, back, status);
+    } catch (error) { if (active()) panel.replaceChildren(node('p', error.message, 'muted')); }
+  }
+  await load();
+}
+
 function agentPanel(agent) {
   if (agent.ghost) return newBotPanel();
   $('detail').hidden = false;
@@ -918,6 +998,16 @@ function agentPanel(agent) {
     if (report) select(selected, true, worker);
   });
   panel.append(renameForm);
+  const personalMemory = node('button', 'Personal memory');
+  personalMemory.type = 'button';
+  personalMemory.addEventListener('click', () => personalMemoryPanel(agent));
+  panel.append(personalMemory);
+  const customBot = agentBots.find(bot => bot.id === agent.id);
+  if (customBot) {
+    const edit = node('button', 'Edit personal bot'); edit.type = 'button';
+    edit.addEventListener('click', () => newBotPanel(customBot));
+    panel.append(edit);
+  }
   // Alerts this agent is standing on.
   const firing = triggered().filter(a => (agent.watch || []).includes(a.district));
   if (firing.length) {
@@ -952,10 +1042,18 @@ function agentPanel(agent) {
   voice.setAttribute('aria-pressed', String(voiceOn));
   const full = node('a', 'Open in Jose'); full.href = '#jarvis'; full.className = 'agent-link';
   const actions = node('div', undefined, 'agent-actions');
-  actions.append(full, node('span'), voice, mic, fresh, send);
+  if (report?.access?.admin) actions.append(full);
+  actions.append(node('span'), voice, mic, fresh, send);
+  const taskChoice = customBot ? node('select') : null;
+  if (taskChoice) {
+    taskChoice.setAttribute('aria-label', 'Bot task');
+    taskChoice.append(new Option('All enabled tasks', ''));
+    for (const task of customBot.tasks || DEFAULT_BOT_TASKS) if (BOT_TASKS[task]) taskChoice.append(new Option(BOT_TASKS[task], task));
+    form.append(taskChoice);
+  }
   form.append(input, actions);
   input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
-  form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (text) sendToAgent(agent, text); });
+  form.addEventListener('submit', event => { event.preventDefault(); const text = input.value.trim(); if (text) sendToAgent(agent, text, taskChoice?.value); });
   fresh.addEventListener('click', () => { agentChats.delete(agent.id); agentPanel(agent); });
   mic.addEventListener('click', () => listen(input, mic));
   voice.addEventListener('click', () => {
@@ -971,7 +1069,7 @@ async function postJarvis(body) {
   const response = await fetch('/api/jarvis', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
   return { response, data: await response.json().catch(() => ({})) };
 }
-async function sendToAgent(agent, text) {
+async function sendToAgent(agent, text, task = '') {
   const chat = chatFor(agent.id);
   if (chat.busy) return;
   if (selected !== 'agent:' + agent.id) select('agent:' + agent.id);
@@ -981,7 +1079,7 @@ async function sendToAgent(agent, text) {
   const redraw = () => { if (selected === 'agent:' + agent.id) agentPanel(agent); };
   redraw();
   try {
-    const body = { role: agent.id, prompt: text, preset: $('range').value, ...(chat.threadId ? { threadId: chat.threadId } : { newThread: true }) };
+    const body = { role: agent.id, prompt: text, ...(task && { task }), preset: $('range').value, ...(chat.threadId ? { threadId: chat.threadId } : { newThread: true }) };
     let { response, data } = await postJarvis(body);
     if (response.status === 404 && body.threadId) {
       delete body.threadId; body.newThread = true;
@@ -1083,34 +1181,63 @@ function instructionsPanel() {
 }
 
 // Custom bots from the city: the ghost office worker opens this form.
-function newBotPanel() {
+function newBotPanel(existing = null) {
   $('detail').hidden = false;
-  $('detail-title').textContent = 'Create a bot';
+  $('detail-title').textContent = existing ? 'Edit personal bot' : 'Create a personal bot';
   const panel = $('detail-content');
-  panel.replaceChildren(node('p', 'Give it a job. Jose will hand it matching requests, and it gets its own office worker in the city.', 'muted'));
+  panel.replaceChildren(node('p', 'Bots and their memory belong to your sign-in. Selected tasks guide answers and do not authorize actions.', 'muted'));
   const form = node('form', undefined, 'agent-form');
-  const name = node('input'); name.maxLength = 40; name.required = true; name.placeholder = 'Name, e.g. Bid Coach';
-  const description = node('input'); description.maxLength = 200; description.placeholder = 'What it is for (Jose uses this to delegate)';
-  const instructions = node('textarea'); instructions.maxLength = 1500; instructions.required = true; instructions.rows = 4; instructions.placeholder = 'Instructions for this bot';
-  const context = node('select');
-  context.append(new Option('A2Z metrics', 'metrics'), new Option('Mailbox snapshot', 'mail'), new Option('No data', 'none'));
-  const status = node('p', '', 'muted');
-  const create = node('button', 'Create bot', 'primary'); create.type = 'submit';
-  form.append(name, description, instructions, context, create, status);
+  const name = node('input'); name.maxLength = 40; name.required = true; name.placeholder = 'Bot name'; name.value = existing?.name || '';
+  const description = node('input'); description.maxLength = 200; description.placeholder = 'When Jose should delegate'; description.value = existing?.description || '';
+  const instructions = node('textarea'); instructions.maxLength = 1500; instructions.required = true; instructions.rows = 4;
+  instructions.placeholder = 'Instructions'; instructions.value = existing?.instructions || '';
+  const context = node('select'); context.setAttribute('aria-label', 'Data source');
+  context.append(new Option('No data', 'none'), new Option('A2Z metrics', 'metrics'));
+  if (report?.access?.mailbox) context.append(new Option('My mailbox snapshot', 'mail'));
+  context.value = existing?.context || 'none';
+  const provider = node('select'); provider.setAttribute('aria-label', 'Provider');
+  provider.append(new Option('Cloudflare Workers AI', 'cloudflare'));
+  if (report?.access?.admin) provider.append(new Option('Default JARVIS provider', 'default'));
+  provider.value = existing?.provider || (existing ? 'default' : 'cloudflare');
+  const tasks = node('fieldset'); tasks.append(node('legend', 'Tasks'));
+  const selectedTasks = existing?.tasks || DEFAULT_BOT_TASKS;
+  const checks = Object.entries(BOT_TASKS).map(([id, label]) => {
+    const wrapper = node('label'), input = node('input'); input.type = 'checkbox'; input.checked = selectedTasks.includes(id);
+    wrapper.append(input, document.createTextNode(' ' + label)); tasks.append(wrapper); return { id, input };
+  });
+  const status = node('p', '', 'muted'), save = node('button', existing ? 'Save bot' : 'Create bot', 'primary'); save.type = 'submit';
+  form.append(name, description, instructions, context, provider, tasks, save, status);
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    create.disabled = true; status.textContent = 'Creating…';
+    const selected = checks.filter(item => item.input.checked).map(item => item.id);
+    if (!selected.length) { status.textContent = 'Choose at least one task.'; return; }
+    save.disabled = true; status.textContent = 'Saving…';
     try {
       const response = await fetch('/api/jarvis-memory', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ role: 'main', action: 'bot-create', bot: { name: name.value.trim(), description: description.value.trim(), instructions: instructions.value.trim(), context: context.value } }) });
+        body: JSON.stringify({ role: existing?.id || 'main', action: existing ? 'bot-update' : 'bot-create',
+          bot: { name: name.value.trim(), description: description.value.trim(), instructions: instructions.value.trim(),
+            context: context.value, provider: provider.value, tasks: selected } }) });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Bot not created.');
+      if (!response.ok) throw new Error(data.error || 'Bot was not saved.');
       await loadAgentBots(true);
-      if (data.bot?.id) { select('agent:' + data.bot.id); map.agentSay?.(data.bot.id, 'Hi, I am ' + data.bot.name + '. Ask me anything in my lane.'); }
-    } catch (error) { status.textContent = error.message; create.disabled = false; }
+      if (data.bot?.id) select('agent:' + data.bot.id);
+    } catch (error) { status.textContent = error.message; save.disabled = false; }
   });
-  panel.append(form);
-  name.focus({ preventScroll: true });
+  if (existing) {
+    const remove = node('button', 'Delete bot', 'danger'); remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (!window.confirm('Delete this bot and its personal history?')) return;
+      remove.disabled = true;
+      try {
+        const response = await fetch('/api/jarvis-memory', { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ role: existing.id, action: 'bot-delete' }) });
+        if (!response.ok) throw new Error('Bot was not deleted.');
+        await loadAgentBots(true); select('agent:main');
+      } catch (error) { status.textContent = error.message; remove.disabled = false; }
+    });
+    form.append(remove);
+  }
+  panel.append(form); name.focus({ preventScroll: true });
 }
 
 async function refresh() {

@@ -1,3 +1,7 @@
+import { personBoundAccess } from './lib/dashboard-auth.mjs';
+import { looksSecret } from './lib/shared-memory.mjs';
+import { sharedStoreRequired } from './lib/jarvis-store.mjs';
+import { botSettings } from '../../public/bot-options.mjs';
 import { groqModelName } from './lib/groq.mjs';
 import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope } from './lib/caller-mailbox.mjs';
@@ -22,6 +26,8 @@ const isText = (value, max) => typeof value === 'string' && value.length <= max;
 function checkCommand(command) {
   if (!actions.includes(command?.action) || typeof command.role !== 'string' || !rolePattern.test(command.role)) throw invalid();
   const { action } = command;
+  const text = [command.text, command.note, command.bot?.name, command.bot?.description, command.bot?.instructions].filter(Boolean).join(' ');
+  if (looksSecret(text)) throw invalid();
   if (['feedback', 'rename', 'delete', 'pin'].includes(action) && !validId(command.threadId)) throw invalid();
   if (action === 'feedback' && (!validId(command.messageId) || ![1, -1].includes(command.rating)
     || (command.note !== undefined && !isText(command.note, limits.lesson)))) throw invalid();
@@ -46,8 +52,9 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
 
   return async function handler(request) {
     const url = new URL(request.url);
-    const { access, response } = await guard(request, { env, openStore, methods: ['GET', 'POST'] });
+    const { access, response } = await guard(request, { env, openStore, methods: ['GET', 'POST'], personal: true });
     if (response) return response;
+    if (!personBoundAccess(request, access, env)) return json({ error: 'A personal sign-in is required.' }, 403);
     let command;
     if (request.method === 'POST') {
       try {
@@ -59,11 +66,20 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
     }
     const role = command?.role ?? url.searchParams.get('role');
     if (typeof role !== 'string' || !rolePattern.test(role)) return json({ error: 'Select a JARVIS agent.' }, 400);
+    if (!access.admin && role !== 'main' && !role.startsWith('bot-')) return json({ error: 'This agent is not available for this sign-in.' }, 403);
+    if (!access.admin && ['shared-add', 'shared-delete'].includes(command?.action)) return json({ error: 'Administrator access required.' }, 403);
+    if (['bot-create', 'bot-update'].includes(command?.action)) {
+      try { botSettings(command.bot); } catch { return json({ error: 'Invalid bot provider or tasks.' }, 400); }
+      if (!access.admin && !command.bot.provider) command.bot.provider = 'cloudflare';
+      if (!access.admin && command.bot.provider !== 'cloudflare') return json({ error: 'Personal bots use Workers AI.' }, 403);
+      if (command.bot.context === 'mail' && !access.mailbox) return json({ error: 'Mailbox access is not enabled.' }, 403);
+    }
     if (role === 'email' && !access.mailbox) return json({ error: 'Mailbox access is not enabled for this sign-in.' }, 403);
     let memory;
     try {
-      const directory = await loadDirectory({ env, openStore });
+      const directory = await loadDirectory({ env, openStore, strict: true });
       const who = resolveActor(access, env, directory);
+      if ((!access.admin || sharedStoreRequired(env)) && !who.chatIdentity) return json({ error: 'A personal sign-in is required.' }, 403);
       if (who.denied) return json({ error: identityRefusal(who) }, 403);
       memory = createMemory(await openStore(), who.chatIdentity, mailScope(access, directory));
     } catch {
@@ -71,11 +87,11 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
     }
     try {
       const bots = await memory.getBots();
-      const known = id => builtinRoles.includes(id) || bots.some(bot => bot.id === id);
+      const known = id => builtinRoles.includes(id) || bots.some(bot => bot.id === id && (!bot.deleting || command?.action === 'bot-delete'));
       const nameOf = id => agentNames[id] || bots.find(bot => bot.id === id)?.name || id;
       if (command?.action !== 'bot-create' && !known(role)) return json({ error: 'Bot not found.' }, 404);
       const snapshot = async (extra = {}) => json({ ok: true, ...extra, memory: publicMemory(await memory.getMemory(role)),
-        shared: await memory.getShared(), bots: await memory.getBots() });
+        shared: access.admin ? await memory.getShared() : [], bots: await memory.getBots() });
       if (!command) {
         const id = url.searchParams.get('thread');
         const q = url.searchParams.get('q');
@@ -85,7 +101,7 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
           return thread ? json({ thread }) : json({ error: 'Chat not found.' }, 404);
         }
         if (q !== null) return json({ results: await memory.searchThreads(role, q) });
-        const [threads, data, shared] = await Promise.all([memory.listThreads(role), memory.getMemory(role), memory.getShared()]);
+        const [threads, data, shared] = await Promise.all([memory.listThreads(role), memory.getMemory(role), access.admin ? memory.getShared() : []]);
         return json({ threads, memory: publicMemory(data), shared, bots, limits: { pinned: limits.pinned, shared: limits.shared, threads: limits.threads } });
       }
       const { action } = command;
@@ -102,7 +118,7 @@ export function createJarvisMemoryHandler({ env = process.env, fetchImpl = fetch
       if (action === 'bot-update') return snapshot({ bot: await memory.saveBot(command.bot, role) });
       if (action === 'bot-delete') {
         await memory.deleteBot(role);
-        return json({ ok: true, shared: await memory.getShared(), bots: await memory.getBots() });
+        return json({ ok: true, shared: access.admin ? await memory.getShared() : [], bots: await memory.getBots() });
       }
       if (action === 'reflect') {
         await reflect(memory, role, nameOf(role));

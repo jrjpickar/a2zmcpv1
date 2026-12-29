@@ -133,6 +133,28 @@ test('health timer reads the Global current DNS server from real Ubuntu 24.04 ou
   assert.equal(result.stdout.trim(), '2a01:4f9:c010:3f02::1', 'Global server, not the ens4 link server');
 });
 
+test('DNS failover firewall changes require explicit verification opt-in', () => {
+  const text = readFileSync('deploy/verify.sh', 'utf8');
+  const guard = text.indexOf('if [[ ${A2Z_VERIFY_DNS_FAILOVER:-0} == 1 ]]; then');
+  const skip = text.indexOf("echo 'SKIPPED  DNS failover test.", guard);
+  assert.ok(guard >= 0 && skip > guard);
+  const guarded = text.slice(guard, skip);
+  assert.match(guarded, /sudo ip6tables -I OUTPUT/);
+  assert.match(guarded, /trap 'unblock; sudo systemctl restart systemd-resolved' EXIT/);
+  assert.match(guarded, /sudo ip6tables -D OUTPUT/);
+  assert.equal((text.match(/sudo ip6tables -[ID] OUTPUT/g) || []).length, (guarded.match(/sudo ip6tables -[ID] OUTPUT/g) || []).length);
+});
+
+test('active health and voice probes require explicit verification opt-in', () => {
+  const script = readFileSync(new URL('../deploy/verify.sh', import.meta.url), 'utf8');
+  const gate = script.indexOf('if [[ ${A2Z_VERIFY_ACTIVE_PROBES:-0} == 1 ]]');
+  assert.ok(gate >= 0);
+  const block = script.slice(gate, script.indexOf('\nelse', gate));
+  assert.match(block, /a2z-healthcheck.service/);
+  assert.match(script, /if \[\[ \$\{A2Z_VERIFY_ACTIVE_PROBES:-0\} == 1 &&[^\n]*MCP_PUBLIC_ORIGIN/);
+  assert.match(script, /public_voice_code=\$\(curl[^\n]*-X POST/);
+});
+
 test('verify.sh parses real VM output from the first run (systemd 255 query format, missing Docker)', () => {
   const text = readFileSync('deploy/verify.sh', 'utf8');
   // Real line from the VM: resolvectl query prints "name IN AAAA address -- link: ens4", with no colon after the name.

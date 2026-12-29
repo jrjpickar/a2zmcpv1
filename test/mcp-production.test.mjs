@@ -7,7 +7,8 @@ import behavior from '../netlify/functions/behavior.mjs';
 import keys from '../netlify/functions/keys.mjs';
 import mcp from '../netlify/functions/mcp.mjs';
 import ready from '../netlify/functions/ready.mjs';
-import { createMarketplaceSession, verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { createMarketplaceSession, slackSigningKey, verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { markSlackRequest } from '../netlify/functions/lib/slack-request-capability.mjs';
 import { newAdminSession } from '../netlify/functions/lib/admin-session.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 import { accessDirectory } from '../netlify/functions/lib/dashboard-auth.mjs';
@@ -29,7 +30,7 @@ test('admin can onboard, map IDs, issue person keys, and revoke every person-bou
   clearUsersCache();
   const store = memoryAdapter();
   const openStore = async () => store;
-  const env = { DASHBOARD_KEY: adminKey, MCP_KEY: serviceKey, DATA_MODE: 'sample',
+  const env = { DASHBOARD_KEY: adminKey, MCP_KEY: serviceKey, DATA_MODE: 'sample', SLACK_SIGNING_SECRET: 'fixture-slack-secret',
     GHL_APP_SHARED_SECRET: 'fixture', GHL_SESSION_SECRET: 'fixture-session-secret-at-least-32',
     GHL_MARKETPLACE_COMPANY_ID: 'company', GHL_LOCATION_ID: 'location' };
   const ghl = userId => createMarketplaceSession({ userId, companyId: 'company', activeLocation: 'location' }, env).token;
@@ -46,7 +47,7 @@ test('admin can onboard, map IDs, issue person keys, and revoke every person-bou
   assert.equal((await save({ expectedVersion: 0, value: { [uid]: user, [bossId]: boss } })).status, 409, 'stale version is refused');
   assert.equal((await save({ expectedVersion: 1, value: { [uid]: user, [bossId]: boss, u_klmnopqrst: { ...user, name: 'duplicate' } } })).status, 400);
   const ghlRequest = new Request(origin, { headers: { 'x-a2z-session': ghl(user.ghlUserId) } });
-  const cookie = newAdminSession(adminKey, user.slackUserId).split(';')[0];
+  const cookie = newAdminSession(slackSigningKey(env), user.slackUserId).split(';')[0];
   const slackRequest = new Request(origin, { headers: { cookie } });
   assert.equal((await verifiedDashboardAccess(ghlRequest, env, openStore)).admin, true);
   assert.equal((await verifiedDashboardAccess(slackRequest, env, openStore)).slackUserId, user.slackUserId);
@@ -183,14 +184,17 @@ test('admin endpoints refuse unauthenticated calls, and a non-admin Slack sender
 
   const value = { [uid]: { name: 'Admin', active: true, roles: ['admin'], ghlUserId: 'ghl-admin', slackUserId: 'U0ADMIN' },
     u_klmnopqrst: { name: 'Crew', active: true, roles: [], slackUserId: 'U0CREW' } };
-  const save = (headers, body) => behavior(new Request(origin + '/api/behavior', { method: 'POST', headers: {
-    origin, 'Content-Type': 'application/json', 'x-a2z-key': adminKey, ...headers }, body: JSON.stringify({ key: 'users', ...body }) }), { env, openStore });
+  const save = (headers, body, internal = false) => {
+    const req = new Request(origin + '/api/behavior', { method: 'POST', headers: {
+      origin, 'Content-Type': 'application/json', 'x-a2z-key': adminKey, ...headers }, body: JSON.stringify({ key: 'users', ...body }) });
+    return behavior(internal ? markSlackRequest(req, headers['x-a2z-slack-user']) : req, { env, openStore });
+  };
   const first = await save({}, { expectedVersion: 0, value });
   assert.equal(first.status, 200);
   // The first managed save carries over the legacy SLACK_ALLOWED_USERS person instead of dropping them.
   const saved = (await first.json()).versions[0].value;
   assert.ok(Object.values(saved).some(user => user.slackUserId === 'U0WORKER'));
   const promote = { ...saved, u_klmnopqrst: { ...saved.u_klmnopqrst, roles: ['admin'] } };
-  assert.equal((await save({ 'x-a2z-slack-user': 'U0CREW' }, { expectedVersion: 1, value: promote })).status, 403, 'a mapped non-admin cannot promote themself');
-  assert.equal((await save({ 'x-a2z-slack-user': 'U0ADMIN' }, { expectedVersion: 1, value: promote })).status, 200, 'a mapped Slack admin can');
+  assert.equal((await save({ 'x-a2z-slack-user': 'U0CREW' }, { expectedVersion: 1, value: promote }, true)).status, 403, 'a mapped non-admin cannot promote themself');
+  assert.equal((await save({ 'x-a2z-slack-user': 'U0ADMIN' }, { expectedVersion: 1, value: promote }, true)).status, 200, 'a mapped Slack admin can');
 });

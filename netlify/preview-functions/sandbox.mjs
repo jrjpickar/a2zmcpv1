@@ -48,6 +48,7 @@ export function createPreviewHandler(key = fixtureKey) {
     ['metrics', request => metrics(request, options)],
     ['ask', request => ask(request, request.headers.has('x-a2z-voice') ? voiceOptions(request) : options)],
     ['voice', request => voice(request, voiceOptions(request))],
+    ['voice-link', request => request.method === 'POST' ? json({ local: true }) : json({ error: 'POST required' }, 405)],
     ['alerts', request => alerts(request, { ...alertOptions, fetchImpl: async () => new Response(null, { status: 204 }) })],
     ['diagnostics', request => diagnostics(request, { ...alertOptions, historyStore: alertSettingsStore })],
     ['intel', createIntelHandler({ ...options, live: filters => readSystems(filters?.preset), dispatch: async () => {} })],

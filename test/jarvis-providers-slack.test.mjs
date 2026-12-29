@@ -125,8 +125,10 @@ test('Slack worker: DM goes through JARVIS, keeps the thread, ignores strangers,
     }
     return p.fetchImpl(url, init);
   };
-  const jarvis = createJarvisHandler({ env: slackEnv, fetchImpl, readSystems: async () => report, openStore: () => store });
-  const work = createSlackWorker({ env: slackEnv, fetchImpl, openStore: () => store, jarvis });
+  const workerEnv = { ...slackEnv, A2Z_USERS: JSON.stringify([{ uid: 'u_aaaaaaaaaa', name: 'Owner',
+    ghlUserId: 'ghl-owner', slackUserId: 'U0OWNER1', active: true, roles: ['admin'], accessManaged: true }]) };
+  const jarvis = createJarvisHandler({ env: workerEnv, fetchImpl, readSystems: async () => report, openStore: () => store });
+  const work = createSlackWorker({ env: workerEnv, fetchImpl, openStore: () => store, jarvis });
   await work({ type: 'message', channel_type: 'im', user: 'UOTHER99', text: 'systems: wins?', channel: 'D1', ts: '1.0' });
   assert.equal(slack.length, 0);
   await work({ type: 'message', channel_type: 'im', user: 'U0OWNER1', text: 'systems: wins?', channel: 'D1', ts: '1.1' });

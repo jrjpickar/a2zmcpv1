@@ -191,9 +191,12 @@ function bookedDays(job, today) {
   if (start <= today && end < today) end = today;
   return { start, end };
 }
-function laborRoster(data) {
+export function laborRosterEntries(data) {
   const raw = data.rosters?.labor?.data;
-  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.labor) ? raw.labor : Array.isArray(raw?.laborers) ? raw.laborers : raw?.name || raw?.full_name ? [raw] : null;
+  return Array.isArray(raw) ? raw : Array.isArray(raw?.labor) ? raw.labor : Array.isArray(raw?.laborers) ? raw.laborers : raw?.name || raw?.full_name ? [raw] : null;
+}
+function laborRoster(data) {
+  const list = laborRosterEntries(data);
   const fallback = rosterOf(data);
   if (!list && !fallback && !Array.isArray(data.manualWorkers)) return null;
   const hidden = (data.hiddenWorkers || []).filter(h => h.role !== 'driver');

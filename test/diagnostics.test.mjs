@@ -3,8 +3,83 @@ import { test } from 'node:test';
 import { makeUsage, makeZone, source } from '../netlify/functions/lib/sources.mjs';
 import { pipelineSales, workforce } from '../netlify/functions/lib/metrics.mjs';
 import diagnosticsApi from '../netlify/functions/diagnostics.mjs';
+import { sourceRecords } from '../netlify/functions/lib/report.mjs';
+import { checkedReadiness, readiness } from '../netlify/functions/ready.mjs';
+import { loadDirectory } from '../netlify/functions/lib/users.mjs';
+
+test('readiness returns unverified when a dependency stalls', async () => {
+  const env = { MCP_KEY: 'local-test-key-long-enough', READINESS_WAIT_MS: '20' };
+  let calls = 0, finish;
+  const openStore = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const first = await checkedReadiness(env, openStore);
+  const second = await checkedReadiness(env, openStore);
+  assert.equal(first.ready, false);
+  assert.equal(second.checking, true);
+  assert.equal(calls, 1);
+  finish({ async getWithMetadata() { return null; } });
+  await new Promise(resolve => setImmediate(resolve));
+});
 
 const memory = () => { const m = new Map(); return { async get(k) { return m.has(k) ? JSON.parse(m.get(k)) : null; }, async setJSON(k, v) { m.set(k, JSON.stringify(v)); } }; };
+
+test('Dispatch diagnostics use the nested labor roster, including an empty cached roster', () => {
+  const data = { jobs: [], workers: [{ name: 'Fallback' }], rosters: { labor: { data: { labor: [] } } } };
+  const records = () => sourceRecords('dispatch', data, '2026-11-16');
+  assert.deepEqual([records().laborRoster, records().roster], ['cached', 0]);
+  data.rosters.labor.data = { laborers: [{ name: 'Ana' }, { name: 'Bo' }] };
+  assert.equal(records().roster, 2);
+  delete data.rosters;
+  assert.deepEqual([records().laborRoster, records().roster], ['not cached yet', 1]);
+});
+
+test('cold readiness shares its probe and reports the completed result per configuration', async () => {
+  const env = { MCP_KEY: 'fixture-key-at-least-16', DATA_MODE: 'live' };
+  let complete, calls = 0;
+  const blocked = new Promise(resolve => { complete = resolve; });
+  const openStore = async () => { calls++; await blocked; return { async getWithMetadata() { return null; } }; };
+  assert.equal(readiness(env, openStore).checking, true);
+  const first = checkedReadiness(env, openStore);
+  const second = checkedReadiness(env, openStore);
+  const failed = await checkedReadiness({ ...env }, async () => { throw new Error('offline'); });
+  assert.equal(failed.ready, false);
+  assert.equal(failed.checking, false);
+  complete();
+  assert.equal((await first).ready, true);
+  assert.equal((await second).ready, true);
+  assert.equal(calls, 1);
+});
+
+test('stalled readiness retries with at most two outstanding probes and ignores stale results', async t => {
+  let now = 100000, calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  const resolvers = [];
+  const env = { MCP_KEY: 'fixture-key-at-least-16' };
+  const openStore = () => { calls++; return new Promise(resolve => resolvers.push(resolve)); };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  readiness(env, openStore);
+  await flush();
+  now += 10001;
+  readiness(env, openStore);
+  await flush();
+  now += 10001;
+  readiness(env, openStore);
+  assert.equal(calls, 2);
+  resolvers[0]({ async getWithMetadata() { return null; } });
+  await flush();
+  assert.equal(readiness(env, openStore).ready, false);
+  await flush();
+  assert.equal(calls, 3);
+  resolvers[2]({ async getWithMetadata() { return null; } });
+  await flush();
+  assert.equal(readiness(env, openStore).ready, true);
+  const directory = await loadDirectory({ env, openStore, strict: true });
+  assert.equal(directory.empty, true);
+  assert.equal(calls, 3);
+  resolvers[1]({ async getWithMetadata() { return null; } });
+  await flush();
+  assert.equal(readiness(env, openStore).ready, true);
+  assert.equal(await loadDirectory({ env, openStore, strict: true }), directory);
+});
 
 test('Make zone accepts pasted URLs and usage tolerates string, missing and timestamp fields', async t => {
   assert.equal(makeZone('https://us2.make.com/api/v2'), 'us2.make.com');
@@ -59,6 +134,10 @@ test('diagnostics needs the key, lists every source and never returns secret val
   for (const id of ['source:estimating', 'source:dispatch', 'source:make', 'deploy:Ledger', 'groq', 'blobs', 'alerts']) assert.ok(body.checks.some(c => c.id === id), id);
   assert.equal(body.config.Groq.GROQ_API_KEY, true);
   assert.equal(body.checks.find(c => c.id === 'source:dispatch').records.roster, 9 + 14);
+  const mcp = body.checks.find(c => c.id === 'mcp-readiness');
+  assert.ok(mcp.records.tools > 0);
+  assert.equal(mcp.records.tools, body.mcp.registered.length);
+  assert.equal(mcp.records.called, 0, 'registration is independent of process-local invocation telemetry');
 });
 
 import { makeCreditBalance, netlifyCreditBalance, workforceTrace } from '../netlify/functions/lib/metrics.mjs';

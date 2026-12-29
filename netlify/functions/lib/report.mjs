@@ -6,7 +6,7 @@ import { openFor, sealFor } from './data-seal.mjs';
 import { recordMetrics } from './metric-history.mjs';
 import { ExposedError, number } from './http.mjs';
 import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
-import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace } from './metrics.mjs';
+import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace, laborRosterEntries } from './metrics.mjs';
 import { appStore, SETTINGS_KEY } from './store.mjs';
 import { HISTORY_KEY, sourceState } from './source-history.mjs';
 import { coreEnabled, coreSql, wonSalesForRange } from './core-store.mjs';
@@ -405,15 +405,16 @@ const count = v => Array.isArray(v) ? v.length : null;
 const labels = { estimating: 'Estimating Desk export', dispatch: 'Dispatch export', ledger: 'Ledger export', cash: 'Bank cash balance',
   ghl: 'GoHighLevel opportunities', twilio: 'Twilio balance API', make: 'Make usage API' };
 
-function records(name, data, today) {
+export function sourceRecords(name, data, today) {
   if (!data) return null;
   if (name === 'estimating') return { opportunities: count(data.opportunities), pipelines: count(data.pipelines), events: count(data.history?.events) };
   if (name === 'dispatch') {
     const roster = ['workers', 'roster', 'employees', 'crewMembers', 'laborers'].find(k => Array.isArray(data[k]));
+    const labor = laborRosterEntries(data);
     const t = workforceTrace(data, today);
     return { jobsOnBoard: t.jobs, jobsHoldingCrewToday: t.today, crewToday: t.crewEntries, carriedOverFromEarlierDay: t.carriedOver, undatedOpen: t.noDate,
       skippedClosed: t.inactive, skippedOtherDay: t.otherDay, skippedStale: t.stale, skippedNoCrew: t.noCrew, datesSeen: t.datesSeen,
-      laborRoster: Array.isArray(data.rosters?.labor?.data) || data.rosters?.labor?.data ? 'cached' : 'not cached yet', roster: roster ? data[roster].length : 'missing', exportKeys: t.exportKeys, jobFields: t.jobFields, crewFields: t.crewFields };
+      laborRoster: labor ? 'cached' : 'not cached yet', roster: labor ? labor.length : roster ? data[roster].length : 'missing', exportKeys: t.exportKeys, jobFields: t.jobFields, crewFields: t.crewFields };
   }
   if (name === 'ledger') return { bills: count(data.bills), bankStatus: data.cashBalance?.status || 'not sent' };
   if (name === 'ghl' && data.core) return { storage: 'core', wonInMonthToDate: data.core.wonInRange, pipelines: count(data.pipelines) };
@@ -435,7 +436,7 @@ export async function diagnostics({ env = process.env, now = new Date(), fresh =
   const cached = cache.get(cacheKey(env));
   const { builds, billing, ...feeds } = sources;
   const checks = Object.entries(feeds).map(([name, r]) => ({ id: 'source:' + name, group: 'Data sources', label: name === 'ghl' && useCore(env) ? 'Won sales (core storage)' : labels[name] || name,
-    status: r.status, detail: r.detail || null, ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: records(name, r.data, today) }));
+    status: r.status, detail: r.detail || null, ms: r.ms ?? null, checkedAt: r.checkedAt || null, records: sourceRecords(name, r.data, today) }));
   // Uptime and state per source from the alert check samples (Diagnostics only, best effort).
   const history = env.DATA_MODE === 'test' ? null : await (historyStore || appStore()).get(HISTORY_KEY, { type: 'json' }).catch(() => null);
   for (const check of checks) {

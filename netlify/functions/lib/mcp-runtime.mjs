@@ -51,6 +51,47 @@ export function executionDeadline(env, signal) {
   return AbortSignal.any([timeout, signal]);
 }
 
+// Bound body reads before tool execution so a stalled upload cannot retain an admission slot.
+export async function readBoundedMessage(request, env = {}) {
+  const reader = request.body?.getReader();
+  if (!reader) return JSON.parse('');
+  const chunks = [];
+  let size = 0;
+  let timer;
+  let abort;
+  const interrupted = new Promise((_, reject) => {
+    const stop = () => {
+      reject(Object.assign(new Error('Request body timeout'), { status: 408 }));
+      // Do not await cancellation. An underlying stream may never settle its cancel promise.
+      void reader.cancel().catch(() => {});
+    };
+    abort = stop;
+    timer = setTimeout(stop, limits(env, 'MCP_BODY_TIMEOUT_MS', 10000, 30000));
+    if (request.signal.aborted) stop();
+    else request.signal.addEventListener('abort', stop, { once: true });
+  });
+  try {
+    const read = async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 16000) {
+          void reader.cancel().catch(() => {});
+          throw Object.assign(new Error('Payload too large'), { status: 413 });
+        }
+        chunks.push(Buffer.from(value));
+      }
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    };
+    return await Promise.race([read(), interrupted]);
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', abort);
+    reader.releaseLock();
+  }
+}
+
 export async function waitForTool(work, signal) {
   if (signal.aborted) throw signal.reason;
   let cancel;
@@ -65,7 +106,7 @@ export function validateArguments(schema, args, core = false) {
   for (const key of schema.required || []) if (!Object.hasOwn(args, key)) throw new RangeError(key + ' is required.');
   if (core) return;
   for (const [key, value] of Object.entries(args)) {
-    const rule = schema.properties?.[key];
+    const rule = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
     if (!rule) { if (schema.additionalProperties === false) throw new RangeError('Unknown argument: ' + key); continue; }
     if (rule.type === 'string' && typeof value !== 'string' || rule.type === 'integer' && !Number.isInteger(value) ||
         rule.type === 'boolean' && typeof value !== 'boolean') throw new RangeError(key + ' has an invalid type.');

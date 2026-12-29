@@ -1,3 +1,5 @@
+import { personBoundAccess } from './lib/dashboard-auth.mjs';
+import { BOT_TASKS, botSettings } from '../../public/bot-options.mjs';
 import { withBackupKeys } from './lib/groq-vault.mjs';
 import { mailScope, signInMailbox } from './lib/caller-mailbox.mjs';
 import { readBehavior } from './lib/behavior.mjs';
@@ -22,6 +24,7 @@ import { composeReady } from './lib/email-compose.mjs';
 import { draftKey, draftTurn, startsDraft } from './lib/email-draft-chat.mjs';
 import { draftInput, mailFeed } from './lib/mail-feed.mjs';
 import { contactsFor } from './lib/jose-router.mjs';
+import { looksSecret } from './lib/shared-memory.mjs';
 import { createSharedMemory, memoryData, personalTextFor } from './lib/shared-memory.mjs';
 import { createLookupCache } from './lib/lookup-cache.mjs';
 import { compact, groqModelName } from './lib/groq.mjs';
@@ -55,25 +58,36 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
   const modelFetch = log.wrap(withBackupKeys(fetchImpl, { env, openStore }));
   const transport = backup && backup !== primary ? createGroqFailover({ primary, backup, openStore, fetchImpl: modelFetch }) : modelFetch;
   return async function handler(request, context) {
-    const { access, response } = await guard(request, { env, openStore });
+    const { access, response } = await guard(request, { env, openStore, personal: true });
     if (response) return response;
-    let role, prompt, previousTask, threadId, newThread, preset, plan;
+    let role, prompt, previousTask, threadId, newThread, preset, plan, task;
     try {
       const body = await readBody(request, 16384);
-      ({ role, prompt, previousTask = '', threadId, newThread = false, preset = 'mtd', plan } = body);
+      ({ role, prompt, previousTask = '', threadId, newThread = false, preset = 'mtd', plan, task } = body);
       if (typeof role !== 'string' || !rolePattern.test(role) || typeof prompt !== 'string' || !prompt.trim()) throw new TypeError();
       if (prompt.length > (execute.test(prompt) ? 12000 : 1000)) throw new TypeError();
       if ((threadId !== undefined && !validId(threadId)) || typeof newThread !== 'boolean') throw new TypeError();
       if (typeof previousTask !== 'string' || previousTask.length > 1000 || !PRESETS.includes(preset)) throw new TypeError();
+      if (task !== undefined && (typeof task !== 'string' || !Object.hasOwn(BOT_TASKS, task) || !role.startsWith('bot-'))) throw new TypeError();
       if (plan !== undefined && (role !== 'qc' || !plan || typeof plan !== 'object' || Array.isArray(plan))) throw new TypeError();
     } catch (error) {
       if (error.status === 413) return json({ error: error.message }, 413);
       return json({ error: 'Invalid agent request.' }, 400);
     }
+    const personalSignIn = personBoundAccess(request, access, env);
+    if (!personalSignIn && (threadId || newThread || role.startsWith('bot-')))
+      return json({ error: 'A personal sign-in is required.' }, 403);
+    if (looksSecret(prompt) || looksSecret(previousTask))
+      return json({ error: 'Remove credentials or sensitive identifiers before saving or sending this request.' }, 400);
     if (role === 'email' && !access.mailbox) return json({ error: 'Mailbox access is not enabled for this sign-in.' }, 403);
 
     const requestStarted = performance.now();
-    const directory = await loadDirectory({ env, openStore });
+    let directory;
+    try {
+      const needsDirectory = access.userId || access.slackUserId || threadId || newThread || role.startsWith('bot-') ||
+        env.NODE_ENV === 'production' || env.SUPABASE_URL || env.A2Z_USERS || env.ESTIMATING_DASHBOARD_USER_ID;
+      directory = await loadDirectory({ env, ...(needsDirectory && { openStore }), strict: true });
+    } catch { return json({ error: 'User directory is unavailable.' }, 503); }
     const who = resolveActor(access, env, directory);
     // Mail in this request: only the signed-in person's own mailbox (the shared one for a service key), looked up once and only when needed.
     const scope = mailScope(access, directory);
@@ -84,9 +98,16 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       return found;
     };
     if (who.denied) return json({ error: identityRefusal(who) }, 403);
+    if (env.NODE_ENV === 'production' && !who.chatIdentity && (threadId || newThread || role.startsWith('bot-')))
+      return json({ error: 'A personal sign-in is required.' }, 403);
+    if (!access.admin && (!who.chatIdentity || (role !== 'main' && !role.startsWith('bot-')))) {
+      return json({ error: 'This agent is not available for this sign-in.' }, 403);
+    }
+    if (!access.admin && !who.uid && role === 'main' && !remember.test(prompt) && !rememberAll.test(prompt) && deskRequest(prompt, '', null))
+      return json({ error: 'A linked Desk identity is required.' }, 403);
     const refusal = identityRefusal(who);
     const operator = who.deskActor;
-    const person = who.uid ? directory.userByUid(who.uid) : null;
+    const person = personalSignIn && who.uid ? directory.userByUid(who.uid) : null;
     // A Slack sender is let in by the Slack worker, so their own permissions are applied here.
     const numbers = !access.slackUserId || seesNumbers(person);
     const mayTeach = !access.slackUserId || directory.empty || slackAdmins(directory, env).includes(access.slackUserId);
@@ -111,6 +132,60 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     const deskState = owner && last?.meta?.deskOwner === owner ? last.meta.deskContext : null;
     const deskInput = role === 'main' && !remember.test(prompt) && !rememberAll.test(prompt)
       ? deskRequest(prompt, previousUser, deskState) : null;
+    if (!access.admin && !who.uid && deskInput)
+      return json({ error: 'A linked Desk identity is required.' }, 403);
+    // Personal users can run their own Workers AI bots. Operational actions and
+    // administrator agents never run through this path.
+    if (!access.admin && !deskInput) {
+      try {
+        store ||= await openStore();
+        memory ||= createMemory(store, chatIdentity, scope);
+        [bots, learned] = await Promise.all([memory.getBots().then(items => items.filter(bot => !bot.deleting)), memory.getMemory(role)]);
+        if (threadId && !thread) thread = await memory.getThread(role, threadId);
+        if (threadId && !thread) return json({ error: 'Chat not found.' }, 404);
+        const bot = role.startsWith('bot-') ? bots.find(item => item.id === role)
+          : bots.find(item => prompt.toLowerCase().includes('ask ' + item.name.toLowerCase()) || prompt.toLowerCase().includes('use ' + item.name.toLowerCase()));
+        if (role.startsWith('bot-') && !bot) return json({ error: 'Bot not found.' }, 404);
+        if (rememberAll.test(prompt)) return json({ error: 'Administrator access required.' }, 403);
+        const lesson = remember.exec(prompt);
+        if (lesson) {
+          const saved = await memory.addLesson(role, prompt.slice(lesson[0].length));
+          return reply({ answer: 'Saved to your personal memory: ' + saved.text, lesson: saved.id });
+        }
+        const account = env.CLOUDFLARE_ACCOUNT_ID?.trim(), token = env.CLOUDFLARE_AI_TOKEN?.trim();
+        if (!account || !token) return json({ error: 'Workers AI is not configured. Ask an administrator.' }, 503);
+        const settings = bot ? botSettings(bot, { legacy: true }) : null;
+        if (task && !settings?.tasks.includes(task)) return json({ error: 'Task is not enabled for this bot.' }, 400);
+        if (settings && settings.provider !== 'cloudflare') return json({ error: 'Personal bots require Workers AI.' }, 403);
+        const runner = chatIdentity;
+        if (running.has(runner) || running.size >= 10) return json({ error: 'JARVIS is busy. Retry shortly.' }, 429);
+        running.add(runner);
+        try {
+          const boundedFetch = (url, options = {}) => fetchImpl(url, { ...options, signal: options.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000) });
+          const worker = cloudflareModel(account, token, boundedFetch, { model: env.CLOUDFLARE_AI_MODEL?.trim() || CLOUDFLARE_MODEL });
+          let context = {};
+          if (bot?.context === 'metrics') {
+            if (!numbers) return json({ error: 'Company numbers are not turned on for you. Ask an admin.' }, 403);
+            context = { report: await readSystems(preset) };
+          }
+          if (bot?.context === 'mail') {
+            if (!access.mailbox) return json({ error: 'Mailbox access is not enabled.' }, 403);
+            const address = await mailbox();
+            context = { mailbox: readMail ? await readMail() : await mailboxContext({ env, fetchImpl, store, mailbox: address, person: scope.person }) };
+          }
+          const instruction = bot ? 'You are ' + bot.name + '. ' + bot.instructions + ' Selected tasks: ' + (task ? [task] : settings.tasks).map(task => BOT_TASKS[task]).join(' ')
+            : 'You are Jose, a personal assistant. Help with the user request. Do not claim to perform actions or access systems.';
+          const personal = await personalTextFor({ openStore: async () => store, env, person, directory });
+          const answer = await worker(instruction, { request: prompt, ...context }, false,
+            { shared: personal, memory: guidanceFor(bot?.id || role, bot && bot.id !== role ? await memory.getMemory(bot.id) : learned, prompt), history: historyFor(thread) });
+          if (!chat) memory = null;
+          return reply({ answer, trace: bot && role !== bot.id ? [role, bot.id] : [role], agent: bot?.id || role });
+        } finally { running.delete(runner); }
+      } catch (error) {
+        return json({ error: error.agentStatus ? error.message : 'Personal assistant is unavailable.' }, error.agentStatus || 503);
+      }
+    }
     if (deskInput) {
       const lookupStarted = performance.now();
       const signIn = refusal ? signInAction(who, env) : null;
@@ -135,7 +210,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
           thread || (chat && threadId ? memory.getThread(role, threadId) : null),
           chat ? memory.getMemory(role) : null,
           chat ? memory.getShared() : [],
-          memory.getBots(),
+          personalSignIn ? memory.getBots().then(items => items.filter(bot => !bot.deleting)) : [],
         ]);
       } catch {
         if (chat || role.startsWith('bot-')) return json({ error: 'JARVIS memory storage is unavailable.' }, 503);
@@ -144,6 +219,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
       if (!chat) memory = null;
       if (threadId && !thread) return json({ error: 'Chat not found. Start a new chat.' }, 404);
       if (role.startsWith('bot-') && !bots.some(bot => bot.id === role)) return json({ error: 'Bot not found.' }, 404);
+      if (task && !botSettings(bots.find(bot => bot.id === role), { legacy: true }).tasks.includes(task)) return json({ error: 'Task is not enabled for this bot.' }, 400);
       if (!previousTask) previousTask = (thread?.messages || []).findLast(message => message.role === 'user')?.content.slice(0, 1000) || '';
     }
     const nameOf = id => agentNames[id] || bots.find(bot => bot.id === id)?.name || id;
@@ -216,7 +292,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
     const key = env.GROQ_API_KEY;
     const geminiKey = env.GEMINI_API_KEY?.trim();
     const cfAccount = env.CLOUDFLARE_ACCOUNT_ID?.trim(), cfToken = env.CLOUDFLARE_AI_TOKEN?.trim();
-    if (!key && !(role === 'gemini' && geminiKey) && !(role === 'cloudflare' && cfAccount && cfToken)) return json({ error: 'Set GROQ_API_KEY to use JARVIS agents.' }, 503);
+    if (!key && !(role === 'gemini' && geminiKey) && !((role === 'cloudflare' || bots.some(bot => bot.id === role && bot.provider === 'cloudflare')) && cfAccount && cfToken)) return json({ error: 'Set GROQ_API_KEY to use JARVIS agents.' }, 503);
     const runner = chatIdentity || who.logKey;
     if (running.has(runner)) return json({ error: 'JARVIS is processing another task. Retry shortly.' }, 429);
     if (running.size >= 10) return json({ error: 'JARVIS is busy. Retry shortly.' }, 429);
@@ -335,7 +411,7 @@ export function createJarvisHandler({ env = process.env, fetchImpl = fetch, read
         },
       };
       const graph = compileAgents(model, deps);
-      const { result } = await graph.invoke({ role, prompt: prompt.trim(), previousTask, plan }, { recursionLimit: 8 });
+      const { result } = await graph.invoke({ role, prompt: prompt.trim(), previousTask, plan, task }, { recursionLimit: 8 });
       if (usage.total) result.usage = { totalTokens: usage.total, calls: usage.calls };
       return reply(result);
     } catch (error) {

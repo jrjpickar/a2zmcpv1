@@ -63,6 +63,9 @@ test('argument validation rejects unknown, mistyped, out-of-range and oversized 
   }
   // Core tools enforce their own bounds; only the envelope and required keys are checked here.
   assert.doesNotThrow(() => validateArguments(schema, { id: 3, extra: 1 }, true));
+  for (const key of ['__proto__', 'constructor', 'toString']) {
+    assert.throws(() => validateArguments(schema, JSON.parse('{"id":"abc","' + key + '":1}')), /Unknown argument/);
+  }
   assert.doesNotThrow(() => validateArguments({ properties: { note: { type: 'string' } } }, { note: 'x'.repeat(16000) }));
   assert.throws(() => validateArguments({ properties: { note: { type: 'string' } } }, { note: 'x'.repeat(16001) }), RangeError);
 });

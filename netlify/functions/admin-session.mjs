@@ -1,7 +1,7 @@
 import { authorized, json } from './lib/http.mjs';
 import { readBody } from './lib/jarvis-http.mjs';
 import { adminOrigin, clearAdminSession, newAdminSession, redeemAdminLink } from './lib/admin-session.mjs';
-import { adminCookies, donutKey, marketplaceIdentity, ownerSigningKey, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { adminCookies, donutKey, marketplaceIdentity, ownerSigningKey, slackSigningKey, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { clearPersonSession, hasPersonCookie, isPersonKey, signInWithKey } from './lib/person-session.mjs';
 import { loadDirectory, slackAdmins } from './lib/users.mjs';
 import { guessingBlocked, wrongKey } from './lib/auth-limit.mjs';
@@ -64,7 +64,7 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
       try {
         const identity = await current(request);
         if (!identity) return json({ error: 'Sign in again first.' }, 401);
-        return json({ active: true, remembered: true }, 200, { 'set-cookie': newAdminSession(identity.owner ? ownerKey : key, identity.slackUserId, true) });
+        return json({ active: true, remembered: true }, 200, { 'set-cookie': newAdminSession(identity.owner ? ownerKey : identity.slackUserId ? slackSigningKey(env) : key, identity.slackUserId, true) });
       } catch { return json({ error: 'Admin sign-in is temporarily unavailable.' }, 503); }
     }
     if (body?.action === 'unlock') {
@@ -83,9 +83,11 @@ export function createAdminSessionHandler({ env = process.env, openStore = () =>
       const admins = slackAdmins(directory, env);
       // A Slack admin link for the owner (the directory person whose HighLevel ID is the configured Desk operator) signs in as the owner,
       // so Call Jose works from that admin view. Everyone else keeps the dashboard-key session.
-      const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim();
-      const isOwner = slackId => Boolean(ownerKey && operator && directory.userBySlack(slackId)?.ghlUserId === operator);
-      const session = await redeemAdminLink(await openStore(), key, body.token, admins, slackId => (isOwner(slackId) ? ownerKey : key), directory);
+      const operator = env.ESTIMATING_DASHBOARD_USER_ID?.trim(), owner = env.A2Z_OWNER_GHL_USER_ID?.trim();
+      const isOwner = slackId => Boolean(ownerKey && owner && owner === operator && directory.userBySlack(slackId)?.ghlUserId === owner);
+      const slackKey = slackSigningKey(env);
+      if (!slackKey) return json({ error: 'Slack sign-in is not configured.' }, 503);
+      const session = await redeemAdminLink(await openStore(), key, body.token, admins, slackId => (isOwner(slackId) ? ownerKey : slackKey), directory);
       if (session) return withCookies({ active: true }, 200, session, clearPersonSession());
       return json({ error: 'This link expired or was already used. Ask JARVIS for a new admin link in Slack.' }, 403);
     } catch {

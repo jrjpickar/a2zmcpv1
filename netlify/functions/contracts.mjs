@@ -5,7 +5,7 @@
 import { json } from './lib/http.mjs';
 import { readBody } from './lib/jarvis-http.mjs';
 import { adminOrigin, adminSessionAuthorized } from './lib/admin-session.mjs';
-import { ownerSigningKey, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
+import { ownerSigningKey, slackSigningKey, verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
 import { deskContract, JOB_ID, UPLOAD_ID } from './lib/contract-docs.mjs';
 import { ExposedError, MissingConfiguration } from './lib/http.mjs';
 
@@ -17,8 +17,8 @@ export function createContractsHandler({ env = process.env, fetchImpl = fetch, o
     if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'POST' });
     const origin = new URL(request.url).origin;
     if (origin !== adminOrigin(env) || request.headers.get('origin') !== origin) return json({ error: 'Origin rejected.' }, 403);
-    const key = env.DASHBOARD_KEY, owner = ownerSigningKey(env);
-    const signedIn = (key?.length >= 24 && adminSessionAuthorized(request, key)) || (owner && adminSessionAuthorized(request, owner));
+    const key = env.DASHBOARD_KEY, owner = ownerSigningKey(env), slack = slackSigningKey(env);
+    const signedIn = (key?.length >= 24 && adminSessionAuthorized(request, key)) || (owner && adminSessionAuthorized(request, owner)) || (slack && adminSessionAuthorized(request, slack));
     // The signature alone is not enough: a Slack admin who was removed after the link was opened is refused here too.
     if (!signedIn || !(await verifiedDashboardAccess(request, env, ownStore || context?.openStore))?.admin) return json({ error: 'Sign in with an admin link from Slack first.' }, 401);
     if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({ error: 'Expected JSON.' }, 415);

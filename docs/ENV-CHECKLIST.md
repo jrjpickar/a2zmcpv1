@@ -68,7 +68,7 @@ Set these on both Email Inbox and Operations, then redeploy the Inbox first.
 - [ ] `JARVIS_EMAIL_URL`, `JARVIS_EMAIL_SYNC` (`off` turns it off), `JARVIS_EMAIL_PAGES` (N): optional.
 - [ ] `MAIL_SUMMARY_ALLOWLIST`, `MAIL_SUMMARY_BLOCKLIST` (N): optional sender filters.
 
-## 5. Voice / Call Brain (Netlify serves `/voice.html`)
+## 5. Voice / Call Jose (Tailscale serves `/voice.html`)
 
 Required:
 - [ ] `VOICE_ENABLED=1` (N).

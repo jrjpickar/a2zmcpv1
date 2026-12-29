@@ -82,3 +82,7 @@ The backup command requires a stopped container for a consistent file archive. R
 | Backup verify and isolated restore guard | Done locally | `test/deploy-scripts.test.mjs` (checksum, tamper, unsafe volume name). Real VM restore needs an approved window |
 | Stable HTTPS ingress | Deferred | Needs a Cloudflare tunnel, DNS and VM changes. Requires approval |
 | Live benchmark, pool 1 vs 2 | Deferred | Needs an approved staging endpoint and token |
+
+## Verification options
+
+`deploy/verify.sh` runs observation checks by default. Set `A2Z_VERIFY_ACTIVE_PROBES=1` during an approved window to start the healthcheck service and test public voice rejection. The service can restart systemd-resolved and sends a Healthchecks.io ping. Set `A2Z_VERIFY_DNS_FAILOVER=1` separately to test DNS failover. This temporarily changes IPv6 firewall rules, flushes DNS caches and restarts systemd-resolved. Skipped checks are reported in the output.

@@ -17,7 +17,7 @@ const USERS = [
   { uid: 'u_bbbbbbbbbb', name: 'Reader', ghlUserId: 'reader-ghl', slackUserId: null, deskAdmin: false, roles: [], active: true },
 ];
 const baseEnv = (extra = {}) => ({ DATA_MODE: 'sample', DASHBOARD_KEY: 'test-dashboard-key-0123456789', DONUT_KEY: DONUT, MCP_KEY,
-  A2Z_USERS: JSON.stringify(USERS), ESTIMATING_DASHBOARD_USER_ID: 'owner-ghl', MCP_DESK_WRITE: 'on',
+  A2Z_USERS: JSON.stringify(USERS), A2Z_OWNER_GHL_USER_ID: 'owner-ghl', ESTIMATING_DASHBOARD_USER_ID: 'owner-ghl', MCP_DESK_WRITE: 'on',
   MCP_TOKENS: JSON.stringify([{ name: 'all', sha256: sha(NAMED), scopes: ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read'], ghlUserId: 'owner-ghl' }]),
   ...extra });
 const text = r => r.result.content[0].text;

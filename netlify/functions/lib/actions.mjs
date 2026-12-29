@@ -1,4 +1,5 @@
 import { metricHistory, metricHistorySchema } from './metric-history.mjs';
+import { bidTriage } from './bid-triage.mjs';
 // A2Z action list (pattern from Activepieces createAction and the MCP SDK registerTool).
 // One entry per tool: the MCP definition (name, description, annotations, inputSchema, unchanged), a scope,
 // a risk level (read, draft, write), whether MCP lists it, and run(). MCP and JARVIS read the same list.
@@ -201,6 +202,8 @@ actions.push(
   coreRead('core_bids_list', 'Invitations to bid with due dates, GC, status and plan links.',
     { status: { type: 'string', enum: ['new', 'reviewing', 'booked', 'declined', 'duplicate', 'submitted', 'won', 'lost'] }, query: { type: 'string', maxLength: 200 },
       dueFrom: day, dueTo: day, limit: lim(50) }, [], bidsList),
+  coreRead('core_bid_triage', 'Review new and reviewing bids by Pacific deadline. Reports missing intake fields without making bid decisions.',
+    { days: { type: 'integer', minimum: 1, maximum: 30 }, lookback: { type: 'integer', minimum: 0, maximum: 14 }, limit: lim(50) }, [], bidTriage),
   coreRead('core_sync_health', 'Core sync status per source: last run, last success, failures and counts.', {}, [], syncHealth),
 );
 

@@ -1,4 +1,5 @@
 import { acceptsWorker, signWorker } from './worker-auth.mjs';
+import { markSlackRequest } from './slack-request-capability.mjs';
 import { issueAdminLink } from './admin-session.mjs';
 import { loadDirectory, slackAdmins, slackAllowed, UNLINKED_SLACK } from './users.mjs';
 import { readPrefs, savePrefs } from './person-prefs.mjs';
@@ -91,7 +92,8 @@ export function parseMessage(text, bots = []) {
 function internal(env, path, body, method = 'POST', slackUser = '') {
   const origin = 'https://jarvis.internal';
   const headers = { origin, 'content-type': 'application/json', 'x-a2z-key': env.DASHBOARD_KEY || '', ...(slackUser ? { 'x-a2z-slack-user': slackUser } : {}) };
-  return new Request(origin + path, { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
+  const request = new Request(origin + path, { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
+  return markSlackRequest(request, slackUser);
 }
 async function callHandler(handler, request) {
   const response = await handler(request);
@@ -144,7 +146,7 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
     // Replies always land in a Slack thread under the message, DMs included. A DM keeps one JARVIS chat across its
     // Slack threads, so a new top-level message still has the job, pending draft and confirm from the last one.
     const thread = event.thread_ts || event.ts;
-    const convKey = keyFor('conv', event.channel, dm ? 'dm' : thread);
+    const convKey = keyFor('conv', event.user, event.channel, dm ? 'dm' : thread);
     const conv = await readJSON(store, convKey, { threads: {}, plan: null });
     const say = text => api('chat.postMessage', { channel: event.channel, text: toSlack(text), ...(thread ? { thread_ts: thread } : {}), unfurl_links: false, unfurl_media: false });
     if (parseMessage(event.text).command === 'admin-link') {
@@ -158,12 +160,16 @@ export function createSlackWorker({ env = process.env, fetchImpl = fetch, openSt
       if (!dm) return say('Your settings are private. Send me that in a DM.');
       return say(await personalSettings(store, event.user, personal));
     }
+    // Personal chat, memory, bots and plans can contain private information.
+    if (!dm) return say(personal.command === 'help' ? HELP : 'Send me a DM to use your personal Jose chat.');
     let bots = [];
     try { bots = (await callHandler(memory, internal(env, '/api/jarvis-memory?role=main', null, 'GET', event.user))).bots || []; } catch { /* bots are optional */ }
     const parsed = parseMessage(event.text, bots);
     if (parsed.command === 'help' || (!parsed.command && !parsed.prompt)) return say(HELP);
     if (parsed.command === 'new') { await store.setJSON(convKey, { threads: {}, plan: null }); return say('Fresh start. Ask me anything.'); }
     if (parsed.command === 'run') {
+      const directory = await loadDirectory({ env, openStore, strict: true });
+      if (!slackAdmins(directory, env).includes(event.user)) return say('Administrator access is required to run a plan.');
       if (!conv.plan) return say('No plan to run yet. Ask `dev:` for a change first.');
       const result = await callHandler(execute, internal(env, '/api/jarvis-execute', { action: 'run', plan: conv.plan.plan, planHash: conv.plan.planHash, preset: 'mtd' }));
       const checks = result.checks || [];

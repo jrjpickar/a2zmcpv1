@@ -13,7 +13,7 @@ import { ACCESS_PREFIX, challenge, oauthAuth, oauthReady, RESOURCE_PATH } from '
 import { compact } from './lib/groq.mjs';
 import { DONUT_INSTRUCTIONS } from './lib/donut-mcp.mjs';
 import { ExposedError } from './lib/http.mjs';
-import { admit, executionDeadline, recordTool, validateArguments, waitForTool } from './lib/mcp-runtime.mjs';
+import { admit, executionDeadline, readBoundedMessage, recordTool, validateArguments, waitForTool } from './lib/mcp-runtime.mjs';
 
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
@@ -73,24 +73,6 @@ export function scopesFor(request, env, now = Date.now()) {
 }
 
 // Streamed body read with a hard size cap, so an oversized request is cut off before it is buffered.
-async function readMessage(request) {
-  const reader = request.body?.getReader();
-  const chunks = [];
-  let size = 0;
-  if (reader) {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 16000) { await reader.cancel(); throw Object.assign(new Error('Payload too large'), { status: 413 }); }
-        chunks.push(Buffer.from(value));
-      }
-    } finally { reader.releaseLock(); }
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-}
-
 // profile "jose" (/mcp/jose): the tools a chat needs to talk to Jose, act through him and share his memory. Same scopes and checks.
 const JOSE_TOOLS = new Set(['a2z_operating_report', 'whoami', 'memory_search', 'memory_add', 'memory_remove', 'email_create_draft', 'a2z_mail_create_draft']);
 const inProfile = (entry, profile) => profile !== 'jose' || entry.name.startsWith('jose_') || JOSE_TOOLS.has(entry.name);
@@ -138,8 +120,12 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
   let releaseAfterWork = false;
   try {
     let msg;
-    try { msg = await readMessage(request); }
-    catch (error) { return error.status === 413 ? json({ error: 'Payload too large' }, 413) : json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400); }
+    try { msg = await readBoundedMessage(request, env); }
+    catch (error) {
+      if (error.status === 413) return json({ error: 'Payload too large' }, 413);
+      if (error.status === 408) return json({ error: 'Request body timeout' }, 408);
+      return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+    }
     const validId = msg?.id === undefined || msg.id === null || typeof msg.id === 'string' || Number.isFinite(msg.id);
     const id = validId ? msg?.id ?? null : null;
     const respond = result => json({ jsonrpc: '2.0', id, result });

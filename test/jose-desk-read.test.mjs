@@ -149,7 +149,7 @@ test('signed-in voice resolves an address and keeps the job ID in its session', 
   assert.deepEqual(calls[1].args, { view: 'sent', jobId: id });
 });
 
-test('standalone browser resolves the address under a configured Desk operator, with its own chat history', async () => {
+test('standalone dashboard key can read statelessly but cannot open personal chat', async () => {
   const calls = [];
   const store = memoryAdapter();
   const standalone = { ...env, DASHBOARD_KEY: 'a2z-dashboard-test-key', ESTIMATING_DASHBOARD_USER_ID: 'first' };
@@ -158,19 +158,18 @@ test('standalone browser resolves the address under a configured Desk operator, 
       calls.push(JSON.parse(init.body));
       return Response.json({ ...record, facts: [stage] });
     } });
-  const send = (prompt, threadId, headers) => handler(post('/api/jarvis',
-    { role: 'main', prompt, ...(threadId ? { threadId } : { newThread: true }) }, headers));
-  const first = await (await send('What is the status of our AutoZone bid?')).json();
+  const send = (prompt, options, headers) => handler(post('/api/jarvis', { role: 'main', prompt, ...options }, headers));
+  const key = { 'x-a2z-key': standalone.DASHBOARD_KEY };
+  const first = await (await send('What is the status of our AutoZone bid?', {}, key)).json();
+  assert.match(first.answer, /Pending Decision/);
   assert.equal(calls[0].actor, 'first');
   assert.equal(calls[0].args.query, 'AutoZone');
-  await send('it’s ' + address, first.threadId);
-  assert.equal(calls[1].args.query, address);
-  await send('when did we send it?', first.threadId);
-  assert.equal(calls[2].args.jobId, id);
-  const personal = await send('when did we send it?', first.threadId, signIn('first'));
-  assert.equal(personal.status, 404);
-  assert.equal((await send(address, null, { 'x-a2z-key': 'wrong' })).status, 401);
-  assert.equal(calls.length, 3);
+  assert.equal((await send(address, { newThread: true }, key)).status, 403);
+  assert.equal((await send(address, {}, { 'x-a2z-key': 'wrong' })).status, 401);
+  const personal = await (await send(address, { newThread: true }, signIn('first'))).json();
+  assert.ok(personal.threadId);
+  assert.equal((await send('when did we send it?', { threadId: personal.threadId }, key)).status, 403);
+  assert.equal(calls.length, 2);
 });
 
 test('Jose distinguishes Desk access storage and service authentication failures', async () => {
@@ -180,4 +179,34 @@ test('Jose distinguishes Desk access storage and service authentication failures
   assert.match((await (await auth.send(address)).json()).answer, /ESTIMATING_ACTION_KEY matches the Desk’s JARVIS_ACTION_KEY/);
   const stale = fixtures(() => Response.json({ error: 'Invalid opportunity request' }, { status: 400 }));
   assert.match((await (await stale.send(address)).json()).answer, /deploy the updated Desk patch before MCP/);
+});
+
+test('non-admin Desk users select a numbered match using their saved chat state', async () => {
+  const settings = { A2Z_USERS: JSON.stringify([{ uid: 'u_bbbbbbbbbb', name: 'Viewer', ghlUserId: 'viewer' }]) };
+  const { calls, send } = fixtures(({ args }) => Response.json(args.jobId
+    ? { ...record, job: { ...record.job, id: args.jobId }, facts: [stage] }
+    : { matches: [{ id: 'jobA', name: 'First fixture' }, { id: 'jobB', name: 'Second fixture' }], total: 2 }), settings);
+  const first = await (await send("what's next on Lacy Construction", null, 'viewer')).json();
+  assert.match(first.answer, /Which Desk record/);
+  const selected = await (await send('2', first.threadId, 'viewer')).json();
+  assert.deepEqual(calls[1].args, { view: 'status', jobId: 'jobB' });
+  assert.equal(calls[1].actor, 'viewer');
+  assert.equal(selected.deskContext.jobId, 'jobB');
+  assert.deepEqual(selected.trace, ['main', 'estimating']);
+  assert.equal((await send('2', first.threadId, 'first')).status, 404);
+  assert.equal(calls.length, 2);
+});
+
+test('non-admin Desk users can request the next page from saved state', async () => {
+  const settings = { A2Z_USERS: JSON.stringify([{ uid: 'u_bbbbbbbbbb', name: 'Viewer', ghlUserId: 'viewer' }]) };
+  const { calls, send } = fixtures(({ args }) => Response.json({
+    page: Array.from({ length: args.offset ? 1 : 5 }, (_, i) => ({ id: 'job' + (i + (args.offset || 0)), name: 'Fixture ' + i })), total: 6,
+  }), settings);
+  const first = await (await send('list jobs', null, 'viewer')).json();
+  assert.equal(first.deskContext.hasMore, true);
+  const next = await (await send('next page', first.threadId, 'viewer')).json();
+  assert.deepEqual(calls[1].args, { view: 'list_jobs', offset: 5 });
+  assert.equal(calls[1].actor, 'viewer');
+  assert.equal(next.deskContext.hasMore, false);
+  assert.deepEqual(next.trace, ['main', 'estimating']);
 });

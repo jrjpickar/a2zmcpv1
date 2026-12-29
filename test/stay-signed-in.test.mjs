@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createAdminSessionHandler } from '../netlify/functions/admin-session.mjs';
 import { adminSessionIdentity, newAdminSession } from '../netlify/functions/lib/admin-session.mjs';
-import { verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
+import { slackSigningKey, verifiedDashboardAccess } from '../netlify/functions/lib/dashboard-auth.mjs';
 import { memoryAdapter } from '../netlify/functions/lib/jarvis-memory.mjs';
 
 const KEY = 'test-dashboard-key-at-least-24', ORIGIN = 'https://ops.a2z.test', DAY = 86400000;
@@ -41,9 +41,9 @@ test('a short session cannot be edited into a long one', () => {
 });
 
 test('a Slack admin can stay signed in as themselves, until they are removed', async () => {
-  const slack = { SLACK_ALLOWED_USERS: 'U123', A2Z_SLACK_ADMIN_USERS: 'U123' };
+  const slack = { SLACK_ALLOWED_USERS: 'U123', A2Z_SLACK_ADMIN_USERS: 'U123', SLACK_SIGNING_SECRET: 'fixture-slack-secret' };
   const { env, openStore, call } = setup(slack);
-  const cookie = newAdminSession(KEY, 'U123').split(';')[0];
+  const cookie = newAdminSession(slackSigningKey(slack), 'U123').split(';')[0];
   const kept = await call({ action: 'remember' }, { cookie });
   assert.equal(kept.status, 200);
   assert.equal((await verifiedDashboardAccess(new Request(ORIGIN, { headers: { cookie: cookieOf(kept) } }), env, openStore)).slackUserId, 'U123');

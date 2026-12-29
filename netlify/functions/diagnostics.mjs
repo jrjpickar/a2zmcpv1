@@ -1,5 +1,6 @@
 import { verifiedDashboardAccess } from './lib/dashboard-auth.mjs';
-import { readiness } from './ready.mjs';
+import { checkedReadiness } from './ready.mjs';
+import { actions } from './lib/actions.mjs';
 import { mcpTelemetry } from './lib/mcp-runtime.mjs';
 import { json } from './lib/http.mjs';
 import { diagnostics } from './lib/report.mjs';
@@ -27,10 +28,12 @@ export default async (request, { env = process.env, openStore, store = alertStor
       { id: 'alerts', group: 'Services', label: 'Alert scheduler (every 15 min)', ...scheduler, checkedAt: run?.at || null,
         records: { rulesEnabled: rules, webhook: settings?.webhookUrl ? new URL(settings.webhookUrl).host : null, cooldownMinutes: settings?.cooldownMinutes ?? null } },
     );
-    const ready = readiness(env, openStore);
+    const ready = await checkedReadiness(env, openStore);
     const mcp = mcpTelemetry();
-    result.checks.push({ id: 'mcp-readiness', group: 'Services', label: 'MCP readiness', status: ready.ready ? 'ok' : ready.checking ? 'setup' : 'error', detail: ready.ready ? 'Ready for tool calls' : ready.checking ? 'Checking dependencies' : 'Dependencies or source cache unavailable', checkedAt: new Date().toISOString(), records: { active: mcp.active, tools: Object.keys(mcp.tools).length } });
-    return json({ ...result, mcp: { ...mcp, readiness: ready } });
+    const registered = actions.filter(action => action.mcp && action.enabled(env)).map(action => action.name);
+    const called = registered.filter(name => mcp.tools[name]?.calls > 0).length;
+    result.checks.push({ id: 'mcp-readiness', group: 'Services', label: 'MCP readiness', status: ready.ready ? 'ok' : ready.checking ? 'setup' : 'error', detail: ready.ready ? 'Ready for tool calls' : ready.checking ? 'Checking dependencies' : 'Dependencies or source cache unavailable', checkedAt: new Date().toISOString(), records: { active: mcp.active, tools: registered.length, called } });
+    return json({ ...result, mcp: { ...mcp, registered, readiness: ready } });
   } catch (error) {
     console.error('Diagnostics failed', error);
     return json({ error: 'Diagnostics unavailable' }, 500);
