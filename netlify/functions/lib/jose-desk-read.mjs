@@ -1,5 +1,16 @@
 import { addressIn, choiceIn, detectIntent, followUpIntent, isReferent, WRITE_INTENTS } from './jose-desk.mjs';
 import { capabilityAnswer, classifyFailure, isCountQuestion, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
+import { looksLikeSecret } from './jose-execution/secretguard.mjs';
+
+// Structured Desk text may contain contact details pasted into a scope or request.
+function safeItemText(value) {
+  if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' :
+    value.replace(/(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/g, '[phone]');
+  if (Array.isArray(value)) return value.map(safeItemText);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+    [k, ['id', 'parentJobId', 'runId'].includes(k) ? v : safeItemText(v)]));
+  return value;
+}
 
 export { addressIn };
 
@@ -228,7 +239,21 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
       catch { return false; }
     }).slice(0, 8);
-    return { answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: result.form ?? null } : {}),
+    let item = result.item ?? null;
+    if (args.view === 'item' && item && item.id === result.job.id) {
+      let deskUrl = null;
+      try {
+        const target = new URL(env.ESTIMATING_URL);
+        if (target.protocol === 'https:' && !target.username && !target.password) {
+          target.pathname = '/'; target.search = '';
+          target.hash = new URLSearchParams({ job: item.id, kind: item.kind }).toString();
+          deskUrl = target.href;
+        }
+      } catch { /* No trusted Desk address. */ }
+      item = { ...safeItemText(item), deskUrl };
+    } else if (args.view === 'item') item = null;
+    return { answer: args.view === 'item' ? safeItemText(answer) : answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: result.form ?? null } : {}),
+      ...(args.view === 'item' ? { item } : {}),
       state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {
     if (error.name === 'TimeoutError') return failed('The Estimating Desk lookup timed out. I could not verify the record.', 'bridge_timeout');

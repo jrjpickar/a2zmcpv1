@@ -28,6 +28,7 @@ function fixture() {
     if (state.denied) return Response.json({ error: 'Access denied' }, { status: 403 });
     if (body.action === 'read_job') return Response.json({
       job: { id: 'co1', name: 'Sample CO' }, facts: [], links: [], form,
+      item: { id: 'co1', kind: 'change_order', deskUrl: null, name: 'Call 555-123-4567', exclusions: 'sk-testabcdefghijklmnopqrstuv' },
     });
     assert.equal(body.action, 'jose_write');
     assert.equal(body.operation, 'quick_price');
@@ -57,6 +58,16 @@ function fixture() {
   })).structuredContent;
   return { state, call, preview, confirm };
 }
+
+test('item read binds the verified record to a trusted Desk link', async () => {
+  const { call } = fixture();
+  const r = (await call('jose_desk_read', { view: 'item', jobId: 'co1' })).structuredContent;
+  assert.equal(r.verified, true);
+  assert.equal(r.item.id, 'co1');
+  assert.equal(r.item.deskUrl, 'https://desk.example/#job=co1&kind=change_order');
+  assert.equal(r.item.name, 'Call [phone]');
+  assert.equal(r.item.exclusions, '[redacted]');
+});
 
 test('form read and Quick Price preview use the existing scoped bridge', async () => {
   const { state, call, preview } = fixture();

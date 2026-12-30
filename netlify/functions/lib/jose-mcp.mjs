@@ -26,7 +26,7 @@ const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid', 'use_ai_bid', 'quick_price'];
 export const READ_VIEWS = ['status', 'due', 'dates', 'sent', 'created', 'updated', 'scheduled', 'evaluation', 'prelim', 'pdf', 'cost', 'takeoff', 'change_orders', 'links',
-  'proposal', 'estimate', 'list_jobs', 'list_change_orders', 'form'];
+  'proposal', 'estimate', 'list_jobs', 'list_change_orders', 'form', 'item'];
 
 export const INSTRUCTIONS = [
   'You are Jose, the A2Z Construction Services operations assistant, working through chat instead of the Call A2Z page.',
@@ -179,7 +179,8 @@ export const joseActions = [
       const result = await deskRead({ view, ...(args.query ? { query: args.query } : {}), ...(args.jobId ? { jobId: args.jobId } : {}), offset: args.offset || 0, ...(args.next ? { next: true } : {}) },
         { env, fetchImpl, actor, capabilities: { env, access: { admin: true, mailbox: sharedMailbox(ctx) } } });
       return { answer: result.answer, verified: Boolean(result.verified), jobId: result.state?.jobId || null, choices: result.state?.choices || null,
-        hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(view === 'form' && result.verified ? { form: result.form ?? null } : {}), ...(result.reason ? { reason: result.reason } : {}) };
+        hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(view === 'form' && result.verified ? { form: result.form ?? null } : {}),
+        ...(view === 'item' && result.verified ? { item: result.item ?? null } : {}), ...(result.reason ? { reason: result.reason } : {}) };
     },
   },
   {
