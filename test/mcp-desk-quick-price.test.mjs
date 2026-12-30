@@ -15,7 +15,8 @@ const args = {
   items: [{ desc: 'Labor', qty: 8, unit: 'hr', rate: 50 }],
   markup: 15, nte: 600, exclusions: 'Disposal',
 };
-const form = { tool: 'desk.quick_price', args };
+const form = { id: 'co1', kind: 'change_order', tool: 'desk.quick_price', args,
+  stage: { key: 'customer_requested', label: 'Customer Requested' } };
 
 function fixture() {
   const state = { calls: [], hash: 'a'.repeat(64), allowed: true, denied: false, loseReply: false, writes: 0, saved: new Map() };
@@ -79,7 +80,7 @@ test('form read and Quick Price preview use the existing scoped bridge', async (
   const { state, call, preview } = fixture();
   const read = (await call('jose_desk_read', { view: 'form', jobId: 'co1' })).structuredContent;
   assert.equal(read.verified, true);
-  assert.deepEqual(read.form, form);
+  assert.deepEqual(read.form, { ...form, deskUrl: 'https://desk.example/#job=co1&kind=change_order' });
   assert.equal(state.calls[0].args.view, 'form');
   const p = await preview();
   assert.equal(p.ready, true);

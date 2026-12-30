@@ -239,8 +239,8 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
       catch { return false; }
     }).slice(0, 8);
-    let item = result.item ?? null;
-    if (args.view === 'item' && item && item.id === result.job.id) {
+    let item = (args.view === 'form' ? result.form : result.item) ?? null;
+    if (['item', 'form'].includes(args.view) && item && item.id === result.job.id) {
       let deskUrl = null;
       try {
         const target = new URL(env.ESTIMATING_URL);
@@ -251,8 +251,8 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
         }
       } catch { /* No trusted Desk address. */ }
       item = { ...safeItemText(item), deskUrl };
-    } else if (args.view === 'item') item = null;
-    return { answer: args.view === 'item' ? safeItemText(answer) : answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: result.form ?? null } : {}),
+    } else if (['item', 'form'].includes(args.view)) item = null;
+    return { answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: item } : {}),
       ...(args.view === 'item' ? { item } : {}),
       state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {
