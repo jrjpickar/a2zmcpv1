@@ -23,7 +23,8 @@ Email drafts: `email_compose` and `email_summarize` save nothing. They read only
 
 Shared memory: Donut and Jose use one memory (`lib/shared-memory.mjs`, on the fact store in `lib/intel/memory.mjs`).
 
-- Tools: `memory_search` `{ query, limit? }`, `memory_add` `{ text, kind?, scope, source? }`, `memory_remove` `{ id }`.
+- Tools: `memory_search` `{ query, limit? }`, `memory_add` `{ text, kind?, scope, source? }`, `memory_remove` `{ id }`, `memory_list` `{ limit? }` (your own items only).
+- `person_settings_get` and `person_settings_save` `{ settings, at }` keep one person's Donut look, voice and reply settings, so they follow that person to another computer. Permissions, folders, passphrases and keys are refused.
 - `me` is private to one person. The person comes from the key. `team` is read by every active person.
 - `memory:read` (every role) lets a person read team items and read and write their own. `memory:team` (administrators and the owner) lets them write team items. A team item is removed by the person who wrote it, or by the owner.
 - A key that names no person (`MCP_KEY`) has no `me`; it is refused.

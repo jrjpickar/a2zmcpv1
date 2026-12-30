@@ -47,6 +47,12 @@ VOICE_TTS_STREAM=0
 # Netlify only: the office Mac's Kokoro over Tailscale, called by the page itself. See docs/TAILNET-VOICE.md.
 VOICE_TAILNET_URL=
 VOICE_TAILNET_SECRET=
+# Backup voice computers, used when the main one is busy, slow or off. Commas between them; keys in the same order as the addresses.
+# Admin link (VM): the key comes from device-key.py on that computer. HighLevel (Netlify): the secret is that computer's pass-secret.
+VOICE_TTS_BACKUP_URLS=
+VOICE_TTS_BACKUP_KEYS=
+VOICE_TAILNET_BACKUP_URLS=
+VOICE_TAILNET_BACKUP_SECRETS=
 VOICE_EXTERNAL_TTS_APPROVED=0
 VOICE_EXTERNAL_TTS_URL=
 VOICE_EXTERNAL_TTS_KEY=

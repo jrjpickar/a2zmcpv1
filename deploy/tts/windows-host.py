@@ -64,6 +64,10 @@ def service_env():
     # The device key file is always set, so the service is never open to everyone.
     env.update(TTS_MODEL=str(models / "kokoro-v1_0.pth"), TTS_VOICES=str(models / "am_michael.pt"), TTS_VOICE="am_michael", TTS_DEVICE_KEYS=str(ROOT / "device-keys"),
                HF_HOME=str(ROOT / "hf-cache"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    # Lets the call page inside HighLevel use this computer too. Same rule as run-local-mac.sh.
+    secret = ROOT / "pass-secret"
+    if secret.is_file() and len(secret.read_text(encoding="ascii").strip()) >= 32:
+        env.update(TTS_PASS_SECRET=secret.read_text(encoding="ascii").strip(), TTS_ALLOW_ORIGIN=os.environ.get("TTS_ALLOW_ORIGIN", "https://a2zmcpv1.netlify.app"))
     return env
 
 
@@ -131,6 +135,8 @@ def install():
     subprocess.run([*pip, "--no-deps", SPACY], check=True)
     subprocess.run([str(PYTHON), str(source / "fetch-torch-models.py"), str(ROOT / "models")], check=True)
     (ROOT / "device-keys").touch()
+    if not (ROOT / "pass-secret").exists():
+        (ROOT / "pass-secret").write_text(os.urandom(32).hex(), encoding="ascii")
     return speed_test()
 
 

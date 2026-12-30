@@ -64,3 +64,23 @@ test('a busy Mac is retried, a refusal is not, and stop ends quietly', async () 
   await job.done;
   assert.equal(stopped.calls.length, 0);
 });
+
+test('a short network break is asked again once, and a second one is an error', async () => {
+  const broken = () => { throw new TypeError('Failed to fetch'); };
+  const once = voice(n => n === 1 ? broken() : new Response(new ArrayBuffer(4844)));
+  await once.engine.speak('Hello there.').done;
+  assert.equal(once.calls.length, 2);
+  const down = voice(broken);
+  await assert.rejects(down.engine.speak('Hello there.').done, /Failed to fetch/);
+  assert.equal(down.calls.length, 2);
+});
+
+test('the next sentence may take longer while the last one still plays', async t => {
+  const limits = [], timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => { limits.push(ms); return timeout.call(AbortSignal, ms); });
+  const v = voice(() => new Response(new ArrayBuffer(44 + 6000 * 48)));
+  await v.engine.speak('Cash is healthy. Runway is four months.').done;
+  const [first, second] = limits.filter(ms => ms !== 2500);
+  assert.equal(first, 10000);
+  assert.ok(second > 15000 && second <= 16000, String(second));
+});

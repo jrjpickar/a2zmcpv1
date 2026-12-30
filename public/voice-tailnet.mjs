@@ -2,17 +2,22 @@
 // Same shape as createKokoro, so the page can use either. The Mac checks a short-lived pass; no key reaches the page.
 import { shortPieces } from './kokoro-tts.mjs';
 import { createChunkPlayer } from './voice-chunks.mjs';
+import { createVoiceSwitch } from './voice-switch.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) => fetch(...args), createPlayer = createChunkPlayer, retryMs = 300 } = {}) {
-  let context = null, loaded = null, pass = '', acknowledgement = null;
+export function createTailnetVoice({ tailnet, tailnetBackups = [], voice }, { fetchImpl = (...args) => fetch(...args), createPlayer = createChunkPlayer, retryMs = 300, hedgeMs = 3000 } = {}) {
+  const hosts = [tailnet, ...tailnetBackups], { first } = createVoiceSwitch(hosts);
+  let context = null, loaded = null, passes = new Map(), acknowledgement = null;
   const closing = new AbortController();
 
   function preload() {
     return loaded ??= (async () => {
-      const response = await fetchImpl(tailnet + '/health', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.any([closing.signal, AbortSignal.timeout(2500)]) });
-      if (!response.ok || !(await response.json()).ok) throw new Error('Office voice is not ready.');
+      // Ready when one of them is. The first sentence finds out about the others.
+      await Promise.any(hosts.map(async host => {
+        const response = await fetchImpl(host + '/health', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.any([closing.signal, AbortSignal.timeout(2500)]) });
+        if (!response.ok || !(await response.json()).ok) throw new Error('Office voice is not ready.');
+      }));
     })();
   }
 
@@ -23,29 +28,39 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
     await context.resume();
   }
 
-  async function synthesize(text, signal) {
-    for (let attempt = 0; ; attempt++) {
-      const response = await fetchImpl(tailnet + '/', {
-        method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + pass },
-        body: JSON.stringify({ text, voice }), signal: AbortSignal.any([signal, closing.signal, AbortSignal.timeout(10000)]),
+  // playing: how long earlier words still sound. The next piece may take that much longer before anyone hears a gap.
+  async function synthesize(text, signal, playing = 0) {
+    const limit = AbortSignal.any([signal, closing.signal, AbortSignal.timeout(Math.min(10000 + Math.floor(playing), 25000))]);
+    const make = async (host, stop) => {
+      const response = await fetchImpl(host + '/', {
+        method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (passes.get(host) || '') },
+        body: JSON.stringify({ text, voice }), signal: stop,
       });
-      if (response.ok) return response.arrayBuffer();
-      // Another caller is being served. Wait briefly, twice at most.
-      if (response.status !== 503 || attempt === 2) throw new Error('Office voice failed (' + response.status + ').');
-      await wait(retryMs);
-      signal.throwIfAborted();
+      if (!response.ok) throw Object.assign(new Error('Office voice failed (' + response.status + ').'), { busy: response.status === 503 });
+      const audio = await response.arrayBuffer();
+      return { audio, playMs: Math.max(0, (audio.byteLength - 44) / 48) };
+    };
+    for (let attempt = 0; ; attempt++) {
+      try { return (await first(make, { signal: limit, hedgeMs: Math.max(hedgeMs, playing) })).audio; }
+      catch (error) {
+        // Every computer said no. When the last one was busy, wait briefly, twice at most. A short network break is asked again once.
+        // A timeout or a stop is not.
+        if (limit.aborted || attempt >= (error?.busy ? 2 : error?.name === 'TypeError' ? 1 : 0)) throw error;
+        await wait(retryMs);
+        limit.throwIfAborted();
+      }
     }
   }
 
-  function setPass(value) {
-    pass = value || '';
-    if (pass && !acknowledgement) synthesize('One moment.', closing.signal).then(audio => { acknowledgement = audio; }).catch(() => {});
+  function setPass(value, backups = []) {
+    passes = new Map(hosts.map((host, i) => [host, (i ? backups[i - 1] : value) || '']));
+    if (value && !acknowledgement) synthesize('One moment.', closing.signal).then(audio => { acknowledgement = audio; }).catch(() => {});
   }
 
   function stream({ onStart, onChunk } = {}) {
     const controller = new AbortController();
     const pieces = [];
-    let ended = false, stopped = false, player = null, wake = () => {};
+    let ended = false, stopped = false, player = null, playsUntil = 0, wake = () => {};
     const done = (async () => {
       await Promise.all([unlock(), preload()]);
       if (stopped) return;
@@ -56,10 +71,11 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
           while (!pieces.length && !ended && !stopped) await new Promise(resolve => { wake = resolve; });
           if (stopped || !pieces.length) break;
           const started = performance.now();
-          const audio = await synthesize(pieces.shift(), controller.signal);
+          const audio = await synthesize(pieces.shift(), controller.signal, Math.max(0, playsUntil - started));
           if (stopped) break;
           // 24 kHz mono 16-bit WAV: 48 bytes a millisecond after the 44 byte header.
           const audioMs = Math.round((audio.byteLength - 44) / 48);
+          playsUntil = Math.max(performance.now(), playsUntil) + audioMs;
           player.add(audio);
           onChunk?.({ generationMs: Math.round(performance.now() - started), audioMs });
         }
@@ -104,5 +120,5 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
     context = null;
   }
 
-  return { where: ' (office Mac)', preload, unlock, setPass, speak, stream, ack, dispose };
+  return { where: ' (office voice)', preload, unlock, setPass, speak, stream, ack, dispose };
 }

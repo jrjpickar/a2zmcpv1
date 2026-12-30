@@ -90,6 +90,7 @@ Text to speech (optional; Kokoro in the browser is the default):
 - [ ] `VOICE_KOKORO_VOICE`, `VOICE_KOKORO_DTYPE`, `VOICE_KOKORO_DEVICE`.
 - [ ] `VOICE_TAILNET_URL`, `VOICE_TAILNET_SECRET` (N): the office Mac's Kokoro over Tailscale, for calls inside HighLevel. See [TAILNET-VOICE.md](TAILNET-VOICE.md).
 - [ ] `VOICE_TTS_URL`, `VOICE_TTS_KEY`: self-hosted TTS.
+- [ ] `VOICE_TTS_BACKUP_URLS`, `VOICE_TTS_BACKUP_KEYS` (VM) and `VOICE_TAILNET_BACKUP_URLS`, `VOICE_TAILNET_BACKUP_SECRETS` (N): backup voice computers. Optional.
 - [ ] `VOICE_EXTERNAL_TTS_APPROVED`, `VOICE_EXTERNAL_TTS_URL`, `VOICE_EXTERNAL_TTS_KEY`: external TTS, only with approval.
 
 Models and limits (optional; the code sets defaults and caps):
