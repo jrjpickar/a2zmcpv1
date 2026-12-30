@@ -39,6 +39,6 @@ test('every action has a scope, a risk level and a run function; MCP writes are 
     assert.equal(typeof entry.run, 'function');
     // Writes reach MCP only as the Jose preview and confirm pair, which is off unless MCP_DESK_WRITE=on and never reaches JARVIS.
     // jose_ai_bid starts an AI draft that waits in the Desk. Putting it in a proposal still takes the preview and confirm pair.
-    if (entry.risk === 'write' && entry.mcp) assert.ok(['jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'memory_add', 'memory_remove', 'person_settings_save', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
+    if (entry.risk === 'write' && entry.mcp) assert.ok(['jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'dispatch_crew_confirm', 'memory_add', 'memory_remove', 'person_settings_save', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
   }
 });

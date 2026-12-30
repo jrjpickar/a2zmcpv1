@@ -10,6 +10,7 @@ import { draftInput, mailFeed } from './mail-feed.mjs';
 import { callerMailbox, isPersonCaller } from './caller-mailbox.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
 import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS } from './dispatch-booking.mjs';
+import { crewReady, dispatchRoster, dispatchCrewPreview, dispatchCrewConfirm } from './dispatch-crew.mjs';
 import { dispatchScheduleConfirm, dispatchSchedulePreview, dispatchWonJob, opsWonJobs, scheduleReady, STEPS, wonJobsReady } from './dispatch-schedule.mjs';
 import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
@@ -422,6 +423,26 @@ actions.push(
     scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && scheduleReady(env),
     run: (args, { env, fetchImpl, user, now, note }) => dispatchScheduleConfirm(args, env, { user, fetchImpl, now, note }),
   },
+);
+
+const crewFields = {
+  jobId: jobIdArg, action: { type: 'string', enum: ['add', 'remove'] }, version: { type: 'integer', minimum: 0 },
+  workerIds: { type: 'array', items: string, minItems: 1, maxItems: 100 },
+  text: { type: 'object', properties: { mode: { type: 'string', enum: ['default', 'now', 'custom', 'none'] }, at: string }, required: ['mode'], additionalProperties: false },
+  confirmConflict: { type: 'boolean' }, confirmOverage: { type: 'boolean' },
+};
+actions.push(
+  { name: 'dispatch_roster', description: 'Read the Dispatch crew roster and availability for a job and date. Phone numbers are never returned.',
+    annotations: readHints, inputSchema: schema({ jobId: jobIdArg, date: day }, ['jobId', 'date']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: crewReady,
+    run: (args, { env, fetchImpl }) => dispatchRoster(args, env, { fetchImpl }) },
+  { name: 'dispatch_crew_preview', description: 'Check crew additions or removals, text timing and conflicts. Review warnings before confirming.',
+    annotations: readHints, inputSchema: schema(crewFields, ['jobId', 'action', 'version', 'workerIds']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: crewReady,
+    run: (args, { env, fetchImpl, user }) => dispatchCrewPreview(args, env, { fetchImpl, user }) },
+  { name: 'dispatch_crew_confirm', description: 'Confirm the reviewed crew change using the preview token. Requires MCP_SEND=on. The board handles notifications.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ ...crewFields, confirmToken: string }, ['jobId', 'action', 'version', 'workerIds', 'confirmToken']),
+    scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && crewReady(env),
+    run: (args, { env, fetchImpl, user }) => dispatchCrewConfirm(args, env, { fetchImpl, user }) },
 );
 
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.
