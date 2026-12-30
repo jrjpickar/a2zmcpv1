@@ -13,8 +13,8 @@ page in HighLevel -> Tailscale -> office Mac: words in, Kokoro speech out
 
 - The pass is signed, names no one, and ends one minute after the call. The voice key never reaches a page.
 - The Mac receives only the words to speak and the voice name.
-- If the Mac cannot be reached, the page uses the same Kokoro voice in the browser, which is slow. It tries the Mac again on the next call.
-- Calls served by the VM (the admin link) do not use this. They keep the server speech path.
+- If the main computer is busy, slow or off, the page asks the backup voice computers. Only when all of them fail does it use the same Kokoro voice in the browser, which is slow. It tries them again on the next call.
+- Calls served by the VM (the admin link) do not use this. They keep the server speech path, with its own backups. See [Switching](#switching-between-voice-computers).
 
 ## Set up
 
@@ -26,12 +26,12 @@ A different Mac or tailnet name also needs a change to `connect-src` in `netlify
 
 ## Browser setting
 
-Chrome and Edge treat Tailscale addresses as local, and block an embedded page from local addresses unless the outer page (HighLevel) allows it. The policy `LocalNetworkAccessIpAddressSpaceOverrides` (version 146 or later) marks one address and port as public. Ours names only the office Mac, port 443. No other local address is opened.
+Chrome and Edge treat Tailscale addresses as local, and block an embedded page from local addresses unless the outer page (HighLevel) allows it. The policy `LocalNetworkAccessIpAddressSpaceOverrides` (version 146 or later) marks one address and port as public. Ours names only the voice computers, port 443. A computer with the older setting can still use the main one. No other local address is opened.
 
 Make the files:
 
 ```bash
-python3 deploy/tts/browser-setting.py <folder> <Mac's Tailscale IPv4> <Mac's Tailscale IPv6>
+python3 deploy/tts/browser-setting.py <folder> <Mac's Tailscale IPv4> <Mac's Tailscale IPv6> [<IPv4> <IPv6> of each backup]
 ```
 
 - Mac: open the `.mobileconfig`, then approve it in System Settings > Device Management.
@@ -41,7 +41,7 @@ Check: `chrome://policy` lists the policy with no error. Phones cannot use these
 
 ## Check a call
 
-Under the answer, `Kokoro (office Mac) … ms` means this path worked. `Kokoro … ms` without it means the browser made the voice.
+Under the answer, `Kokoro (office voice) … ms` means this path worked. `Kokoro … ms` without it means the browser made the voice.
 
 ## Undo
 
@@ -96,7 +96,23 @@ python3 deploy/tts/device-key.py add andie backup
 
 The file is named `tailnet-voice-<voice computer>.json`. Send it and put it in `.donut` beside `tailnet-voice.json`, as above. Donut uses the main computer while it is up, then the backups in name order, and goes back to the main one when it returns. A computer that is off, busy or refuses the key is passed over in the same sentence. A computer that is up but too slow costs one wait; that sentence is made locally and the next one goes to a backup.
 
-Jose calls inside HighLevel use only the main computer.
+## Switching between voice computers
+
+Jose (admin link and HighLevel) uses the main computer first. The rules are in `public/voice-switch.mjs`:
+
+- Busy, off or refused: the next computer is asked in the same sentence.
+- No sound after 3 seconds, or after the words already playing if that is longer: the next one is asked too, and the first sound wins.
+- A computer that failed is asked last for 30 seconds. A backup leads only when it is clearly faster (under 70% of the main one's time). Measured speeds are forgotten after two minutes.
+- A voice computer gets the words, the voice name and its own key or pass. It never gets the person, their permissions or their notes.
+
+Turn on backups with settings. Leave them empty for one computer, as before. Use commas between computers, and the same order in both lists.
+
+| Where | Addresses | Keys |
+| --- | --- | --- |
+| VM (admin link) | `VOICE_TTS_BACKUP_URLS` | `VOICE_TTS_BACKUP_KEYS`: on each backup run `device-key.py add jose-vm backup` and copy the `key` from the file |
+| Netlify (HighLevel) | `VOICE_TAILNET_BACKUP_URLS` | `VOICE_TAILNET_BACKUP_SECRETS`: the `pass-secret` file on each backup |
+
+A backup outside `estimatorpc` and `jesses-imac` also needs `connect-src` in `netlify.toml` and `server/index.mjs`. A Windows voice computer made before this version has no `pass-secret`: copy the new `windows-host.py` into its `service` folder, make the file, and restart it. The VM reaches the computers through Tailscale directly; the SSH link is needed only for the main one.
 
 ### Make a Windows PC a voice computer
 
@@ -118,7 +134,23 @@ py -3.12 device-key.py add andie backup
 
 `share` starts the service at sign-in and shares it with the tailnet only. It stops if Funnel is on or the PC already shares something else on port 443. Shares on other ports stay. `windows-host.py stop` undoes it. The PC must be signed in and awake. If a file will not load during the install (`DLL load failed`), install the Microsoft Visual C++ x64 runtime and run it again.
 
-A second Mac uses `install-local-mac.sh` and `setup-tailnet.sh`. It also needs the login service `com.a2z.jose.voice` and a `tts-key` file, which the installer does not make yet.
+### Make another Mac a voice computer
+
+Needs Python 3.10 to 3.12, Tailscale, about 3 GB of disk and 2 GB of free memory. In the folder with the `deploy/tts` files, one step at a time:
+
+```bash
+bash install-local-mac.sh
+```
+
+```bash
+bash mac-login-service.sh
+```
+
+```bash
+bash setup-tailnet.sh
+```
+
+The second step makes the key, tests the speed with the same limits as Windows, and starts the voice at login. If the test fails, that Mac is too slow and nothing starts. Running it again changes nothing.
 
 ## Limits on the service
 

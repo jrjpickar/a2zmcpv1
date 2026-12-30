@@ -14,7 +14,7 @@ const rpc = (token, method, params, over = env) => mcp(new Request('https://ops.
 }), { env: over, fetchImpl: async () => Response.json({ status: 'draft_saved' }) }).then(r => r.json().then(body => ({ status: r.status, body })));
 
 test('main key keeps every tool; a scoped token sees and calls only its scope', async () => {
-  assert.equal((await rpc(key, 'tools/list')).body.result.tools.length, 11); // seven plus whoami and the three memory tools
+  assert.equal((await rpc(key, 'tools/list')).body.result.tools.length, 14); // seven plus whoami, the four memory tools and the two settings tools
   const scoped = await rpc(reportsOnly, 'tools/list');
   assert.deepEqual(scoped.body.result.tools.map(tool => tool.name), ['a2z_operating_report', 'metric_history', 'whoami']);
   const report = await rpc(reportsOnly, 'tools/call', { name: 'a2z_operating_report', arguments: { preset: 'mtd' } });
@@ -39,6 +39,6 @@ test('every action has a scope, a risk level and a run function; MCP writes are 
     assert.equal(typeof entry.run, 'function');
     // Writes reach MCP only as the Jose preview and confirm pair, which is off unless MCP_DESK_WRITE=on and never reaches JARVIS.
     // jose_ai_bid starts an AI draft that waits in the Desk. Putting it in a proposal still takes the preview and confirm pair.
-    if (entry.risk === 'write' && entry.mcp) assert.ok(['jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'memory_add', 'memory_remove', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
+    if (entry.risk === 'write' && entry.mcp) assert.ok(['jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'memory_add', 'memory_remove', 'person_settings_save', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
   }
 });

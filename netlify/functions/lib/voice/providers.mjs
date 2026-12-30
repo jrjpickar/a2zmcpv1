@@ -34,6 +34,7 @@ export function speechModes(env) {
 
 export { isNoiseTranscript } from '../../../../public/voice-noise.mjs';
 import { shortPieces } from '../../../../public/kokoro-tts.mjs';
+import { pageHosts, requestTailnetSpeech, speechSwitch } from './hosts.mjs';
 
 // In-browser Kokoro voice (public/kokoro-tts.mjs). VOICE_KOKORO_VOICE, for example am_michael. Optional VOICE_KOKORO_DTYPE, VOICE_KOKORO_DEVICE.
 export function kokoroConfig(env) {
@@ -51,17 +52,19 @@ export function kokoroConfig(env) {
 export const ttsStreaming = env => env.VOICE_TTS_STREAM === '1' && Boolean(env.VOICE_TTS_URL);
 // The office Mac's Kokoro over Tailscale (public/voice-tailnet.mjs). The page calls it directly, so this server sends only
 // its address and a pass that ends with the call. Kokoro in the browser is the fallback.
-const tailnetVoice = env => /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(env.VOICE_TAILNET_URL || '') && (env.VOICE_TAILNET_SECRET || '').length >= 32;
 export function ttsConfig(env) {
   if (ttsStreaming(env)) return { engine: 'server', stream: true };
   const kokoro = kokoroConfig(env);
-  return tailnetVoice(env) ? { ...(kokoro || { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'wasm' }), tailnet: env.VOICE_TAILNET_URL } : kokoro;
+  const [main, ...backups] = pageHosts(env);
+  return main ? { ...(kokoro || { engine: 'kokoro', voice: 'am_michael', dtype: '', device: 'wasm' }), tailnet: main.url, ...(backups.length ? { tailnetBackups: backups.map(host => host.url) } : {}) } : kokoro;
 }
-// One minute past the call, so the last answer can finish. It names no one.
+// One minute past the call, so the last answer can finish. It names no one. Each voice computer has its own secret, so each gets its own pass.
 export function voicePass(env, expires) {
-  if (ttsStreaming(env) || !tailnetVoice(env)) return {};
+  const hosts = ttsStreaming(env) ? [] : pageHosts(env);
+  if (!hosts.length) return {};
   const payload = (expires + 60000) + '.' + randomBytes(12).toString('base64url');
-  return { ttsPass: payload + '.' + createHmac('sha256', env.VOICE_TAILNET_SECRET).update('a2z-tailnet-voice-v1.' + payload).digest('base64url') };
+  const [ttsPass, ...ttsBackupPasses] = hosts.map(host => payload + '.' + createHmac('sha256', host.key).update('a2z-tailnet-voice-v1.' + payload).digest('base64url'));
+  return { ttsPass, ...(ttsBackupPasses.length ? { ttsBackupPasses } : {}) };
 }
 
 export function reasoningProviders(env) {
@@ -83,12 +86,12 @@ function adapterSignal(signal, env) {
 }
 
 // timeoutMs shortens the usual limit. limitMs replaces it: speech may take longer while earlier words are still playing.
-async function requestProvider(ctx, url, options, { timeoutMs, limitMs } = {}) {
+async function requestProvider(ctx, url, options, { timeoutMs, limitMs, tailnet } = {}) {
   ctx.signal.throwIfAborted();
   const privateSpeech = String(url).startsWith('unix:');
   const signal = limitMs ? AbortSignal.any([ctx.signal, AbortSignal.timeout(limitMs)]) : privateSpeech ? AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)]) : adapterSignal(ctx.signal, ctx.env);
   const init = { method: 'POST', redirect: 'error', ...options, signal: timeoutMs ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : signal };
-  const response = await (privateSpeech ? requestUnixSpeech(url, init) : ctx.fetchImpl(url, init));
+  const response = await (privateSpeech ? requestUnixSpeech(url, init) : tailnet ? (ctx.tailnetImpl || requestTailnetSpeech)(url, init) : ctx.fetchImpl(url, init));
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     const wait = Number(response.headers.get('retry-after')) * 1000;
@@ -303,16 +306,17 @@ async function reasonOnce(ctx, messages, providers, rests, { onSentence, maxToke
   }));
 }
 
+// ctx.speechHost: the voice computer to ask. Without it, the main one.
 export async function synthesize(ctx, text) {
-  const { env } = ctx;
-  const url = env.VOICE_TTS_URL || (env.VOICE_EXTERNAL_TTS_APPROVED === '1' && env.VOICE_EXTERNAL_TTS_URL);
+  const { env, speechHost } = ctx;
+  const url = speechHost?.url || env.VOICE_TTS_URL || (env.VOICE_EXTERNAL_TTS_APPROVED === '1' && env.VOICE_EXTERNAL_TTS_URL);
   if (!url) return null;
-  const key = env.VOICE_TTS_URL ? env.VOICE_TTS_KEY : env.VOICE_EXTERNAL_TTS_KEY;
+  const key = speechHost ? speechHost.key : env.VOICE_TTS_URL ? env.VOICE_TTS_KEY : env.VOICE_EXTERNAL_TTS_KEY;
   try {
     const response = await requestProvider(ctx, url, {
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
       body: JSON.stringify({ text, ...(env.VOICE_TTS_URL && env.VOICE_TTS_VOICE ? { voice: env.VOICE_TTS_VOICE } : {}) }),
-    }, { limitMs: ctx.speechLimitMs });
+    }, { limitMs: ctx.speechLimitMs, tailnet: speechHost?.tailnet });
     const type = response.headers.get('content-type')?.split(';')[0];
     if (!['audio/mpeg', 'audio/wav', 'audio/mp4'].includes(type)) {
       void response.body?.cancel().catch(() => {});
@@ -331,6 +335,7 @@ export async function synthesize(ctx, text) {
 // Patience is silence, not work: while earlier pieces still play, the next one may take that much longer.
 const SPEECH_RETRY_MS = 400, SPEECH_TRIES = 4, SPEECH_WAIT_MS = 8000, SLOW_WAIT_MS = 4000, SLOW_FOR_MS = 60000;
 const MAX_PIECE_MS = 25000; // the page gives a turn up after 30 seconds with no event
+const HEDGE_MS = 3000; // with a second voice computer: how long one may work in silence before the next is asked too
 const SLOW_AFTER = 2; // one miss is a busy moment; from the second in a row the caller waits less before the backup voice
 // 24 kHz mono 16-bit WAV: 48 bytes a millisecond after the 44 byte header. Other formats count as no time.
 const playMs = audio => (audio.type === 'audio/wav' ? Math.max(0, (audio.base64.length * 0.75 - 44) / 48) : 0);
@@ -344,10 +349,17 @@ async function speakPiece(ctx, text) {
   const wait = Math.floor(Math.min((misses >= SLOW_AFTER ? SLOW_WAIT_MS : SPEECH_WAIT_MS) + playing, MAX_PIECE_MS, (ctx.speechUntil ?? Infinity) - Date.now())); // AbortSignal.timeout takes whole numbers only
   if (wait <= 0) return null;
   const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(wait)]);
+  const { hosts, first } = speechSwitch(ctx.env);
   let reason = 'failed';
   for (let attempt = 1; attempt <= SPEECH_TRIES; attempt++) {
     let failure = null;
-    const audio = await synthesize({ ...ctx, signal, speechLimitMs: wait, onSpeechError: error => { failure = error; } }, text).catch(() => null);
+    const make = async (url, stop) => {
+      let error;
+      const sound = await synthesize({ ...ctx, signal: stop, speechHost: hosts.get(url), speechLimitMs: wait, onSpeechError: e => { error = e; } }, text);
+      if (!sound) throw Object.assign(error || new Error('No sound.'), { busy: error?.httpStatus === 503 });
+      return { sound, playMs: playMs(sound) };
+    };
+    const audio = await first(make, { signal, hedgeMs: Math.max(HEDGE_MS, playing) }).then(result => result.sound, error => { failure = error; return null; });
     ctx.signal.throwIfAborted();
     if (audio) { missedSpeech.delete(ctx.env); return audio; }
     if (signal.aborted) { reason = 'timeout'; break; }

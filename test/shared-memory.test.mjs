@@ -149,3 +149,34 @@ test('dashboard and Slack chat with Jose read the same memory', async () => {
   assert.match(dana, /Delta Tools/); assert.match(dana, /Maple/);
   assert.match(eve, /Delta Tools/); assert.doesNotMatch(eve, /Maple/);
 });
+
+test('a person can list all their own items on another computer, and nobody else\'s', async () => {
+  const t = await rig();
+  await t.call('dana', 'memory_add', { text: 'From now on keep answers short', scope: 'me', source: 'donut' });
+  await t.call('ann', 'memory_add', { text: 'The yard opens at five', scope: 'team' });
+  const { items, total } = await t.call('dana', 'memory_list', {});
+  assert.deepEqual([items.map(item => item.text), total], [['From now on keep answers short'], 1]);
+  assert.deepEqual((await t.call('eve', 'memory_list', {})).items, []);
+});
+
+test('Donut settings follow the person, never the computer or an argument', async () => {
+  const t = await rig(), now = Date.now();
+  assert.deepEqual(await t.call('dana', 'person_settings_get', {}), { settings: null, at: 0 });
+  const mine = { look: { name: 'Sprinkles' }, voice: { voice: 'am_michael', speed: 1.1 }, readReplies: true };
+  assert.deepEqual(await t.call('dana', 'person_settings_save', { settings: mine, at: now - 1000 }), { settings: mine, at: now - 1000 });
+  assert.deepEqual((await t.call('dana', 'person_settings_get', {})).settings, mine);
+  assert.equal((await t.call('eve', 'person_settings_get', {})).settings, null);
+  const old = await t.call('dana', 'person_settings_save', { settings: { readReplies: false }, at: now - 5000 });
+  assert.deepEqual(old.settings, mine, 'an older change does not win');
+  const future = await t.call('dana', 'person_settings_save', { settings: { readReplies: false }, at: now + 9e9 });
+  assert.ok(future.at <= Date.now(), 'a fast clock cannot win for ever');
+});
+
+test('Donut settings refuse permissions, folders and passphrases, and a key that names no one', async () => {
+  const t = await rig(), at = Date.now() - 1000;
+  for (const settings of [{ permissions: ['desktop'] }, { role: 'owner' }, { folders: ['/'] }, { teamUser: 'eve' }, { hash: 'a' }, { execution: {} }, { readReplies: 'yes' }, { look: { name: 'x'.repeat(9000) } }]) {
+    assert.ok((await t.call('dana', 'person_settings_save', { settings, at })).error, Object.keys(settings)[0]);
+  }
+  assert.equal((await t.call('dana', 'person_settings_get', {})).settings, null);
+  assert.match((await t.call(MCP_KEY, 'person_settings_get', {})).error, /does not name a person/);
+});

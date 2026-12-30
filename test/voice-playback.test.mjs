@@ -47,7 +47,7 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     engines.push(engine);
     return engine;
   };
-  const createTailnetVoice = () => Object.assign(createKokoro(), { where: ' (office Mac)', setPass(value) { this.pass = value; },
+  const createTailnetVoice = () => Object.assign(createKokoro(), { where: ' (office voice)', setPass(value) { this.pass = value; },
     async preload() { if (!officeUp) throw new Error('unreachable'); } });
   const fetch = async (_url, options) => {
     const body = JSON.parse(options.body);
@@ -327,7 +327,7 @@ test('without Tailscale the page uses Kokoro in the browser, and tries the offic
   assert.equal(p.engines[0].disposed, true);
   assert.equal(p.engines[1].where, undefined);
   await p.start();
-  assert.equal(p.engines[2].where, ' (office Mac)');
+  assert.equal(p.engines[2].where, ' (office voice)');
 });
 
 test('an office failure before any sound speaks once with browser Kokoro, not the system voice', async t => {

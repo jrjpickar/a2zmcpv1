@@ -102,7 +102,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, privateMode = false, audioContext = null;
   // The last interrupted turn whose answer was on the page and had started to sound. The next turn names it, in case the cancel was lost.
   let toldTurn = null;
-  let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '';
+  let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '', ttsBackupPasses = [];
   // Presentation state. Every value here is set from a real call event, never from a timer.
   let failure = null, micIssue = '', hearing = false, soundHeld = false;
   // Speech choices that failed on this call. Order: server (our VM, then Groq), browser, typing. Pressing a mic button tries them again.
@@ -241,7 +241,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
     voiceConfig = signature;
     voiceState = 'Voice loading…';
     const engine = kokoro = config.tailnet && !tailnetDown ? createTailnetVoice(config) : createKokoro(config);
-    engine.setPass?.(ttsPass);
+    engine.setPass?.(ttsPass, ttsBackupPasses);
     engine.preload().then(() => {
       if (kokoro !== engine || closed) return;
       voiceState = 'Voice ready';
@@ -497,8 +497,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       }
       tailnetDown = false;
       prepareVoice(response.tts);
-      ttsPass = response.ttsPass;
-      kokoro?.setPass?.(ttsPass);
+      ttsPass = response.ttsPass; ttsBackupPasses = response.ttsBackupPasses || [];
+      kokoro?.setPass?.(ttsPass, ttsBackupPasses);
       void kokoro?.unlock().catch(() => {});
       ready = true;
       setRoute({ type: 'resumed' });

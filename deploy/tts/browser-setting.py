@@ -1,7 +1,7 @@
-"""Write the browser setting that lets the call page, inside HighLevel, reach the voice Mac over Tailscale.
+"""Write the browser setting that lets the call page, inside HighLevel, reach the voice computers over Tailscale.
 
-It marks only the voice Mac's own Tailscale address, port 443, as public. Chrome and Edge 146 or later.
-Usage: python3 browser-setting.py <output folder> <tailscale IPv4> <tailscale IPv6>
+It marks only the voice computers' own Tailscale addresses, port 443, as public. Chrome and Edge 146 or later.
+Usage: python3 browser-setting.py <output folder> <tailscale IPv4> <tailscale IPv6> [<IPv4> <IPv6> of each backup voice computer]
 """
 import ipaddress
 import plistlib
@@ -13,10 +13,14 @@ NAME = "LocalNetworkAccessIpAddressSpaceOverrides"
 
 
 def main():
-    out, v4, v6 = Path(sys.argv[1]), ipaddress.IPv4Address(sys.argv[2]), ipaddress.IPv6Address(sys.argv[3])
-    if v4 not in ipaddress.ip_network("100.64.0.0/10") or v6 not in ipaddress.ip_network("fd7a:115c:a1e0::/48"):
-        raise SystemExit("These are not Tailscale addresses.")
-    values = [f"{v4}:443=public", f"[{v6}]:443=public"]
+    if len(sys.argv) < 4 or len(sys.argv) % 2:
+        raise SystemExit(__doc__)
+    out, values = Path(sys.argv[1]), []
+    for four, six in zip(sys.argv[2::2], sys.argv[3::2]):
+        v4, v6 = ipaddress.IPv4Address(four), ipaddress.IPv6Address(six)
+        if v4 not in ipaddress.ip_network("100.64.0.0/10") or v6 not in ipaddress.ip_network("fd7a:115c:a1e0::/48"):
+            raise SystemExit("These are not Tailscale addresses.")
+        values += [f"{v4}:443=public", f"[{v6}]:443=public"]
     out.mkdir(parents=True, exist_ok=True)
 
     def payload(kind, name, **more):

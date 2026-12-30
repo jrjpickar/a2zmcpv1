@@ -171,7 +171,7 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     engines.push(engine);
     return engine;
   };
-  const createTailnetVoice = () => Object.assign(createKokoro(), { where: ' (office Mac)' });
+  const createTailnetVoice = () => Object.assign(createKokoro(), { where: ' (office voice)' });
   const fetch = async (_url, options) => {
     const body = JSON.parse(options.body);
     requests.push(body);
