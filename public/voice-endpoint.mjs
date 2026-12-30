@@ -16,6 +16,8 @@ const DANGLING = new Set(('a an the to for of and or but with about on at in fro
   'draft write send create make call tell ask check find pull show get give put set open start jose').split(/\s+/));
 // Finished, but a caller who says only this usually has a name, an address or a message still to give.
 const NEEDS_OBJECT_END = /\b(?:e-?mail|message|text|note|reply|change orders?|proposal|estimate|lead|draft)\s*$/i;
+// Whole questions that end on a dangling word. Speech to text often leaves the question mark off.
+const WHOLE_QUESTION = /^(?:(?:hey|hi|ok(?:ay)?|so|and|please|jose|um+|uh+)[,\s]+)*(?:(?:can you tell me|tell me|do you know)\s+)?(?:who (?:am i|i am)|who am i signed in as|who are you talking to|what do i have access to)[.\s]*$/i;
 const GREETING_ONLY = /^\s*(?:(?:hey|hi|hello|yo|ok(?:ay)?|good (?:morning|afternoon|evening))[,\s]*)*(?:jose)?[,.!\s]*$/i;
 const words = text => String(text || '').toLowerCase().replace(/[^a-z0-9'\s-]/g, ' ').split(/\s+/).filter(Boolean);
 
@@ -25,6 +27,7 @@ export function completeness(text) {
   if (/(?:\.\.\.|…|[,;:-])\s*$/.test(raw)) return 'hard';
   if (GREETING_ONLY.test(raw)) return 'hard';
   if (/[?!]\s*$/.test(raw)) return 'complete';
+  if (WHOLE_QUESTION.test(raw)) return 'soft';
   const list = words(raw);
   const last = list.at(-1);
   if (!last) return 'complete';

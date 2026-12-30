@@ -138,7 +138,7 @@ test('a repeated turn id runs once: the repeat is refused as already handled wit
 });
 
 // Page: a fake DOM and a fake turn stream, as the playback test uses. Only the parts these tests read are kept.
-async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }) {
+async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm' }, chunkPlayer = () => { throw new Error('Unexpected server audio'); }) {
   const source = (await readFile(new URL('../public/voice.js', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '').replace('export function mountVoice', 'function mountVoice');
   const elements = new Map();
@@ -184,7 +184,7 @@ async function page(tts = { engine: 'kokoro', voice: 'am_michael', device: 'wasm
     return Response.json({ token: 'test-token', expires: Date.now() + 600000, stt: ['vm'], tts, ttsPass: 'test-pass' });
   };
   const mount = new Function('window', 'document', 'fetch', 'createKokoro', 'createTailnetVoice', 'isInterruption', 'isNoiseTranscript', 'createChunkPlayer', 'createTurnJoiner', 'initialRoute', 'reduceRoute', 'routeQuiet', 'routeText', 'createOnce', 'SpeechSynthesisUtterance', 'navigator', 'AudioWorkletNode', source + '\nreturn mountVoice;')
-    (window, document, fetch, createKokoro, createTailnetVoice, () => false, () => false, () => { throw new Error('Unexpected server audio'); }, createTurnJoiner, initialRoute, reduceRoute, routeQuiet, routeText, createOnce, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
+    (window, document, fetch, createKokoro, createTailnetVoice, () => false, () => false, chunkPlayer, createTurnJoiner, initialRoute, reduceRoute, routeQuiet, routeText, createOnce, class { constructor(text) { this.text = text; } }, navigator, AudioWorkletNode);
   const call = mount(root);
   await flush();
   const emit = event => turnController.enqueue(new TextEncoder().encode(JSON.stringify(event) + '\n'));
@@ -965,4 +965,106 @@ test('a refused second confirm leaves no false message behind', async () => {
   await Promise.all([s.turn({ audio: wavAudio() }), s.turn({ text: 'confirm', approvalId: preview.approval.id })]);
   assert.doesNotMatch((await s.say('What about the Desk?')).answer, /lost track/);
   assert.equal(f.writes('create_opportunity'), 1);
+});
+
+// A confirmed lead whose reply is cut off while it is spoken: the answer and its first sound went out, the second never comes.
+async function cutWhileSpeaking(act = 'confirm', seed = null) {
+  const f = leadCall();
+  Object.assign(f.env, { VOICE_TTS_URL: 'http://tts.test/speech', VOICE_TTS_STREAM: '1' });
+  const real = f.context.fetchImpl;
+  let sounds = 0;
+  f.context.fetchImpl = async (url, init) => {
+    if (url !== f.env.VOICE_TTS_URL) return real(url, init);
+    if (++sounds === 1) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'audio/wav' } });
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+  };
+  const s = await f.start();
+  const preview = await leadPreview(f, s);
+  const key = sessionKey(s.auth['x-a2z-voice']);
+  if (seed) {
+    const current = await f.context.store.getWithMetadata(key, { type: 'json' });
+    await f.context.store.setJSON(key, { ...current.data, pending: null, notice: seed }, { onlyIfMatch: current.etag });
+  }
+  const id = randomUUID();
+  const response = await s.turn({ id, text: act, ...(!seed && { approvalId: preview.approval.id }), stream: true, speak: true, audioStream: true });
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let text = '';
+  while (!/"type":"audio","kind":"answer"/.test(text)) { const { done, value } = await reader.read(); assert.ok(!done, text); text += decoder.decode(value); }
+  assert.match(text, /"type":"answer"/);
+  const rest = async () => { while (!(await reader.read()).done); };
+  return { f, s, id, rest, cancel: data => f.post({ action: 'cancel', id, ...data }, s.auth) };
+}
+test('a result that was heard before the interruption is not told again', async () => {
+  const { f, s, rest, cancel } = await cutWhileSpeaking();
+  assert.equal((await cancel({ told: true })).status, 200);
+  await rest();
+  const next = await s.say('What about the Desk?');
+  assert.doesNotMatch(next.answer, /I created the opportunity|say that last part again/);
+  assert.equal(f.writes('create_opportunity'), 1);
+});
+test('a result the page did not play is still told on the next turn', async () => {
+  const { f, s, rest, cancel } = await cutWhileSpeaking();
+  await cancel();
+  await rest();
+  assert.match((await s.say('What about the Desk?')).answer, /I created the opportunity.*say that last part again/);
+  assert.doesNotMatch((await s.say('What about the Desk?')).answer, /I created the opportunity/);
+  assert.equal(f.writes('create_opportunity'), 1);
+});
+test('when the cancel does not say it, the next turn can: the result is not told again', async () => {
+  const { f, s, id, rest, cancel } = await cutWhileSpeaking();
+  await cancel();
+  await rest();
+  assert.match((await storedState(f, s.auth)).notice, /I created the opportunity/);
+  assert.doesNotMatch((await (await s.turn({ text: 'What about the Desk?', told: id })).json()).answer, /I created the opportunity/);
+});
+test('an earlier result interrupted while it is being told is not told a third time, and a newer one is kept', async () => {
+  const { f, s, rest, cancel } = await cutWhileSpeaking('What about the Desk?', 'Saved. The earlier bid is in the Desk.');
+  const key = sessionKey(s.auth['x-a2z-voice']);
+  const current = await f.context.store.getWithMetadata(key, { type: 'json' });
+  await f.context.store.setJSON(key, { ...current.data, notice: current.data.notice + ' A newer lead was saved.' }, { onlyIfMatch: current.etag });
+  await cancel({ told: true });
+  await rest();
+  assert.match((await s.say('What about the Desk?')).answer, /^A newer lead was saved\./);
+});
+test('naming a turn this call never had changes nothing', async () => {
+  const { s } = await waitingOutcome();
+  assert.match((await (await s.turn({ text: 'What about the Desk?', told: randomUUID() })).json()).answer, /^Saved\. The earlier bid/);
+});
+
+test('the page says a result was told only after it was shown and started to sound', async t => {
+  for (const heard of [true, false]) {
+    let play = null;
+    const p = await page({ engine: 'server', stream: true }, () => ({ add(_audio, { onPlay } = {}) { play = onPlay; }, end() {}, stop() {}, done: new Promise(() => {}) }));
+    t.after(() => p.call.unavailable());
+    await p.start();
+    await p.send();
+    const first = p.requests.at(-1).id;
+    p.emit({ type: 'answer', answer: 'Saved.' });
+    p.emit({ type: 'audio', kind: 'answer', seq: 0, text: 'Saved.', audio: { type: 'audio/wav', base64: 'AQID' } });
+    await flush();
+    assert.equal(typeof play, 'function');
+    if (heard) play();
+    p.get('interrupt').onclick();
+    await flush();
+    assert.equal(p.requests.find(r => r.action === 'cancel').told, heard ? true : undefined);
+    await p.send();
+    assert.equal(p.requests.at(-1).told, heard ? first : undefined);
+  }
+});
+
+test('with Kokoro on the page the turn is finished before Jose speaks, so an interruption leaves nothing to repeat', async t => {
+  const p = await page();
+  t.after(() => p.call.unavailable());
+  await p.start();
+  await p.send();
+  assert.equal(p.requests.at(-1).speak, false);
+  assert.equal(p.requests.at(-1).audioStream, undefined);
+  p.emit(result({ answer: 'Saved.' }));
+  p.finish();
+  await flush();
+  assert.equal(p.engines[0].jobs.length, 1, 'Jose is speaking');
+  p.get('interrupt').onclick();
+  await flush();
+  assert.equal(p.engines[0].jobs[0].stopped, true);
+  assert.equal(p.requests.some(r => r.action === 'cancel'), false, 'no turn is open to cancel');
 });

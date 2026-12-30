@@ -59,7 +59,8 @@ Jose solves unfamiliar problems, checks difficult conclusions, and hands what wa
 - After the claim, a cancel, a new message or a closed page does not stop the write. Its outcome is kept and told on the next turn.
 - If the outcome is unknown, Jose says to check the Desk, and warns before the same request can be confirmed again.
 - Merging with Codex's `0638b7c` conflicts in four places, all in `voice.mjs`. Keep `answerTurn` and pass `privateVoice` through it and `turn`. Keep both `fetchImpl: deskWrites` and `localOnly: Boolean(privateVoice)`. Without `deskWrites` the once-only guard is gone.
-- Known limits: an outcome can be told twice if the person interrupts it while it is spoken. The repeat warning needs the same details. Outcomes live only in the call.
+- An outcome that is cut off is told on the next turn, unless the page reports that its answer was shown and had started to sound (`told` on `cancel` and on the next `turn`). A lost connection before that means it is told again.
+- Known limits: the repeat warning needs the same details. Outcomes live only in the call.
 
 ## What Donut does with a package
 

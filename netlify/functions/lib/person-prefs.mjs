@@ -35,15 +35,39 @@ export async function savePrefs(store, uid, change, by = uid) {
   return data;
 }
 
+// Same words = same note: case, spacing and punctuation do not count. A note of only punctuation keeps its plain form.
+export const noteKey = text => { const plain = String(text ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim(); return plain.replace(/[^\p{L}\p{M}\p{N}_ ]/gu, '').replace(/\s+/g, ' ').trim() || plain; };
+
+// A note with the same words as one already saved returns that note and adds nothing, even at the limit.
 export async function addNote(store, uid, text) {
   const value = clean(text, PREF_LIMITS.note);
   if (!value) throw Object.assign(new Error('Enter a note.'), { agentStatus: 400 });
-  const note = { id: randomUUID(), text: value, at: new Date().toISOString() };
+  const key = noteKey(value);
+  let saved;
   await update(store, keyFor(uid), fresh, prefs => {
+    const same = prefs.notes.find(note => noteKey(note.text) === key);
+    if (same) { saved = { ...same }; return false; }
     if (prefs.notes.length >= PREF_LIMITS.notes) throw Object.assign(new Error('You have ' + PREF_LIMITS.notes + ' saved notes, the most I can keep. Remove one first: DM me "my settings".'), { agentStatus: 409 });
-    prefs.notes.unshift(note);
+    saved = { id: randomUUID(), text: value, at: new Date().toISOString() };
+    prefs.notes.unshift(saved);
   });
-  return note;
+  return saved;
+}
+
+// One write: the note keeps its id and place, and the old text is replaced only if the whole change saves.
+export async function editNote(store, uid, id, text) {
+  const value = clean(text, PREF_LIMITS.note);
+  if (!value) throw Object.assign(new Error('Enter a note.'), { agentStatus: 400 });
+  const key = noteKey(value);
+  let edited;
+  await update(store, keyFor(uid), fresh, prefs => {
+    const index = prefs.notes.findIndex(note => note.id === id);
+    if (index < 0) throw Object.assign(new Error('Memory item not found.'), { agentStatus: 404 });
+    if (prefs.notes.some((note, at) => at !== index && noteKey(note.text) === key)) throw Object.assign(new Error('You already have that note.'), { agentStatus: 409 });
+    prefs.notes[index] = { ...prefs.notes[index], text: value, at: new Date().toISOString() };
+    edited = { ...prefs.notes[index] };
+  });
+  return edited;
 }
 
 // Text added to the system prompt for this person only.

@@ -12,6 +12,7 @@ import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { memoryRequest, memoryTurn, RECALL_RULE, recallFor } from './lib/voice/person-memory.mjs';
+import { identityAnswer, identityRequest } from './lib/voice/identity.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, signDashboardLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
 import { capabilityAnswer, continuesDraft, isEmailDraftStart, isNewRequest, newEmailTask, TASK_MS } from './lib/jose-task.mjs';
@@ -150,6 +151,18 @@ const actOf = pending => createHash('sha256').update(JSON.stringify([pending.act
 const SETTLED = [200, 202, 400, 403, 404, 409, 422];
 const LOST = 'Jose lost track of the last Desk request. Check the Desk before you ask again.';
 const addNotice = (held, text) => (!held ? text : held.includes(text) ? held : held + ' ' + text);
+const withoutNotice = (held, text) => { const at = held?.indexOf(text) ?? -1; return at < 0 ? held : (held.slice(0, at).trim() + ' ' + held.slice(at + text.length).trim()).trim() || null; };
+// Keep what a cut-off turn was saying for the next turn. `replay` remembers which turn said it.
+const leaveNotice = (current, id, text) => ({ ...current, notice: addNotice(current.notice, text),
+  ...(!current.notice?.includes(text) && { replay: [...(current.replay || []), { id, text }].slice(-5) }) });
+// The page says this turn's answer was shown and had started to sound, so its outcome is not told again.
+// Only the page knows that: an answer the server sent can still be lost on the way.
+const markTold = (current, id) => {
+  if (typeof id !== 'string' || !current.turns.includes(id)) return current;
+  const replay = current.replay || [];
+  return { ...current, told: [...(current.told || []).filter(item => item !== id), id].slice(-10), replay: replay.filter(item => item.id !== id),
+    notice: replay.filter(item => item.id === id).reduce((held, item) => withoutNotice(held, item.text), current.notice ?? null) };
+};
 const MAYBE_DONE = 'Check the Desk first. A request just like this may already have gone through. ';
 // A Desk write is a request body with dryRun false. Previews and reads say dryRun true or leave it out.
 const writesToDesk = body => { try { return typeof body === 'string' && JSON.parse(body).dryRun === false; } catch { return false; } };
@@ -258,7 +271,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     if (clicked !== null && spentBy(current) && pendingIdOf(current.pending) === clicked) throw Object.assign(fault(409, SENT), { code: 'approval_changed' });
     // A click must name the pending action it means. Refused here, before any claim.
     if (clicked !== null && approvalOf(current.pending)?.id !== clicked) throw approvalChanged();
-    return { ...current, turns: [...current.turns, body.id], active: body.id };
+    return { ...markTold(current, body.told), turns: [...current.turns, body.id], active: body.id };
   });
   // The pending action this turn read. The claim below only takes that one.
   const pendingId = approvalOf(session.pending)?.id ?? null;
@@ -378,8 +391,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const notice = (await store.getWithMetadata(key, { type: 'json' }))?.data?.notice;
     // A decision about a newer open action goes to that action first. The outcome then waits for the next turn.
     if (notice && !(deciding && approvalOf(session.pending) && !spentBy(session))) {
+      // If the person interrupts once this is being spoken, it is not told again.
+      if (streamAudio) await update(store, key, current => ({ ...current, replay: [...(current.replay || []), { id: body.id, text: notice }].slice(-5) }));
       const response = await fixedReply(notice + (deciding ? '' : ' Now, say that last part again.'));
-      await update(store, key, current => current.active === body.id && current.notice === notice ? { ...current, notice: null, pending: spentBy(current) ? null : current.pending } : current);
+      await update(store, key, current => current.active === body.id && current.notice?.includes(notice) ? { ...current, notice: withoutNotice(current.notice, notice), pending: spentBy(current) ? null : current.pending } : current);
       return response;
     }
     if (spentBy(session)) {
@@ -408,11 +423,14 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const learned = (answer, extra = {}) => ({ unanswered: null, lastNote: extra.note || null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, extra.memory ? '[memory request]' : openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact || extra.memory ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
     const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
       mailbox: () => signInMailbox(access, env, { directory, fetchImpl }), readMail: true, onWait: text => emit?.({ type: 'ack', text }) };
-    const person = who.uid ? directory.userByUid(who.uid) : null;
+    // A shared key acts as the configured operator for the Desk, but it does not show who is calling. It gets no name and no private memory.
+    const person = who.uid && !who.shared ? directory.userByUid(who.uid) : null;
     const memory = { openStore: async () => (openStore ? openStore() : openJarvisStore(env)), env, person, directory, admin: access.admin };
     // "Remember ..." belongs to the person. An open email or bid keeps its own words ("note: protect the floor").
-    const wanted = openTask?.action === 'draft_email' || isBidTalk(transcript, context, now) ? null : memoryRequest(transcript, session.lastNote);
-    const kept = wanted ? await memoryTurn(wanted, memory) : null;
+    // "Who am I" is answered from the verified sign-in, so it never reaches the memory parser, the model or the Desk.
+    const identity = identityRequest(transcript);
+    const wanted = identity || openTask?.action === 'draft_email' || isBidTalk(transcript, context, now) ? null : memoryRequest(transcript, session.lastNote);
+    const kept = identity ? { answer: identityAnswer(identity, { person, who, access, env }) } : wanted ? await memoryTurn(wanted, memory) : null;
     const route = kept ? { answer: kept.answer } : await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;
@@ -542,7 +560,7 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
   } finally {
     // The write went out, but its outcome was not saved or the caller left before the reply. The next turn tells it.
     if (claimedWrite && !deskRefused && !(outcomeSaved && noticed) && (!outcomeSaved || controller.signal.aborted || callerSignal.aborted)) {
-      const leave = () => update(store, key, current => ({ ...current, notice: addNotice(current.notice, outcome ?? LOST) }));
+      const leave = () => update(store, key, current => outcome !== null && current.told?.includes(body.id) ? current : leaveNotice(current, body.id, outcome ?? LOST));
       await leave().catch(leave).catch(() => {});
     }
     clearTimeout(clock);
@@ -640,7 +658,8 @@ export async function voice(request, { env = process.env, store, fetchImpl = fet
     await update(store, key, session => {
       last = assertSession(session, env, directory);
       if (body.action === 'end') return { ...session, ended: true, active: null };
-      return session.active === body.id ? { ...session, active: null } : session;
+      const current = body.told === true ? markTold(session, body.id) : session;
+      return current.active === body.id ? { ...current, active: null } : current;
     });
     if (body.action === 'cancel') running.get(key + '/' + body.id)?.abort();
     else for (const [id, controller] of running) {

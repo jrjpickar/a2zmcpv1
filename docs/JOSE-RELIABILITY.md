@@ -71,3 +71,12 @@ Masking is pattern based. An unusual name in lower case can get through, so trea
 - The three A2Z exports (Estimating, Dispatch, Ledger) get one parallel copy after 3.5 s. GoHighLevel, Twilio, Make and Netlify are never doubled.
 - On Netlify a warm instance keeps one source's last good value for 15 minutes when that source times out. It is marked stale.
 - With one voice provider, a 429 or 5xx is tried once more.
+
+## Who is calling, and what Jose remembers (2026-12-30)
+
+- "Who am I", "what is my role" and "what can I access" are answered from the verified sign-in (`lib/voice/identity.mjs`). No model, report or Desk call. A shared key gets no name and no private memory, even though it acts as the operator in the Desk.
+- "What do you remember about me" lists notes saved with Jose and facts saved in Donut, as one list.
+- "Forget that ...", "forget my note about ..." and "change my note about X to Y" work on the caller's own items only. If several items match, Jose reads them and changes nothing. A change is read back with the old and new text.
+- A short change swaps the words inside the note. "To say ..." or a longer text replaces the whole note.
+- The same words are saved once.
+- Not covered: memory from earlier calls ("what did we talk about last time"), and conflicting notes, which both stay until one is changed or forgotten.
