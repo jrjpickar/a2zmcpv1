@@ -252,7 +252,8 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       } catch { /* No trusted Desk address. */ }
       item = { ...safeItemText(item), deskUrl };
     } else if (['item', 'form'].includes(args.view)) item = null;
-    return { answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: item } : {}),
+    return { answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true,
+      facts: ['item', 'form'].includes(args.view) ? safeItemText(result.facts) : result.facts, ...(args.view === 'form' ? { form: item } : {}),
       ...(args.view === 'item' ? { item } : {}),
       state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {

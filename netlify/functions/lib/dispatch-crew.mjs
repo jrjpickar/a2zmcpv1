@@ -1,5 +1,6 @@
 import { ExposedError, MissingConfiguration } from './http.mjs';
 import { createHash } from 'node:crypto';
+import { looksLikeSecret } from './jose-execution/secretguard.mjs';
 
 export const crewReady = env => Boolean(env.DISPATCH_URL?.trim() && env.DISPATCH_WRITE_TOKEN?.trim());
 const hash = s => createHash('sha256').update(s).digest('hex');
@@ -47,7 +48,8 @@ async function board(env, path, body, fetchImpl) {
   }
   return data;
 }
-const safeString = s => typeof s === 'string' ? s.replace(/\+?\d[\d () .-]{8,}\d/g, m => m.replace(/\D/g, '').length >= 10 ? '[redacted]' : m).slice(0, 200) : null;
+const safeString = s => typeof s === 'string' ? (looksLikeSecret(s) ? '[redacted]' :
+  s.replace(/\+?\d[\d () .-]{8,}\d/g, m => m.replace(/\D/g, '').length >= 10 ? '[redacted]' : m)).slice(0, 200) : null;
 export async function dispatchRoster(args, env, { fetchImpl = fetch } = {}) {
   const jobId = id(args.jobId, 'jobId');
   if (typeof args.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new RangeError('date must be YYYY-MM-DD');
@@ -55,8 +57,8 @@ export async function dispatchRoster(args, env, { fetchImpl = fetch } = {}) {
   if (!Array.isArray(data?.workers) || !Array.isArray(data.assigned)) throw new ExposedError('Invalid Dispatch roster.');
   return { asOf: safeString(data.asOf), stale: data.stale === true, version: Number.isInteger(data.version) ? data.version : null,
     assignedCount: Number.isInteger(data.assignedCount) ? data.assignedCount : data.assigned.length,
-    crewSize: Number.isInteger(data.crewSize) ? data.crewSize : null, assigned: data.assigned.filter(v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v)),
-    workers: data.workers.filter(w => typeof w?.id === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(w.id)).map(w => ({
+    crewSize: Number.isInteger(data.crewSize) ? data.crewSize : null, assigned: data.assigned.filter(v => typeof v === 'string' && !looksLikeSecret(v) && /^[A-Za-z0-9_-]{1,160}$/.test(v)),
+    workers: data.workers.filter(w => typeof w?.id === 'string' && !looksLikeSecret(w.id) && /^[A-Za-z0-9_-]{1,160}$/.test(w.id)).map(w => ({
       id: w.id, name: safeString(w.name), tags: Array.isArray(w.tags) ? w.tags.map(safeString).filter(Boolean) : [], hasPhone: w.hasPhone === true,
       status: ['free', 'assigned_here', 'booked', 'unknown'].includes(w.status) ? w.status : 'unknown',
       conflicts: Array.isArray(w.conflicts) ? w.conflicts.map(c => ({ jobId: safeString(c.jobId), jobName: safeString(c.jobName), start: safeString(c.start), end: safeString(c.end) })) : []

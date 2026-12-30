@@ -10,11 +10,12 @@ test('roster only returns permitted fields and never phone numbers', async () =>
   const out = await dispatchRoster({ jobId: 'job1', date: '2027-01-04' }, env, { fetchImpl: async (url, opt) => {
     assert.equal(new URL(url).searchParams.get('date'), '2027-01-04');
     assert.equal(opt.method, 'GET');
-    return Response.json({ version: 2, assigned: [], workers: [{ id: 'w1', name: 'Alex Sample', phone: '555-010-1000', tags: ['lead'], hasPhone: true, status: 'booked', conflicts: [{ jobId: 'job2', jobName: 'Sample', start: '2027-01-04T07:00', end: '2027-01-04T15:00' }] }] });
+    return Response.json({ version: 2, assigned: [], workers: [{ id: 'w1', name: 'Alex Sample', phone: '555-010-1000', tags: ['lead', 'sk-testabcdefghijklmnopqrstuv'], hasPhone: true, status: 'booked', conflicts: [{ jobId: 'job2', jobName: 'Sample', start: '2027-01-04T07:00', end: '2027-01-04T15:00' }] }] });
   } });
   assert.equal(out.workers[0].hasPhone, true);
   assert.equal(out.workers[0].conflicts[0].start, '2027-01-04T07:00');
   assert.doesNotMatch(JSON.stringify(out), /555-010/);
+  assert.doesNotMatch(JSON.stringify(out), /sk-test/);
 });
 test('preview binds confirmation to user and details and write switch', async () => {
   const calls = [];
