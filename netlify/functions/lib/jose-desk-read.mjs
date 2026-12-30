@@ -228,7 +228,8 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
       catch { return false; }
     }).slice(0, 8);
-    return { answer, links, verified: true, facts: result.facts, state: { ...state, jobId: result.job.id, hasMore } };
+    return { answer, links, verified: true, facts: result.facts, ...(args.view === 'form' ? { form: result.form ?? null } : {}),
+      state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {
     if (error.name === 'TimeoutError') return failed('The Estimating Desk lookup timed out. I could not verify the record.', 'bridge_timeout');
     return failed('The Estimating Desk lookup is unavailable right now. I could not verify the record.', 'bridge_unavailable');

@@ -24,9 +24,9 @@ const ACTOR = /^[A-Za-z0-9_-]{6,64}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid', 'use_ai_bid'];
+export const WRITE_ACTIONS = ['create_opportunity', 'draft_change_order', 'start_proposal', 'describe_change_order', 'fill_cost_sheet', 'generate_proposal', 'move_stage', 'write_bid', 'use_ai_bid', 'quick_price'];
 export const READ_VIEWS = ['status', 'due', 'dates', 'sent', 'created', 'updated', 'scheduled', 'evaluation', 'prelim', 'pdf', 'cost', 'takeoff', 'change_orders', 'links',
-  'proposal', 'estimate', 'list_jobs', 'list_change_orders'];
+  'proposal', 'estimate', 'list_jobs', 'list_change_orders', 'form'];
 
 export const INSTRUCTIONS = [
   'You are Jose, the A2Z Construction Services operations assistant, working through chat instead of the Call A2Z page.',
@@ -165,7 +165,7 @@ export const joseActions = [
   {
     name: 'jose_desk_read',
     description: 'Read an Estimating Desk job: stage, due and sent dates, proposal, cost sheet, estimate, takeoff, change orders, links, or list jobs and change orders. ' +
-      'Give a job name or street address as query, or a jobId from an earlier result. Several matches come back as choices with ids.',
+      'Give a job name or street address as query, or a jobId from an earlier result. Several matches come back as choices with ids. Use view form for the available Quick Price form and its editable arguments.',
     annotations: hints,
     inputSchema: schema({ view: { type: 'string', enum: READ_VIEWS, description: 'What to read. Default status.' }, query: { type: 'string', maxLength: 200, description: 'Job name or street address' },
       jobId: { type: 'string', maxLength: 64 }, offset: { type: 'integer', minimum: 0, maximum: 500 }, next: { type: 'boolean', description: 'Add the next step for the stage (status view)' } }),
@@ -179,7 +179,7 @@ export const joseActions = [
       const result = await deskRead({ view, ...(args.query ? { query: args.query } : {}), ...(args.jobId ? { jobId: args.jobId } : {}), offset: args.offset || 0, ...(args.next ? { next: true } : {}) },
         { env, fetchImpl, actor, capabilities: { env, access: { admin: true, mailbox: sharedMailbox(ctx) } } });
       return { answer: result.answer, verified: Boolean(result.verified), jobId: result.state?.jobId || null, choices: result.state?.choices || null,
-        hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(result.reason ? { reason: result.reason } : {}) };
+        hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(view === 'form' && result.verified ? { form: result.form ?? null } : {}), ...(result.reason ? { reason: result.reason } : {}) };
     },
   },
   {
@@ -265,7 +265,8 @@ export const joseActions = [
     description: 'Step 1 of a Desk write. Dry run only, nothing is written. Actions: create_opportunity (args address, companyName, firstName, lastName, email, phone, projectName, dueDate, rebid), ' +
       'draft_change_order (jobId, description), describe_change_order (jobId, description), start_proposal (jobId), fill_cost_sheet (jobId), generate_proposal (jobId, optional total), move_stage (jobId, stage), ' +
       'write_bid (jobId, lines = the scope in the user\'s words, one bullet per row, optional title, optional price in dollars, optional replaces = earlier lines this corrects; saves the PDF proposal draft, never make up scope or prices), ' +
-      'use_ai_bid (jobId, runId from jose_ai_bid; puts the AI bid in the proposal and fills the cost sheet). ' +
+      'use_ai_bid (jobId, runId from jose_ai_bid; puts the AI bid in the proposal and fills the cost sheet), ' +
+      'quick_price (jobId, mode lump or tm, scope, items with desc, qty, unit and rate, markup, optional scopeTitle, nte and exclusions; use view form for available change orders). ' +
       'Returns the Desk preview, hash and idempotencyKey. Read it back to the user and wait for them to say confirm.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: schema({ action: { type: 'string', enum: WRITE_ACTIONS }, args: { type: 'object', additionalProperties: true } }, ['action', 'args']),
@@ -273,7 +274,7 @@ export const joseActions = [
     run: async (input, { env, fetchImpl, person, openStore }) => {
       if (!WRITE_ACTIONS.includes(input.action)) throw new RangeError('Unknown action.');
       const { actor } = await operatorFor(env, { person, openStore }, { write: true });
-      const args = cleanArgs(input.args);
+      const args = cleanArgs(input.args, input.action === 'quick_price' ? 64000 : 4000);
       const { status, data } = input.action === 'create_opportunity'
         ? await createOpportunity({ dryRun: true, args, actor }, { env, fetchImpl })
         : await deskAction({ action: input.action, dryRun: true, args, actor }, { env, fetchImpl, scoped: true });
@@ -298,7 +299,7 @@ export const joseActions = [
       if (!WRITE_ACTIONS.includes(input.action)) throw new RangeError('Unknown action.');
       if (!HASH.test(input.hash || '') || !UUID.test(input.idempotencyKey || '')) throw new RangeError('hash or idempotencyKey is missing or malformed. Run jose_desk_preview again.');
       const { actor } = await operatorFor(env, { person, openStore }, { write: true });
-      const args = cleanArgs(input.args);
+      const args = cleanArgs(input.args, input.action === 'quick_price' ? 64000 : 4000);
       const body = { dryRun: false, args, hash: input.hash, idempotencyKey: input.idempotencyKey, actor };
       const { status, data } = input.action === 'create_opportunity'
         ? await createOpportunity(body, { env, fetchImpl })
@@ -306,6 +307,10 @@ export const joseActions = [
       if (status === 200 || status === 202) return { done: true, result: data, note: 'Nothing was sent to the GC. Generated documents post to Slack for review; sending is done from the Desk.' };
       if (status === 409 && data?.preview?.canConfirm) return { done: false, changed: true, preview: data.preview, hash: data.preview.hash, idempotencyKey: randomUUID(),
         note: 'The Desk changed since the preview. Read the new preview back and ask the user to confirm again.' };
+      if (status === 409 && data?.preview) return { done: false, changed: true, preview: data.preview,
+        note: 'The Desk changed and no longer allows this action. Review the new preview before proceeding.' };
+      if (status === 409) return { done: false, conflict: true, error: typeof data?.error === 'string' ? data.error : 'The Desk reported a conflict.',
+        note: 'Check the record in the Desk before trying again.' };
       if (status >= 500) return { done: false, unknown: true, note: 'The outcome is not verified. Ask the user to check the record in the Desk before trying again.' };
       return { done: false, error: typeof data?.error === 'string' ? data.error : data?.preview?.error || 'The Desk did not finish that. Nothing was written.' };
     },
