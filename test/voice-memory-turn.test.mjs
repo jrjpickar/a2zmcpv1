@@ -14,6 +14,7 @@ const rig = () => {
 // A fact saved in Donut, as Donut's memory tool writes it.
 const donut = (store, person, text) => createSharedMemory({ store, env: {}, who: { id: person.uid, uid: person.uid, name: person.name }, writer: 'donut', rights: {} }).add({ text, scope: 'me', source: 'donut' });
 const say = (text, ctx, lastNote = null) => memoryTurn(memoryRequest(text, lastNote), ctx);
+const pause = () => new Promise(resolve => setTimeout(resolve, 5));
 
 test('a Donut fact is listed, changed and forgotten by voice', async () => {
   const { store, ctx } = rig();
@@ -55,6 +56,7 @@ test('a duplicate save adds nothing, including a fact Donut already holds', asyn
   assert.match(first.answer, /just for you: I handle Anaheim/);
   assert.equal(first.note.startsWith('note:'), false);
   assert.equal((await memoryTurn(memoryRequest('remember I handle Anaheim.'), ctx())).answer, 'That is already saved: I handle Anaheim.');
+  await pause(); // the list is newest first, so the two items need different times
   await donut(store, DANA, 'Lacy job is on hold');
   assert.equal((await say('remember that lacy job is on hold', ctx())).answer, 'That is already saved: Lacy job is on hold.');
   assert.equal((await say('what do you remember about me', ctx())).answer, 'Here is what you asked me to remember: Lacy job is on hold. I handle Anaheim.');
