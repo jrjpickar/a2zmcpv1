@@ -37,8 +37,14 @@ async function board(env, path, body, fetchImpl) {
       headers: { authorization: 'Bearer ' + env.DISPATCH_WRITE_TOKEN.trim(), ...(body && { 'content-type': 'application/json' }) },
       ...(body && { body: JSON.stringify(body) }) });
     data = await response.json();
-  } catch { throw new ExposedError(body?.op === 'confirm' ? 'The board did not answer. Retry the same confirmation to check the saved result.' : 'The Dispatch board did not answer.'); }
-  if (!response.ok) throw new ExposedError('The Dispatch board refused this (' + response.status + '). Refresh and review the crew again.');
+  } catch { throw new ExposedError(body?.op === 'confirm' ? 'The board did not answer. The save is unverified. Check the board before taking further action.' : 'The Dispatch board did not answer.'); }
+  if (!response.ok) {
+    const error = new ExposedError(response.status === 409 ? 'Dispatch changed (409). Refresh and review the crew again.'
+      : response.status === 404 ? 'Dispatch job was not found (404).'
+      : 'The Dispatch board refused this (' + response.status + '). Check the board before taking further action.');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 const safeString = s => typeof s === 'string' ? s.replace(/\+?\d[\d () .-]{8,}\d/g, m => m.replace(/\D/g, '').length >= 10 ? '[redacted]' : m).slice(0, 200) : null;
@@ -48,6 +54,7 @@ export async function dispatchRoster(args, env, { fetchImpl = fetch } = {}) {
   const data = await board(env, '/api/ops/dispatch/roster?' + new URLSearchParams({ jobId, date: args.date }), null, fetchImpl);
   if (!Array.isArray(data?.workers) || !Array.isArray(data.assigned)) throw new ExposedError('Invalid Dispatch roster.');
   return { asOf: safeString(data.asOf), stale: data.stale === true, version: Number.isInteger(data.version) ? data.version : null,
+    assignedCount: Number.isInteger(data.assignedCount) ? data.assignedCount : data.assigned.length,
     crewSize: Number.isInteger(data.crewSize) ? data.crewSize : null, assigned: data.assigned.filter(v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v)),
     workers: data.workers.filter(w => typeof w?.id === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(w.id)).map(w => ({
       id: w.id, name: safeString(w.name), tags: Array.isArray(w.tags) ? w.tags.map(safeString).filter(Boolean) : [], hasPhone: w.hasPhone === true,

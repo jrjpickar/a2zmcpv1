@@ -40,3 +40,12 @@ test('crew tools use dispatch scope and only confirmation writes', () => {
     assert.equal(tool.risk, name.endsWith('confirm') ? 'write' : 'read');
   }
 });
+test('board conflicts, missing jobs and lost confirmation replies remain distinct', async () => {
+  for (const status of [409, 404]) {
+    await assert.rejects(dispatchCrewPreview(args, env, { user, fetchImpl: async () => Response.json({}, { status }) }), e => e.status === status);
+  }
+  const preview = await dispatchCrewPreview(args, env, { user, fetchImpl: async () => Response.json({ confirmToken: token }) });
+  let calls = 0;
+  await assert.rejects(dispatchCrewConfirm({ ...args, confirmToken: preview.confirmToken }, env, { user, fetchImpl: async () => { calls++; throw new Error('lost'); } }), /unverified.*Check the board/);
+  assert.equal(calls, 1);
+});
