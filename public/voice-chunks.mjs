@@ -4,7 +4,8 @@ export function createChunkPlayer({ context, onStart = () => {} }) {
   const sources = new Set();
   const done = new Promise(resolve => { finish = resolve; });
   const settle = () => { if ((ended || stopped) && !pending && !sources.size) finish(); };
-  function add(audio, { skip = false } = {}) {
+  // onPlay runs when this piece starts to sound, which can be after the pieces queued before it.
+  function add(audio, { skip = false, onPlay = null } = {}) {
     if (stopped || skip) return;
     pending++;
     chain = chain.then(async () => {
@@ -21,6 +22,7 @@ export function createChunkPlayer({ context, onStart = () => {} }) {
       sources.add(source);
       source.onended = () => { sources.delete(source); settle(); };
       if (!started) { started = true; onStart(); }
+      if (onPlay) setTimeout(() => { if (!stopped) onPlay(); }, Math.max(0, (at - context.currentTime) * 1000));
     }).catch(() => {}).finally(() => { pending--; settle(); });
   }
   return {

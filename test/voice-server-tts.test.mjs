@@ -216,3 +216,16 @@ test('stopping the chunk player stops what is playing and drops what is queued',
   assert.equal(context.sources[0].stopped, true);
   await player.done;
 });
+
+test('a queued piece reports that it plays only when it starts to sound, and never after a stop', async () => {
+  const context = fakeContext();
+  const player = createChunkPlayer({ context });
+  const played = [];
+  player.add('AQID', { onPlay: () => played.push('first') });
+  player.add('AQID', { onPlay: () => played.push('second') }); // starts one second later
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.deepEqual(played, ['first']);
+  player.stop();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.deepEqual(played, ['first']);
+});

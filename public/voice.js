@@ -100,6 +100,8 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   try { get('fastvoice').checked = window.localStorage.getItem('a2z-voice-fast') === '1'; } catch { /* storage can be unavailable */ }
   let token, expires, started, pending, playback, mic, openingMic, connection, ready = false, vadPlaying = false, spoken = '';
   let modes = [], history = [], preset = getPreset(), kokoro = null, serverTts = false, privateMode = false, audioContext = null;
+  // The last interrupted turn whose answer was on the page and had started to sound. The next turn names it, in case the cancel was lost.
+  let toldTurn = null;
   let voiceConfig = '', voiceState = '', configuredTts = null, closed = false, tailnetDown = false, ttsPass = '';
   // Presentation state. Every value here is set from a real call event, never from a timer.
   let failure = null, micIssue = '', hearing = false, soundHeld = false;
@@ -316,10 +318,11 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
   function interrupt(showStatus = true) {
     if (pending || playback) count('interruptions');
     if (pending) {
-      const { id, controller } = pending;
+      const { id, controller, told } = pending;
+      if (told) toldTurn = id;
       pending = null;
       controller.abort();
-      void request('cancel', { id }, { keepalive: true }).catch(() => {});
+      void request('cancel', { id, ...(told && { told: true }) }, { keepalive: true }).catch(() => {});
     }
     stopPlayback();
     window.speechSynthesis?.cancel();
@@ -730,7 +733,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
           spoken = answered ? spoken + ' ' + event.text : event.text;
           answered = true;
         } else spoken = event.text;
-        chunkPlayer().add(event.audio.base64);
+        chunkPlayer().add(event.audio.base64, event.kind === 'answer' ? { onPlay: () => { if (shownAnswer) current.told = true; } } : {});
       } else if (event.type === 'ack' && event.text && kokoro && !get('fastvoice').checked && get('speak').checked && !ackJob && !answered) {
         // Reuse the warm-up audio. Synthesizing filler here would occupy the model and delay the answer.
         // While the model is loading, display the acknowledgement without adding speech work.
@@ -744,10 +747,12 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
         controls();
       }
     };
+    const told = toldTurn;
     try {
-      const result = await request('turn', { id: current.id, ...input, history, preset, speak: get('speak').checked && !kokoro && !get('fastvoice').checked,
+      const result = await request('turn', { id: current.id, ...input, ...(told && { told }), history, preset, speak: get('speak').checked && !kokoro && !get('fastvoice').checked,
         ...(kokoro && !get('fastvoice').checked && get('speak').checked ? { textStream: true } : {}), ...(serverTts && !get('fastvoice').checked ? { audioStream: true } : {}),
       }, { signal: current.controller.signal, onEvent });
+      if (toldTurn === told) toldTurn = null;
       if (pending !== current) return;
       if (result.worker) setRoute({ type: 'served', role: result.worker });
       if (result.task?.id) taskNotice(result.task);
@@ -817,6 +822,7 @@ export function mountVoice(root, { launch, getHeaders = () => ({}), getPreset = 
       chunkJob?.stop();
       if (pending !== current) return;
       pending = null;
+      if (current.told) toldTurn = current.id;
       if (error.code) setRoute({ type: 'failure', code: error.code });
       // A click refused before the server ran it keeps the choice open. A timeout may have run it, so it is not offered again.
       if (offered && (error.status === 429 || error.status === 503 || (!error.status && error.name !== 'TimeoutError')) && offered.expires > Date.now()) showApproval(offered);
