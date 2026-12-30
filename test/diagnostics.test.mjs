@@ -202,3 +202,14 @@ test('Netlify credits use the snapshot saved on the Alerts page', () => {
   assert.throws(() => sanitize({ billing: { netlifyCreditsRemaining: 10 } }), /date/);
   assert.deepEqual(sanitize({ billing: { netlifyCreditsRemaining: '10', netlifyCreditsAsOf: '2026-11-16', makeCycleCredits: '' } }).billing, { netlifyCreditsRemaining: 10, netlifyCreditsAsOf: '2026-11-16' });
 });
+
+test('a cold check that needs over three seconds is ready, not a false alarm', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const env = { MCP_KEY: 'fixture-key-at-least-16', DATA_MODE: 'live' };
+  let open;
+  const state = checkedReadiness(env, () => new Promise(resolve => { open = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5000);
+  open({ async getWithMetadata() { return null; } });
+  assert.equal((await state).ready, true);
+});

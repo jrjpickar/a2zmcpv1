@@ -23,8 +23,8 @@ async function dependencies(env, openStore) {
     try { if (!origin(env).startsWith('https:') || !reasoningProviders(env).length) return false; }
     catch { return false; }
   }
-  await accessDirectory(env, openStore);
-  if (coreEnabled(env)) await readOnly(await coreSql(env), tx => tx`select 1`);
+  // Together, not one after the other: the first check after a quiet spell opens new connections.
+  await Promise.all([accessDirectory(env, openStore), coreEnabled(env) && coreSql(env).then(sql => readOnly(sql, tx => tx`select 1`))]);
   return true;
 }
 
@@ -59,7 +59,7 @@ export async function checkedReadiness(env = process.env, openStore) {
   if (state.checking && !state.ready) {
     // A stalled dependency must not hold the readiness endpoint open indefinitely.
     const configured = Number(env.READINESS_WAIT_MS);
-    const waitMs = Number.isInteger(configured) && configured > 0 ? Math.min(configured, 10000) : 3000;
+    const waitMs = Number.isInteger(configured) && configured > 0 ? Math.min(configured, 10000) : 8000; // a cold check can take over 3 seconds
     let timer;
     try {
       await Promise.race([probeState(env, openStore).pending, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })]);

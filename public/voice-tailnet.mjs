@@ -23,12 +23,22 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
     await context.resume();
   }
 
-  async function synthesize(text, signal) {
+  // playing: how long earlier words still sound. The next piece may take that much longer before anyone hears a gap.
+  async function synthesize(text, signal, playing = 0) {
     for (let attempt = 0; ; attempt++) {
-      const response = await fetchImpl(tailnet + '/', {
-        method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + pass },
-        body: JSON.stringify({ text, voice }), signal: AbortSignal.any([signal, closing.signal, AbortSignal.timeout(10000)]),
-      });
+      let response;
+      try {
+        response = await fetchImpl(tailnet + '/', {
+          method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + pass },
+          body: JSON.stringify({ text, voice }), signal: AbortSignal.any([signal, closing.signal, AbortSignal.timeout(Math.min(10000 + Math.floor(playing), 25000))]),
+        });
+      } catch (error) {
+        // A short network break is asked again once. A timeout or a stop is not.
+        if (error?.name !== 'TypeError' || attempt) throw error;
+        await wait(retryMs);
+        signal.throwIfAborted();
+        continue;
+      }
       if (response.ok) return response.arrayBuffer();
       // Another caller is being served. Wait briefly, twice at most.
       if (response.status !== 503 || attempt === 2) throw new Error('Office voice failed (' + response.status + ').');
@@ -45,7 +55,7 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
   function stream({ onStart, onChunk } = {}) {
     const controller = new AbortController();
     const pieces = [];
-    let ended = false, stopped = false, player = null, wake = () => {};
+    let ended = false, stopped = false, player = null, playsUntil = 0, wake = () => {};
     const done = (async () => {
       await Promise.all([unlock(), preload()]);
       if (stopped) return;
@@ -56,10 +66,11 @@ export function createTailnetVoice({ tailnet, voice }, { fetchImpl = (...args) =
           while (!pieces.length && !ended && !stopped) await new Promise(resolve => { wake = resolve; });
           if (stopped || !pieces.length) break;
           const started = performance.now();
-          const audio = await synthesize(pieces.shift(), controller.signal);
+          const audio = await synthesize(pieces.shift(), controller.signal, Math.max(0, playsUntil - started));
           if (stopped) break;
           // 24 kHz mono 16-bit WAV: 48 bytes a millisecond after the 44 byte header.
           const audioMs = Math.round((audio.byteLength - 44) / 48);
+          playsUntil = Math.max(performance.now(), playsUntil) + audioMs;
           player.add(audio);
           onChunk?.({ generationMs: Math.round(performance.now() - started), audioMs });
         }

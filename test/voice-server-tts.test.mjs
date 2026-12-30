@@ -170,6 +170,58 @@ test('pieces stay in order even when a later piece is made first', async () => {
   assert.equal(result.complete, true);
 });
 
+// A WAV that plays for this many milliseconds, from a voice computer that needs makeMs[i] for piece i. No real waiting:
+// a limit shorter than the work ends the request, as a timeout does.
+const wav = ms => new Response(new Uint8Array(44 + ms * 48), { headers: { 'Content-Type': 'audio/wav' } });
+function slowVoice(t, makeMs, playMs) {
+  const limits = [];
+  let call = 0;
+  t.mock.method(AbortSignal, 'timeout', ms => { assert.ok(Number.isInteger(ms)); limits.push(ms); const c = new AbortController(); if (ms < makeMs[call]) c.abort(new DOMException('Timed out', 'TimeoutError')); return c.signal; });
+  const ctx = { env: { VOICE_TTS_URL: 'http://tts.test/speech' }, signal: new AbortController().signal,
+    async fetchImpl(url, options) { call++; options.signal.throwIfAborted(); return wav(playMs); } };
+  return { ctx, limits, miss: () => { call++; } };
+}
+
+test('a slow piece may take longer while earlier words are still playing', async t => {
+  const { ctx } = slowVoice(t, [3000, 12000, 12000], 6000);
+  const result = await synthesizeStream(ctx, 'One is first. Two is second. Three is third.', () => {});
+  assert.deepEqual([result.sent, result.complete], [3, true]);
+});
+
+test('no piece may keep the page waiting until it gives the turn up', async t => {
+  const { ctx, limits } = slowVoice(t, [], 60000);
+  await synthesizeStream(ctx, 'One is first. Two is second.', () => {});
+  assert.ok(Math.max(...limits) <= 25000);
+});
+
+test('one slow moment does not shorten the wait of the next reply; two in a row do, and a success clears it', async t => {
+  const { ctx, limits, miss } = slowVoice(t, [9000, 6000, 9000, 9000, 5000, 3000, 6000], 100);
+  const reply = async () => { limits.length = 0; const { complete } = await synthesizeStream({ ...ctx }, 'One is first.', () => {}); if (!complete) miss(); return [complete, limits[0]]; };
+  assert.deepEqual(await reply(), [false, 8000]);
+  assert.deepEqual(await reply(), [true, 8000]);
+  assert.deepEqual(await reply(), [false, 8000]);
+  assert.deepEqual(await reply(), [false, 8000]);
+  assert.deepEqual(await reply(), [false, 4000]);
+  assert.deepEqual(await reply(), [true, 4000]);
+  assert.deepEqual(await reply(), [true, 8000]);
+});
+
+test('the voice computer starts the next piece while the turn is still being checked', async () => {
+  const log = [];
+  const ctx = { env: { VOICE_TTS_URL: 'http://tts.test/speech' }, signal: new AbortController().signal,
+    async fetchImpl(url, options) { log.push('ask ' + JSON.parse(options.body).text[0]); return wav(100); } };
+  await synthesizeStream(ctx, 'One is first. Two is second.', chunk => log.push('send ' + chunk.text[0]), { before: () => new Promise(resolve => setTimeout(resolve, 20)) });
+  assert.deepEqual(log, ['ask O', 'ask T', 'send O', 'send T']);
+});
+
+test('an interrupted turn sends nothing more and drops the piece that was asked for ahead', async () => {
+  const sent = [], signals = [];
+  const ctx = { env: { VOICE_TTS_URL: 'http://tts.test/speech' }, signal: new AbortController().signal,
+    async fetchImpl(url, options) { signals.push(options.signal); return signals.length === 1 ? wav(100) : new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason))); } };
+  await assert.rejects(synthesizeStream(ctx, 'One is first. Two is second.', chunk => sent.push(chunk), { before: async () => { throw new Error('Voice turn interrupted.'); } }), /interrupted/);
+  assert.deepEqual([sent.length, signals.length, signals[1].aborted], [0, 2, true]);
+});
+
 function fakeContext() {
   const sources = [];
   return {
