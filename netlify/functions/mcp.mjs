@@ -5,6 +5,7 @@ import { donutKey } from './lib/dashboard-auth.mjs';
 import { keyAuth } from './lib/user-keys.mjs';
 import { openJarvisStore } from './lib/jarvis-store.mjs';
 import { actions, allowed, mcpTool, ROLES, SCOPES } from './lib/actions.mjs';
+import { isPersonCaller } from './lib/caller-mailbox.mjs';
 import { readResource, resources } from './lib/dashboard-widget.mjs';
 import { brainResources, readBrainResource } from './lib/brain-widget.mjs';
 import { INSTRUCTIONS } from './lib/jose-mcp.mjs';
@@ -137,7 +138,8 @@ export default async (request, { env = process.env, fetchImpl = fetch, openStore
     const who = { user, person: scopes.person, caller: scopes.caller };
     const grantedTo = entry => typeof entry.granted === 'function' && entry.granted(env, who) === true;
     const permitted = entry => !entry.ownerOnly ? allowed(entry, scopes) : scopes.owner === true ? allowed(entry, scopes) : grantedTo(entry);
-    const tools = actions.filter(entry => entry.mcp && inProfile(entry, profile) && entry.enabled(env) && permitted(entry));
+    const tools = actions.filter(entry => entry.mcp && inProfile(entry, profile) && entry.enabled(env) && permitted(entry) &&
+      (!entry.personOnly || isPersonCaller(who)));
     const joseView = tools.some(entry => entry.name === 'jose_open');
     const brainView = scopes.owner === true || tools.some(entry => entry.name === 'brain_snapshot');
     const version = msg.params?.protocolVersion;

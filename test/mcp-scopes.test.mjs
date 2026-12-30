@@ -30,15 +30,15 @@ test('broken MCP_TOKENS never locks out the main key', async () => {
   assert.equal((await rpc(reportsOnly, 'tools/list', undefined, broken)).status, 401);
 });
 
-test('every action has a scope, a risk level and a run function; MCP writes are chat-only Jose tools', () => {
+test('every action has a scope, a risk level and a run function; MCP writes have explicit gates', () => {
   for (const entry of actions) {
     // owner:admin is not a token scope: those tools are owner-only (DONUT_KEY) and hidden from every other caller.
     // whoami has scope null: any valid token may call it, and it returns only the caller's own identity.
-    assert.ok(['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:call:write', 'ops:conv:write', ...(entry.ownerOnly ? ['owner:admin'] : []), ...(entry.name === 'whoami' ? [null] : [])].includes(entry.scope), entry.name);
+    assert.ok(['report:read', 'mail:read', 'mail:draft', 'mail:flags', 'desk:read', 'desk:write', 'core:read', 'ops:read', 'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:call:write', 'ops:conv:write', ...(entry.ownerOnly ? ['owner:admin'] : []), ...(entry.name === 'whoami' ? [null] : [])].includes(entry.scope), entry.name);
     assert.ok(['read', 'draft', 'write'].includes(entry.risk), entry.name);
     assert.equal(typeof entry.run, 'function');
     // Writes reach MCP only as the Jose preview and confirm pair, which is off unless MCP_DESK_WRITE=on and never reaches JARVIS.
     // jose_ai_bid starts an AI draft that waits in the Desk. Putting it in a proposal still takes the preview and confirm pair.
-    if (entry.risk === 'write' && entry.mcp) assert.ok(['jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'dispatch_crew_confirm', 'memory_add', 'memory_remove', 'person_settings_save', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
+    if (entry.risk === 'write' && entry.mcp) assert.ok(['a2z_mail_set_read', 'jose_ai_bid', 'slack_post', 'slack_reply', 'sms_send', 'dispatch_book_confirm', 'dispatch_schedule_confirm', 'dispatch_crew_confirm', 'memory_add', 'memory_remove', 'person_settings_save', 'ops_task_save', 'ops_task_complete', 'ops_call_start', 'ops_conversation_mark'].includes(entry.name) || entry.chatOnly && (entry.name.startsWith('jose_desk_') || (entry.ownerOnly && entry.name.startsWith('donut_admin_'))), entry.name);
   }
 });

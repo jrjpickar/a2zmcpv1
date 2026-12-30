@@ -13,7 +13,7 @@ const MAX_KEYS = 500, MAX_PER_USER = 5, DEFAULT_DAYS = 90, MAX_DAYS = 400, KEEP_
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const fresh = () => ({ keys: [] });
-const MAIL_SCOPES = ['mail:read', 'mail:draft'];
+const MAIL_SCOPES = ['mail:read', 'mail:draft', 'mail:flags'];
 export const roleNames = Object.keys(ROLES);
 
 const readKeys = async store => (await store.getWithMetadata(STORE_KEY))?.data?.keys ?? [];
@@ -70,7 +70,7 @@ export async function revokeKey(store, id, { by = null, now = Date.now() } = {})
 }
 
 // MCP side: a bearer that starts with a2z_ is looked up here. Returns { scopes, user } or null (401).
-// scopes is the union of the roles' scopes, plus mail:read and mail:draft while the person has Mailbox on in the directory (whatever the
+// scopes is the union of the roles' scopes, plus mail:read, mail:draft and mail:flags while the person has Mailbox on in the directory (whatever the
 // roles are, so no key has to be made again). Which mailbox that opens is decided per call in caller-mailbox.mjs: only their own.
 // user carries the directory person's GHL and Slack IDs; Jose Desk tools act as that GHL user.
 export async function keyAuth(request, { env, openStore, now = Date.now() }) {
