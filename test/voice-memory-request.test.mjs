@@ -25,7 +25,7 @@ const CASES = [
   ['forget everything I told you about Art\'s phone', null, { forget: 'Art\'s phone' }],
   ['forget my note about Art\'s phone', null, { forget: 'Art\'s phone' }],
   ['delete the memory about Garden Grove.', null, { forget: 'Garden Grove' }],
-  ['remove that fact on Oak St.', null, { forget: 'Oak St' }],
+  ['remove that fact about Oak St.', null, { forget: 'Oak St' }],
   ['forget my note about deliveries to Anaheim', null, { forget: 'deliveries to Anaheim' }],
 
   // change, the old text may contain " to "
@@ -109,4 +109,9 @@ for (const [text, lastNote, want] of CASES) {
 
 test('"forget that" plus work on the call is not a memory request', () => {
   for (const text of ['forget that last change order', 'forget that one', 'forget that email', 'Forget that job for now', 'forget that bid']) assert.equal(memoryRequest(text), null, text);
+});
+
+test('a note on a job record belongs to the Desk, not to memory', () => {
+  for (const text of ['Change the note on the Lacy estimate to say Tuesday start', 'Delete the note about the crane rental from the Lacy estimate', 'remove the note about plywood on the change order', 'Delete the note for the Vermont job']) assert.equal(memoryRequest(text), null, text);
+  assert.deepEqual(memoryRequest('delete my note about the crane rental'), { forget: 'the crane rental' });
 });

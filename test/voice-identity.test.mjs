@@ -72,7 +72,7 @@ test('speech-to-text style input matches', () => {
   assert.equal(identityRequest('what can i access'), 'access');
   assert.equal(identityRequest('what do i have access to'), 'access');
   assert.equal(identityRequest('jose what are my permissions'), 'access');
-  assert.equal(identityRequest('whats my name'), null, 'no contract phrase without apostrophe');
+  assert.equal(identityRequest('whats my name'), 'who', 'speech to text drops the apostrophe');
 });
 
 test('near-miss phrases are not identity requests', () => {
@@ -194,4 +194,22 @@ test('no answer holds a uid, HighLevel id or Slack id, and no claim exceeds capa
     if (/look up a job in the Estimating Desk/.test(text)) assert.ok(can.deskRead, `${kind}/${session} lists a Desk lookup`);
     if (/read your email/.test(text)) assert.ok(can.emailRead, `${kind}/${session} lists email`);
   }
+});
+
+test('a sign-in with less than its person is not told it has more', () => {
+  const dana = byUid('u_dana234567');
+  const limited = { userId: 'GHLDANA01', admin: false, mailbox: false };
+  const who = resolveActor(limited, DESK, dir);
+  const answer = kind => identityAnswer(kind, { person: dana, who, access: limited, env: ENVS.desk });
+  assert.equal(answer('role'), "You're Dana Ruiz, an A2Z admin, but this sign-in does not have admin rights.");
+  assert.doesNotMatch(answer('access'), /change order|create a lead/);
+});
+
+test('an admin with no HighLevel id is not promised Desk rights', () => {
+  const only = createDirectory(parseUsers([{ uid: 'u_kimabc2345', name: 'Kim Slack', slackUserId: 'U0KIM00001', deskAdmin: true, roles: ['admin'] }]));
+  const access = { slackUserId: 'U0KIM00001', admin: true, mailbox: false };
+  const who = resolveActor(access, DESK, only);
+  const answer = kind => identityAnswer(kind, { person: only.userByUid(who.uid), who, access, env: ENVS.desk });
+  assert.equal(answer('role'), "You're Kim Slack, an A2Z admin.");
+  assert.doesNotMatch(answer('access'), /Estimating Desk|change order|create a lead/);
 });

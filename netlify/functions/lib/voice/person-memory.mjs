@@ -15,15 +15,18 @@ const shared = (store, env, person, directory, admin) => createSharedMemory({ st
 // Plain text for speech: no trailing punctuation, no ids.
 const short = text => String(text).replace(/[\s.!?]+$/, '');
 const spoken = (items, max) => items.slice(0, max).map(item => short(item.text)).join('. ') + (items.length > max ? '. And ' + (items.length - max) + ' more' : '');
-// Jose keeps the id as "note:<uuid>". An id from before the prefix was added is accepted too.
+// The call keeps the bare note id, as it always has, so going back to an older version still understands it.
 const noteId = id => (String(id).startsWith('note:') ? String(id) : 'note:' + id);
 
 // "Change my note about Anaheim to Riverside" swaps the word and keeps the rest of the note. Anything longer than the words it
 // replaces, or words the note does not hold as said, is the whole new note. The answer reads both back, so a wrong change is heard.
 function rewritten(old, from, to) {
-  const at = old.toLowerCase().indexOf(from.toLowerCase());
   const size = text => text.split(/\s+/).length;
-  return at >= 0 && size(to) <= size(from) ? old.slice(0, at) + to + old.slice(at + from.length) : to;
+  if (size(to) > size(from)) return to;
+  // Whole words only, every time they occur: "job" never touches "jobsite".
+  const words = new RegExp('(?<![\\p{L}\\p{N}])' + from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'giu');
+  const swapped = old.replace(words, () => to);
+  return swapped === old ? to : swapped;
 }
 
 // -> { answer, note? }. Every failure is a plain sentence, never a dropped call.
@@ -66,11 +69,13 @@ export async function memoryTurn(wanted, { openStore, env, person, directory, ad
     const same = (await memory.list()).find(row => noteKey(row.text) === noteKey(wanted.text));
     if (same) return { answer: 'That is already saved: ' + short(same.text) + '.' };
     const note = await addNote(store, person.uid, wanted.text);
-    return { answer: "Got it. I'll remember that, just for you: " + note.text, note: 'note:' + note.id };
+    return { answer: "Got it. I'll remember that, just for you: " + note.text, note: note.id };
   } catch (error) {
     if (error?.agentStatus === 409) return { answer: 'Your memory is full. Remove a note first: message me "my settings" in Slack.' };
     if (error instanceof ExposedError) return { answer: error.message };
-    return { answer: "I couldn't save or read that right now. Try again in a moment." };
+    // A note and a Donut fact are two records, so a failure can leave one of them done. Say so. Asking again finishes it.
+    const partial = wanted.undo || wanted.forget || wanted.change;
+    return { answer: "I couldn't save or read that right now. " + (partial ? 'It may be only partly done, so ask me again in a moment.' : 'Try again in a moment.') };
   }
 }
 

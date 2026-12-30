@@ -10,11 +10,11 @@ const TASK = /^\s*to\s+/i;
 const ASK = '(?:(?:can|could|would) you (?:please )?)?';
 const NOTE = '(?:my |the |that |your )?(?:note|memory|fact)s?';
 // Only these phrases name memory. "forget the Lacy job" or "forget Art's email" name a job or a person, so they stay null.
-const FORGET_NOTE = new RegExp('^' + ASK + '(?:forget|delete|remove|erase) ' + NOTE + ' (?:about|that|on|for) (.+?)[.!?]*$', 'i');
+const FORGET_NOTE = new RegExp('^' + ASK + '(?:forget|delete|remove|erase) ' + NOTE + ' (?:about|that) (.+?)[.!?]*$', 'i');
 const FORGET_SAID = new RegExp('^' + ASK + 'forget (?:what|everything) (?:i|you) (?:said|told you|told me|asked (?:you )?to remember)(?: (?:about|that|on))? (.+?)[.!?]*$', 'i');
 const FORGET_THAT = new RegExp('^' + ASK + 'forget that (.+?)[.!?]*$', 'i');
 // "to say" marks the new text even when the old text has its own "to" ("deliveries to Anaheim").
-const CHANGE_NOTE = '^' + ASK + '(?:change|update|correct) ' + NOTE + ' (?:about|that|on|for) (.+?) to ';
+const CHANGE_NOTE = '^' + ASK + '(?:change|update|correct) ' + NOTE + ' (?:about|that) (.+?) to ';
 const CHANGE_SAY = new RegExp(CHANGE_NOTE + 'say (.+?)[.!?]*$', 'i');
 const CHANGE = new RegExp(CHANGE_NOTE + '(.+?)[.!?]*$', 'i');
 // "Forget that last change order" points at work on the call, not at something remembered.
@@ -22,8 +22,11 @@ const WORK = /^(?:last|one|first|second|next|previous|other|whole|job|e-?mail|te
 // A bare pronoun or filler word is not a topic: "forget what I said about it" must not wipe everything.
 const BAD_TOPIC = /^(?:it|that|this|them|everything|about|the|a|an)$/i;
 
+// "Delete the note about the crane from the Lacy estimate" edits a job record. The Desk owns that.
+const RECORD = /\b(?:from|on|in|off) (?:the |my |our |that |this )?(?:[\w'&.-]+ ){0,4}(?:estimate|bid|proposal|change order|co|cost sheet|takeoff|job|lead|e-?mail|draft)\b/i;
+
 const clean = text => String(text || '').trim().replace(/[\s.,;:!?]+$/, '').trim();
-const topicOf = text => { const topic = clean(text); return topic.length >= 3 && !BAD_TOPIC.test(topic) ? topic : null; };
+const topicOf = text => { const topic = clean(text); return topic.length >= 3 && !BAD_TOPIC.test(topic) && !RECORD.test(topic) ? topic : null; };
 
 function forgetOf(said) {
   const that = FORGET_THAT.exec(said);

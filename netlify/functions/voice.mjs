@@ -423,7 +423,8 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const learned = (answer, extra = {}) => ({ unanswered: null, lastNote: extra.note || null, lastAnswer: answer, lastHeard: heardKey(transcript), trace: addTrace(session.trace, extra.memory ? '[memory request]' : openTask?.action === 'draft_email' ? maskReply(transcript, openTask.awaiting, names) : transcript, extra.fact || extra.memory ? '[record details]' : answer, [...names, ...(session.task?.recipient ? [session.task.recipient] : []), ...(extra.names || [])]) });
     const deps = { env, fetchImpl, signal, openStore, cache: lookupCache, user, scope: scopeOf(access), directory, access, session, operator, text: transcript, now,
       mailbox: () => signInMailbox(access, env, { directory, fetchImpl }), readMail: true, onWait: text => emit?.({ type: 'ack', text }) };
-    const person = who.uid ? directory.userByUid(who.uid) : null;
+    // A shared key acts as the configured operator for the Desk, but it does not show who is calling. It gets no name and no private memory.
+    const person = who.uid && !who.shared ? directory.userByUid(who.uid) : null;
     const memory = { openStore: async () => (openStore ? openStore() : openJarvisStore(env)), env, person, directory, admin: access.admin };
     // "Remember ..." belongs to the person. An open email or bid keeps its own words ("note: protect the floor").
     // "Who am I" is answered from the verified sign-in, so it never reaches the memory parser, the model or the Desk.

@@ -53,7 +53,7 @@ test('a duplicate save adds nothing, including a fact Donut already holds', asyn
   const { store, ctx } = rig();
   const first = await memoryTurn(memoryRequest('remember that I handle Anaheim'), ctx());
   assert.match(first.answer, /just for you: I handle Anaheim/);
-  assert.equal(first.note.startsWith('note:'), true);
+  assert.equal(first.note.startsWith('note:'), false);
   assert.equal((await memoryTurn(memoryRequest('remember I handle Anaheim.'), ctx())).answer, 'That is already saved: I handle Anaheim.');
   await donut(store, DANA, 'Lacy job is on hold');
   assert.equal((await say('remember that lacy job is on hold', ctx())).answer, 'That is already saved: Lacy job is on hold.');
@@ -63,10 +63,10 @@ test('a duplicate save adds nothing, including a fact Donut already holds', asyn
 test('undo right after a save, with the id as saved or without its note: prefix', async () => {
   const { ctx } = rig();
   const saved = await memoryTurn(memoryRequest('remember that I handle Anaheim'), ctx());
-  assert.equal((await say('forget that', ctx(), saved.note)).answer, 'Okay, I forgot that.');
+  assert.equal((await say('forget that', ctx(), 'note:' + saved.note)).answer, 'Okay, I forgot that.');
   assert.equal((await say('what do you remember about me', ctx())).answer, "You haven't asked me to remember anything yet. Just say remember, and then what.");
   const again = await memoryTurn(memoryRequest('remember that I handle Anaheim'), ctx());
-  assert.equal((await memoryTurn(memoryRequest('forget that', again.note.slice('note:'.length)), ctx())).answer, 'Okay, I forgot that.');
+  assert.equal((await memoryTurn(memoryRequest('forget that', again.note), ctx())).answer, 'Okay, I forgot that.');
   assert.equal((await memoryTurn({ undo: again.note }, ctx())).answer, 'That is already forgotten.');
 });
 
@@ -120,4 +120,23 @@ test('changing a word keeps the rest of the note', async () => {
   await donut(store, DANA, 'I handle the Anaheim jobs');
   assert.equal((await say('change my note about Anaheim to Riverside', ctx())).answer, 'Changed "I handle the Anaheim jobs" to "I handle the Riverside jobs".');
   assert.equal((await say('change my note about Riverside to say I handle estimates now', ctx())).answer, 'Changed "I handle the Riverside jobs" to "I handle estimates now".');
+});
+
+test('a changed word is a whole word, everywhere it occurs', async () => {
+  const { store, ctx } = rig();
+  await donut(store, DANA, 'Jobsite gate is open, the job starts at 7');
+  await donut(store, DANA, 'Call Art about the permit and Art about the invoice');
+  assert.match((await say('change my note about the job to the crew', ctx())).answer, /to "Jobsite gate is open, the crew starts at 7"/);
+  assert.match((await say('change my note about Art to Ann', ctx())).answer, /to "Call Ann about the permit and Ann about the invoice"/);
+});
+
+test('a forget that fails half way says so, and asking again finishes it', async () => {
+  const { store, ctx } = rig();
+  await say('remember that the Anaheim side gate is open', ctx());
+  await createSharedMemory({ store, env: {}, who: { id: DANA.uid, uid: DANA.uid, name: DANA.name }, rights: {} }).add({ text: 'the Anaheim side gate is open', scope: 'me', source: 'donut' });
+  let writes = 0;
+  const flaky = { ...store, setJSON: (...args) => { if (++writes > 1) throw new Error('down'); return store.setJSON(...args); } };
+  assert.match((await say('forget my note about Anaheim', { ...ctx(), openStore: async () => flaky })).answer, /only partly done/);
+  assert.match((await say('forget my note about Anaheim', ctx())).answer, /^Okay, I forgot/);
+  assert.match((await say('what do you remember about me', ctx())).answer, /haven't asked/);
 });

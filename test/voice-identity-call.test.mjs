@@ -50,6 +50,7 @@ function fixture() {
     assert.ok(link, 'Slack opens the call page');
     return open(link[1]);
   };
+  f.sharedKey = async () => open((await send(voice, '/api/voice', { action: 'launch' }, { 'x-a2z-key': env.DASHBOARD_KEY })).url.split('#launch=')[1]);
   f.session = async call => structuredClone((await store.getWithMetadata(call.sessionKey, { type: 'json' }))?.data);
   // Sets state the way an earlier turn would have left it, for the parts of a call that need a live draft or approval.
   f.setSession = async (call, patch) => {
@@ -113,4 +114,15 @@ test('who am I meeting today is not answered by identity', async () => {
   assert.doesNotMatch(answer, /^You're /);
   assert.doesNotMatch(answer, /an A2Z admin|on the A2Z team/);
   assert.ok(f.upstream > before, 'the normal path handles it');
+});
+
+test('a shared key call acts for the operator but is not told it is the operator, and gets none of their memory', async () => {
+  const f = fixture();
+  Object.assign(f.env, { A2Z_LEGACY_SHARED_KEY: '1', ESTIMATING_DASHBOARD_USER_ID: 'ghl-one' });
+  await (await f.dashboard('ghl-one')).say('Remember that I like metric units');
+  const call = await f.sharedKey();
+  assert.match(await call.say('Who am I?'), /not linked to a person/);
+  const memory = await call.say('What do you remember about me?');
+  assert.match(memory, /signed in/);
+  assert.doesNotMatch(memory, /metric/);
 });
