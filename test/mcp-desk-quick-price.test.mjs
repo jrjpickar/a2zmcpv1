@@ -27,7 +27,7 @@ function fixture() {
     assert.equal(body.actor, 'operator1');
     if (state.denied) return Response.json({ error: 'Access denied' }, { status: 403 });
     if (body.action === 'read_job') return Response.json({
-      job: { id: 'co1', name: 'Sample CO' }, facts: [], links: [], form,
+      job: { id: 'co1', name: 'Sample CO' }, facts: body.args.view === 'due' ? [{ label: 'Change order due', value: '2026-12-31' }] : [], links: [], form,
       item: { id: 'co1', kind: 'change_order', deskUrl: null, name: 'Call 555-123-4567', exclusions: 'sk-testabcdefghijklmnopqrstuv' },
     });
     assert.equal(body.action, 'jose_write');
@@ -67,6 +67,12 @@ test('item read binds the verified record to a trusted Desk link', async () => {
   assert.equal(r.item.deskUrl, 'https://desk.example/#job=co1&kind=change_order');
   assert.equal(r.item.name, 'Call [phone]');
   assert.equal(r.item.exclusions, '[redacted]');
+});
+test('due read exposes the verified Desk date as structured data', async () => {
+  const { call } = fixture();
+  const r = (await call('jose_desk_read', { view: 'due', jobId: 'co1' })).structuredContent;
+  assert.equal(r.verified, true);
+  assert.equal(r.dueDate, '2026-12-31');
 });
 
 test('form read and Quick Price preview use the existing scoped bridge', async () => {

@@ -180,7 +180,10 @@ export const joseActions = [
         { env, fetchImpl, actor, capabilities: { env, access: { admin: true, mailbox: sharedMailbox(ctx) } } });
       return { answer: result.answer, verified: Boolean(result.verified), jobId: result.state?.jobId || null, choices: result.state?.choices || null,
         hasMore: Boolean(result.state?.hasMore), links: result.links || [], ...(view === 'form' && result.verified ? { form: result.form ?? null } : {}),
-        ...(view === 'item' && result.verified ? { item: result.item ?? null } : {}), ...(result.reason ? { reason: result.reason } : {}) };
+        ...(view === 'item' && result.verified ? { item: result.item ?? null } : {}),
+        ...(view === 'due' && result.verified ? { dueDate: result.facts?.find(f =>
+          ['Bid due', 'Change order due'].includes(f.label) && typeof f.value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(f.value)
+        )?.value?.slice(0, 10) ?? null } : {}), ...(result.reason ? { reason: result.reason } : {}) };
     },
   },
   {
