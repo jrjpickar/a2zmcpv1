@@ -12,7 +12,7 @@ import { ExposedError } from './http.mjs';
 import { createFacts, KINDS } from './intel/memory.mjs';
 import { containsSecret, sanitizeUntrusted } from './intel/safety.mjs';
 import { tokenize } from './intel/text.mjs';
-import { loadPersonText, personText, readPrefs, savePrefs } from './person-prefs.mjs';
+import { editNote, loadPersonText, noteKey, personText, readPrefs, savePrefs } from './person-prefs.mjs';
 import { loadDirectory } from './users.mjs';
 
 export const SOURCES = ['donut', 'jose', 'desk']; // desk: Ask AI in the Estimating Desk
@@ -34,6 +34,7 @@ export const STANDING = /^(?:from now on|going forward)[,\s]+(?:please\s+)?(?:al
 const stem = word => word.replace(/ies$/, 'y').replace(/(?<=[a-z]{3})(?:ing|ed|es|(?<!s)s)$/, '');
 const EMPTY_WORDS = new Set(['know', 'tell', 'remember', 'anything', 'something', 'said', 'say', 'told', 'jose']);
 const wordsOf = text => new Set(tokenize(text).filter(word => !EMPTY_WORDS.has(word)).map(stem));
+const PREF_TEXT_MAX = 300; // same limit as a saved note
 const REFUSED = 'I do not store passwords, keys, card or ID numbers. Nothing was saved.';
 
 // { id, uid, name } or null when the caller names no one. id is the directory uid, or the HighLevel id for a named token outside the directory.
@@ -61,11 +62,12 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
   // Store errors carry a status and a fixed text. Anything else stays hidden.
   const guard = async work => { try { return await work(); } catch (error) { if (error?.status === 422) throw new ExposedError(REFUSED); if ([400, 403, 404].includes(error?.status)) throw new ExposedError(error.message); throw error; } };
 
+  const noteItem = note => ({ id: NOTE + note.id, text: note.text, kind: 'preference', by: who.id, source: 'jose', scope: own, updatedAt: note.at });
   async function notes({ always = true, from = store } = {}) {
     if (!who?.uid) return [];
     const prefs = await readPrefs(from, who.uid);
     if (!always && prefs.enabled === false) return null; // they turned their personal settings off for answers
-    return (prefs.notes || []).filter(note => !looksSecret(note.text)).map(note => ({ id: NOTE + note.id, text: note.text, kind: 'preference', by: who.id, source: 'jose', scope: own, updatedAt: note.at }));
+    return (prefs.notes || []).filter(note => !looksSecret(note.text)).map(noteItem);
   }
   async function find(query, limit, options, book = facts) {
     const saved = await notes(options), wanted = new Set(tokenize(query));
@@ -74,7 +76,70 @@ export function createSharedMemory({ store, env, who, directory = who?.directory
     return [...hits, ...fromNotes].filter(item => !looksSecret(item.text)).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, limit);
   }
 
+  // Own items only (this person's notes and Donut facts), newest first, raw. Another person's item never gets here.
+  async function ownItems() {
+    if (!who) return [];
+    const [saved, mineFacts] = await Promise.all([notes(), own ? facts.all([own]) : []]);
+    return [...saved, ...mineFacts].filter(item => !looksSecret(item.text)).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+  // One row per identical text (the newest copy wins).
+  async function shownOwn() {
+    const seenKeys = new Set();
+    return (await ownItems()).filter(item => { const key = noteKey(item.text); if (seenKeys.has(key)) return false; seenKeys.add(key); return true; });
+  }
+  // Removes these own copies: notes in one prefs write, facts one by one. Only own ids reach here.
+  async function dropOwn(rows) {
+    const noteIds = rows.filter(row => row.id.startsWith(NOTE)).map(row => row.id.slice(NOTE.length));
+    if (noteIds.length) await savePrefs(store, who.uid, { removeNotes: noteIds });
+    for (const row of rows.filter(row => !row.id.startsWith(NOTE))) await guard(() => facts.remove(row.id, { scope: own }));
+  }
+  const ownId = id => typeof id === 'string' && /^(?:note:)?[\w-]{8,64}$/.test(id);
+
   return {
+    async list() {
+      return (await shownOwn()).map(show);
+    },
+    // An exact text match wins alone. Otherwise every content word of the topic must appear in the item.
+    async match(topic) {
+      const words = wordsOf(topic);
+      if (!words.size) return [];
+      const rows = await shownOwn();
+      const exact = rows.filter(row => noteKey(row.text) === noteKey(topic));
+      if (exact.length) return exact.map(show);
+      return rows.filter(row => [...words].every(word => wordsOf(row.text).has(word))).map(show);
+    },
+    async forget({ id }) {
+      needPerson();
+      if (!ownId(id)) throw new RangeError('id is not valid.');
+      const rows = await ownItems();
+      const target = rows.find(row => row.id === id);
+      if (!target) throw new ExposedError('Memory item not found.'); // also what another person's id gets
+      const key = noteKey(target.text);
+      await dropOwn(rows.filter(row => noteKey(row.text) === key));
+      return { removed: true, text: target.text };
+    },
+    // The new text is written first. Only then are the other own copies of the old text removed, so a failure keeps the old text.
+    async replace({ id, text }) {
+      needPerson();
+      if (!ownId(id)) throw new RangeError('id is not valid.');
+      const value = String(text ?? '').replace(/\r/g, '').trim();
+      if (value.length < 3 || value.length > PREF_TEXT_MAX) throw new ExposedError('Keep the text to ' + 3 + ' to ' + PREF_TEXT_MAX + ' characters.');
+      if (looksSecret(value)) throw new ExposedError(REFUSED);
+      const rows = await ownItems();
+      const target = rows.find(row => row.id === id);
+      if (!target) throw new ExposedError('Memory item not found.');
+      let shown;
+      try {
+        if (id.startsWith(NOTE)) shown = show(noteItem(await editNote(store, who.uid, id.slice(NOTE.length), value)));
+        else shown = show(await guard(() => facts.edit(id, { text: value }, { scope: own })));
+      } catch (error) {
+        if (error?.agentStatus) throw new ExposedError(error.message);
+        throw error;
+      }
+      const oldKey = noteKey(target.text);
+      await dropOwn(rows.filter(row => row.id !== id && noteKey(row.text) === oldKey));
+      return shown;
+    },
     async search({ query, limit = 10 }) {
       if (!String(query).trim()) throw new RangeError('query is required.');
       return { items: (await find(String(query).slice(0, 300), limit)).map(show) };

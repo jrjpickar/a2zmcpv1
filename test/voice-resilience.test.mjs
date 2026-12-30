@@ -1051,3 +1051,20 @@ test('the page says a result was told only after it was shown and started to sou
     assert.equal(p.requests.at(-1).told, heard ? first : undefined);
   }
 });
+
+test('with Kokoro on the page the turn is finished before Jose speaks, so an interruption leaves nothing to repeat', async t => {
+  const p = await page();
+  t.after(() => p.call.unavailable());
+  await p.start();
+  await p.send();
+  assert.equal(p.requests.at(-1).speak, false);
+  assert.equal(p.requests.at(-1).audioStream, undefined);
+  p.emit(result({ answer: 'Saved.' }));
+  p.finish();
+  await flush();
+  assert.equal(p.engines[0].jobs.length, 1, 'Jose is speaking');
+  p.get('interrupt').onclick();
+  await flush();
+  assert.equal(p.engines[0].jobs[0].stopped, true);
+  assert.equal(p.requests.some(r => r.action === 'cancel'), false, 'no turn is open to cancel');
+});

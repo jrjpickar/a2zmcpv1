@@ -12,6 +12,7 @@ import { askVoice, warmVoiceInstructions } from './lib/voice/brain.mjs';
 import { createSpeechStream, isNoiseTranscript, readBody, reason, reasoningProviders, speechModes, synthesize, synthesizeStream, transcribe, ttsConfig, ttsStreaming, voicePass } from './lib/voice/providers.mjs';
 import { detectIntent, EXTRACT_INSTRUCTION, followUpIntent, joseDesk } from './lib/jose-desk.mjs';
 import { memoryRequest, memoryTurn, RECALL_RULE, recallFor } from './lib/voice/person-memory.mjs';
+import { identityAnswer, identityRequest } from './lib/voice/identity.mjs';
 import { charge, digest, fault, issueKey, limit, linkedIdentity, nonce, origin, safeEqual, signFrameLaunch, signLaunch, signDashboardLaunch, stateStore, update } from './lib/voice/state.mjs';
 import { completeness, joinFragments } from '../../public/voice-endpoint.mjs';
 import { capabilityAnswer, continuesDraft, isEmailDraftStart, isNewRequest, newEmailTask, TASK_MS } from './lib/jose-task.mjs';
@@ -425,8 +426,10 @@ async function turn(request, body, env, store, key, fetchImpl, openStore, emit =
     const person = who.uid ? directory.userByUid(who.uid) : null;
     const memory = { openStore: async () => (openStore ? openStore() : openJarvisStore(env)), env, person, directory, admin: access.admin };
     // "Remember ..." belongs to the person. An open email or bid keeps its own words ("note: protect the floor").
-    const wanted = openTask?.action === 'draft_email' || isBidTalk(transcript, context, now) ? null : memoryRequest(transcript, session.lastNote);
-    const kept = wanted ? await memoryTurn(wanted, memory) : null;
+    // "Who am I" is answered from the verified sign-in, so it never reaches the memory parser, the model or the Desk.
+    const identity = identityRequest(transcript);
+    const wanted = identity || openTask?.action === 'draft_email' || isBidTalk(transcript, context, now) ? null : memoryRequest(transcript, session.lastNote);
+    const kept = identity ? { answer: identityAnswer(identity, { person, who, access, env }) } : wanted ? await memoryTurn(wanted, memory) : null;
     const route = kept ? { answer: kept.answer } : await routeTurn(transcript, deps);
     await currentTurn();
     const request = route?.rewrite || transcript;

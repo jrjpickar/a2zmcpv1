@@ -141,3 +141,8 @@ test('server: force answers an unfinished sentence instead of holding it again',
   assert.ok(out.answer, JSON.stringify(out));
   assert.equal(out.held, undefined);
 });
+
+test('an identity question without its question mark is not held as an unfinished sentence', () => {
+  for (const text of ['who am i', 'Hey Jose, who am I', 'do you know who I am', 'what do I have access to', 'who am I signed in as']) assert.equal(completeness(text), 'soft', text);
+  for (const text of ['who am I meeting with', 'I need to know who I', 'what do I have to send to']) assert.equal(completeness(text), 'hard', text);
+});
