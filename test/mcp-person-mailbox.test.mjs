@@ -161,9 +161,9 @@ test('Mailbox on gives any person key mail for its own mailbox, with no new key;
   assert.deepEqual([before.access.mail.on, before.access.mail.code], [false, 'mailbox_off']);
   assert.match(before.access.mail.reason, /Ask an admin to turn on/);
 
-  const on = flip(e, 'u_bbbbbbbbbb', ['mailbox']);
+  const on = { ...flip(e, 'u_bbbbbbbbbb', ['mailbox']), MCP_MAIL_FLAGS_TOKEN: 'flags-test-only' };
   const listed = await names(on);
-  for (const name of ['a2z_mail_list', 'a2z_mail_create_draft', 'email_search']) assert.ok(listed.includes(name), name);
+  for (const name of ['a2z_mail_list', 'a2z_mail_create_draft', 'a2z_mail_set_read', 'email_search']) assert.ok(listed.includes(name), name);
   const customerTexts = await call({ ...on, EDGE_URL: 'https://edge.test', EDGE_KEY: 'k' }, openStore, key, 'jose_read_texts', {}, fetchImpl);
   assert.equal(customerTexts.error.message, 'Unknown tool', 'Mailbox does not open customer texts');
   calls.length = 0;
@@ -172,13 +172,13 @@ test('Mailbox on gives any person key mail for its own mailbox, with no new key;
   assert.deepEqual(calls.map(item => item.mailbox), ['rider@example.test', 'rider@example.test']);
   const after = await whoami(on, openStore, key, 'whoami', {}, fetchImpl);
   assert.deepEqual(after.access.mail, { on: true, code: null, reason: null, drafts: true });
-  assert.ok(after.scopes.includes('mail:read') && after.scopes.includes('mail:draft') && !after.scopes.includes('desk:write'));
+  assert.ok(after.scopes.includes('mail:read') && after.scopes.includes('mail:draft') && after.scopes.includes('mail:flags') && !after.scopes.includes('desk:write'));
   // A mailbox named in the arguments changes nothing.
   calls.length = 0;
   await call(on, openStore, key, 'a2z_mail_list', { mailbox: 'admin@example.test' }, fetchImpl);
   assert.ok(calls.every(item => item.mailbox === 'rider@example.test'));
 
-  assert.deepEqual(mail(await names(flip(e, 'u_bbbbbbbbbb', []))), []);
+  assert.deepEqual(mail(await names({ ...flip(e, 'u_bbbbbbbbbb', []), MCP_MAIL_FLAGS_TOKEN: 'flags-test-only' })), []);
 });
 
 test('Mailbox off beats the admin role; a revoked key opens nothing', async () => {

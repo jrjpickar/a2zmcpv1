@@ -1,5 +1,25 @@
 import { addressIn, choiceIn, detectIntent, followUpIntent, isReferent, WRITE_INTENTS } from './jose-desk.mjs';
 import { capabilityAnswer, classifyFailure, isCountQuestion, isDispatchQuestion, isNewRequest, parseLookup } from './jose-task.mjs';
+import { looksLikeSecret } from './jose-execution/secretguard.mjs';
+
+// Structured Desk text may contain contact details pasted into a scope or request.
+function safeItemText(value) {
+  if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' :
+    value.replace(/(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/g, '[phone]');
+  if (Array.isArray(value)) return value.map(safeItemText);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+    [k, ['id', 'parentJobId', 'runId'].includes(k) ? v : safeItemText(v)]));
+  return value;
+}
+
+// Only the authenticated editor tool may receive original contact numbers.
+// Credentials remain masked even on this path.
+function editorText(value) {
+  if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' : value;
+  if (Array.isArray(value)) return value.map(editorText);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, editorText(v)]));
+  return value;
+}
 
 export { addressIn };
 
@@ -163,7 +183,7 @@ function listChoices(rows, heading, state, hasMore) {
   return { answer: heading + '\n' + lines.join('\n') + (hasMore ? '\nSay “next page” for more matches.' : ''), state: { ...state, choices: rows.map(row => row.id), hasMore } };
 }
 
-async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities }) {
+async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities, editor = false }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), ...(args.next ? { next: true } : {}), offset: args.offset || 0 };
   if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
@@ -186,7 +206,7 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
   try {
     const response = await fetchImpl(new URL('/.netlify/functions/jarvis-actions', base), {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis-action-key': env.ESTIMATING_ACTION_KEY },
-      body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => !['next', 'flow', 'eligible'].includes(name))) }), redirect: 'error',
+      body: JSON.stringify({ action: 'read_job', actor, ...(editor && { editor: true }), args: Object.fromEntries(Object.entries(args).filter(([name]) => !['next', 'flow', 'eligible'].includes(name))) }), redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(10500), ...(signal ? [signal] : [])]),
     });
     if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null, reason: 'denied' };
@@ -228,7 +248,31 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       try { const url = new URL(link.url); return url.protocol === 'https:' && !url.username && !url.password && typeof link.label === 'string'; }
       catch { return false; }
     }).slice(0, 8);
-    return { answer, links, verified: true, facts: result.facts, state: { ...state, jobId: result.job.id, hasMore } };
+    let item = (args.view === 'form' ? result.form : result.item) ?? null;
+    let editorVerified = false;
+    if (['item', 'form'].includes(args.view) && item && item.id === result.job.id) {
+      let deskUrl = null;
+      try {
+        const target = new URL(env.ESTIMATING_URL);
+        if (target.protocol === 'https:' && !target.username && !target.password) {
+          target.pathname = '/'; target.search = '';
+          target.hash = new URLSearchParams({ job: item.id, kind: item.kind }).toString();
+          deskUrl = target.href;
+        }
+      } catch { /* No trusted Desk address. */ }
+      const safe = safeItemText(item);
+      // The Desk computes allowed actions for this actor. Never return editable
+      // text to a read-only operator or through the ordinary model read.
+      if (editor && result.editable === true && args.view === 'item' && item.allowed?.some(a => ['save_proposal','write_bid','describe_change_order','quick_price'].includes(a))) {
+        editorVerified = true;
+        for (const key of ['scopes','exclusions','request']) if (Object.hasOwn(item, key)) safe[key] = editorText(item[key]);
+      }
+      item = { ...safe, deskUrl };
+    } else if (['item', 'form'].includes(args.view)) item = null;
+    return { ...(editor && { editorVerified }), answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true,
+      facts: ['item', 'form'].includes(args.view) ? safeItemText(result.facts) : result.facts, ...(args.view === 'form' ? { form: item } : {}),
+      ...(args.view === 'item' ? { item } : {}),
+      state: { ...state, jobId: result.job.id, hasMore } };
   } catch (error) {
     if (error.name === 'TimeoutError') return failed('The Estimating Desk lookup timed out. I could not verify the record.', 'bridge_timeout');
     return failed('The Estimating Desk lookup is unavailable right now. I could not verify the record.', 'bridge_unavailable');

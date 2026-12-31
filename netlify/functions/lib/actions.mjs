@@ -7,9 +7,11 @@ import { bidTriage } from './bid-triage.mjs';
 import { compact } from './groq.mjs';
 import { report } from './report.mjs';
 import { draftInput, mailFeed } from './mail-feed.mjs';
+import { mailFlagsReady, setMailRead } from './mail-flags.mjs';
 import { callerMailbox, isPersonCaller } from './caller-mailbox.mjs';
 import { createOpportunity } from './estimating-actions.mjs';
 import { bookingReady, dispatchBookConfirm, dispatchBookPreview, PAYMENT_TERMS } from './dispatch-booking.mjs';
+import { crewReady, dispatchRoster, dispatchCrewPreview, dispatchCrewConfirm } from './dispatch-crew.mjs';
 import { dispatchScheduleConfirm, dispatchSchedulePreview, dispatchWonJob, opsWonJobs, scheduleReady, STEPS, wonJobsReady } from './dispatch-schedule.mjs';
 import { contractDocumentLink, contractDocuments, contractJobStatus, contractsReady } from './contract-docs.mjs';
 import { emailTool } from './email-mcp.mjs';
@@ -32,7 +34,7 @@ import { opsContact, opsContactsSearch, opsTaskComplete, opsTaskSave, opsTasksLi
 import { accountsFor, opsChangeOrders, opsDispatchJobs, opsEstimatingPipeline, opsUsers } from './ops-read.mjs';
 import { bidsList, callsSummary, contactsSearch, coreEnabled, coreSql, jobDetail, jobsSearch, recentMessages, revenueSummary, syncHealth } from './core-store.mjs';
 
-export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'desk:read', 'desk:write', 'core:read', 'ops:read',
+export const SCOPES = ['report:read', 'mail:read', 'mail:draft', 'mail:flags', 'desk:read', 'desk:write', 'core:read', 'ops:read',
   'ops:slack:read', 'ops:conv:read', 'ops:slack:write', 'ops:sms:write', 'ops:dispatch:write', 'ops:contract:read', 'memory:read', 'memory:team',
   'ops:contacts:read', 'ops:tasks:read', 'ops:tasks:write', 'ops:tasks:any', 'ops:call:write', 'ops:conv:write'];
 // A named user's role maps to a fixed scope set. Explicit scopes on a token entry win over its role.
@@ -94,6 +96,12 @@ export const actions = [
     (args, o) => mailFeed('message', { ...o, query: { id: args.id } })),
   mailRead('a2z_mail_command_center', 'Read the email Command Center counters, queues, and recent activity.', schema({}),
     (args, o) => mailFeed('command-center', o)),
+  {
+    name: 'a2z_mail_set_read', description: 'Set one message read or unread in your own mailbox and verify its state.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ id: { type: 'string', minLength: 1, maxLength: 512 }, read: { type: 'boolean' } }, ['id', 'read']),
+    scope: 'mail:flags', risk: 'write', mcp: true, personOnly: true, enabled: mailFlagsReady, run: setMailRead,
+  },
   {
     name: 'a2z_mail_create_draft',
     description: 'Save a plain-text draft in the A2Z Email Inbox Drafts view. This tool does not send mail. Use a new UUID for each draft and reuse it when retrying the same draft.',
@@ -422,6 +430,26 @@ actions.push(
     scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && scheduleReady(env),
     run: (args, { env, fetchImpl, user, now, note }) => dispatchScheduleConfirm(args, env, { user, fetchImpl, now, note }),
   },
+);
+
+const crewFields = {
+  jobId: jobIdArg, action: { type: 'string', enum: ['add', 'remove'] }, version: { type: 'integer', minimum: 0 },
+  workerIds: { type: 'array', items: string, minItems: 1, maxItems: 100 },
+  text: { type: 'object', properties: { mode: { type: 'string', enum: ['default', 'now', 'custom', 'none'] }, at: string }, required: ['mode'], additionalProperties: false },
+  confirmConflict: { type: 'boolean' }, confirmOverage: { type: 'boolean' },
+};
+actions.push(
+  { name: 'dispatch_roster', description: 'Read the Dispatch crew roster and availability for a job and date. Phone numbers are never returned.',
+    annotations: readHints, inputSchema: schema({ jobId: jobIdArg, date: day }, ['jobId', 'date']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: crewReady,
+    run: (args, { env, fetchImpl }) => dispatchRoster(args, env, { fetchImpl }) },
+  { name: 'dispatch_crew_preview', description: 'Check crew additions or removals, text timing and conflicts. Review warnings before confirming.',
+    annotations: readHints, inputSchema: schema(crewFields, ['jobId', 'action', 'version', 'workerIds']), scope: 'ops:dispatch:write', risk: 'read', mcp: true, enabled: crewReady,
+    run: (args, { env, fetchImpl, user }) => dispatchCrewPreview(args, env, { fetchImpl, user }) },
+  { name: 'dispatch_crew_confirm', description: 'Confirm the reviewed crew change using the preview token. Requires MCP_SEND=on. The board handles notifications.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: schema({ ...crewFields, confirmToken: string }, ['jobId', 'action', 'version', 'workerIds', 'confirmToken']),
+    scope: 'ops:dispatch:write', risk: 'write', mcp: true, enabled: env => sendEnabled(env) && crewReady(env),
+    run: (args, { env, fetchImpl, user }) => dispatchCrewConfirm(args, env, { fetchImpl, user }) },
 );
 
 // Owner only (DONUT_KEY bearer): the whole admin view, plus brain_snapshot. Hidden from MCP_KEY and MCP_TOKENS callers.
