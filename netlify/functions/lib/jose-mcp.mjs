@@ -187,6 +187,18 @@ export const joseActions = [
     },
   },
   {
+    name: 'jose_desk_edit_item',
+    description: 'Read the original scope text for the authenticated Desk editor. For the editor interface only.',
+    annotations: hints,
+    inputSchema: schema({ jobId: { type: 'string', maxLength: 64 } }, ['jobId']),
+    scope: 'desk:write', risk: 'read', mcp: true, chatOnly: true, enabled: writeOn,
+    run: async (args, { env, fetchImpl, person, openStore }) => {
+      const { actor } = await operatorFor(env, { person, openStore }, { write: true });
+      const result = await deskRead({ view: 'item', jobId: args.jobId }, { env, fetchImpl, actor, editor: true });
+      return { verified: Boolean(result.verified && result.editorVerified), item: result.editorVerified ? result.item : null };
+    },
+  },
+  {
     name: 'jose_find_jobs',
     description: 'Search Demo, Labor, Containers and Change Orders by address or name through the job search. Returns ids, stage and status. Leave query empty with won=true to list awarded jobs.',
     annotations: hints,

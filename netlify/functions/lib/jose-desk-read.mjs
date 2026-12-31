@@ -12,6 +12,15 @@ function safeItemText(value) {
   return value;
 }
 
+// Only the authenticated editor tool may receive original contact numbers.
+// Credentials remain masked even on this path.
+function editorText(value) {
+  if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' : value;
+  if (Array.isArray(value)) return value.map(editorText);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, editorText(v)]));
+  return value;
+}
+
 export { addressIn };
 
 const deskWords = /\b(?:estimating desk|jobs?|bids?|proposal(?:s)?|estimates?|takeoffs?|cost sheets?|change[- ]orders?|planhub)\b/i;
@@ -174,7 +183,7 @@ function listChoices(rows, heading, state, hasMore) {
   return { answer: heading + '\n' + lines.join('\n') + (hasMore ? '\nSay “next page” for more matches.' : ''), state: { ...state, choices: rows.map(row => row.id), hasMore } };
 }
 
-async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities }) {
+async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities, editor = false }) {
   const state = { view: args.view, ...(args.query ? { query: args.query } : {}), ...(args.next ? { next: true } : {}), offset: args.offset || 0 };
   if (args.unsupported) return { answer: "That one's better done in the Estimating Desk itself. " + (capabilities ? capabilityAnswer(capabilities.env, capabilities.access) : ''), state: null, reason: 'unsupported' };
   if (args.flow) return { answer: FLOW_TEXT, state: null };
@@ -197,7 +206,7 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
   try {
     const response = await fetchImpl(new URL('/.netlify/functions/jarvis-actions', base), {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-jarvis-action-key': env.ESTIMATING_ACTION_KEY },
-      body: JSON.stringify({ action: 'read_job', actor, args: Object.fromEntries(Object.entries(args).filter(([name]) => !['next', 'flow', 'eligible'].includes(name))) }), redirect: 'error',
+      body: JSON.stringify({ action: 'read_job', actor, ...(editor && { editor: true }), args: Object.fromEntries(Object.entries(args).filter(([name]) => !['next', 'flow', 'eligible'].includes(name))) }), redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(10500), ...(signal ? [signal] : [])]),
     });
     if (response.status === 403) return { answer: 'This sign-in does not have Estimating Desk access.', state: null, reason: 'denied' };
@@ -240,6 +249,7 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
       catch { return false; }
     }).slice(0, 8);
     let item = (args.view === 'form' ? result.form : result.item) ?? null;
+    let editorVerified = false;
     if (['item', 'form'].includes(args.view) && item && item.id === result.job.id) {
       let deskUrl = null;
       try {
@@ -250,9 +260,16 @@ async function deskReadOnce(args, { env, fetchImpl, actor, signal, capabilities 
           deskUrl = target.href;
         }
       } catch { /* No trusted Desk address. */ }
-      item = { ...safeItemText(item), deskUrl };
+      const safe = safeItemText(item);
+      // The Desk computes allowed actions for this actor. Never return editable
+      // text to a read-only operator or through the ordinary model read.
+      if (editor && result.editable === true && args.view === 'item' && item.allowed?.some(a => ['save_proposal','write_bid','describe_change_order','quick_price'].includes(a))) {
+        editorVerified = true;
+        for (const key of ['scopes','exclusions','request']) if (Object.hasOwn(item, key)) safe[key] = editorText(item[key]);
+      }
+      item = { ...safe, deskUrl };
     } else if (['item', 'form'].includes(args.view)) item = null;
-    return { answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true,
+    return { ...(editor && { editorVerified }), answer: ['item', 'form'].includes(args.view) ? safeItemText(answer) : answer, links, verified: true,
       facts: ['item', 'form'].includes(args.view) ? safeItemText(result.facts) : result.facts, ...(args.view === 'form' ? { form: item } : {}),
       ...(args.view === 'item' ? { item } : {}),
       state: { ...state, jobId: result.job.id, hasMore } };
