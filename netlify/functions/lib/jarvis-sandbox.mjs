@@ -140,9 +140,9 @@ export function sandboxTables(report) {
   const k = report?.kpis || {};
   const s = report?.system || {};
   const pipelines = (k.pipelines || []).map(p => [p.name, p.count ?? null, p.amount ?? null]);
-  if (k.labor) pipelines.push(['Labor', k.labor.count ?? null, k.labor.amount ?? null]);
+  if (k.labor && !(k.pipelines || []).some(p => p.labor)) pipelines.push(['Labor', k.labor.count ?? null, k.labor.amount ?? null]);
   const jobs = [...(k.pipelines || []).flatMap(p => (p.jobs || []).map(j => [p.name, j.name, j.value ?? null, j.at ?? null])),
-    ...(k.labor?.jobs || []).map(j => ['Labor', j.name, j.value ?? null, j.at ?? null])];
+    ...((k.pipelines || []).some(p => p.labor) ? [] : k.labor?.jobs || []).map(j => ['Labor', j.name, j.value ?? null, j.at ?? null])];
   const wf = k.workforce || {};
   return {
     funnel: ['leads', 'proposals', 'wins'].map(stage => [stage, k.funnel?.[stage] ?? null]),

@@ -2,9 +2,8 @@ export const stations = [
   { key: 'leads', x: -4.5, z: -3.6, color: '#7bad9a' },
   { key: 'proposals', x: -0.9, z: -4.7, color: '#9bb4c5' },
   { key: 'wins', x: 3.7, z: -4.1, color: '#cfad74' },
-  { key: 'labor', x: 5.5, z: -0.8, color: '#dc8c60' },
-  { key: 'pipelines', x: 3.9, z: 3.9, color: '#c9a2d6' },
-  { key: 'workforce', x: 0, z: 5.15, color: '#8da18a' },
+  { key: 'pipelines', x: 5.2, z: 0.9, color: '#c9a2d6' },
+  { key: 'workforce', x: 2, z: 4.9, color: '#8da18a' },
   { key: 'runway', x: -3.8, z: 3.55, color: '#8bac98' },
   { key: 'system', x: -5.7, z: .1, color: '#b5ac94' },
   { key: 'mail', x: -6, z: 2.4, color: '#e8aa79' },
@@ -204,11 +203,14 @@ export function setupMap(canvas, labels, select, options = {}) {
         if (!tile) continue;
         button.children[0].textContent = tile.short || tile.title;
         const value = tile.value, figure = button.children[1];
+        let badge = button.children[2];
+        if (tile.badge) { if (!badge) button.append(badge = document.createElement('em')); badge.textContent = tile.badge; }
+        else badge?.remove();
         figure.textContent = key === 'hq' ? (urgent ? urgent + ' signal' + (urgent === 1 ? '' : 's') + ' to watch' : 'Ask Groq') : hasValue(value) ? String(value) : '';
         figure.hidden = !figure.textContent;
         const alert = alerts.includes(key);
         button.classList.toggle('alert', alert);
-        button.setAttribute('aria-label', [tile.title, figure.textContent, tile.sub, alert ? 'alert triggered' : ''].filter(Boolean).join(', '));
+        button.setAttribute('aria-label', [tile.title, figure.textContent, tile.badge, tile.sub, alert ? 'alert triggered' : ''].filter(Boolean).join(', '));
       }
       setAgents(agents);
       mark(selected);

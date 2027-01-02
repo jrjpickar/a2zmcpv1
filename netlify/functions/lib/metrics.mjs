@@ -241,6 +241,48 @@ export function workforce(data, today) {
     crew: [...people.values()], bench: [...bench.values()].map(({ _n, ...b }) => b) };
 }
 
+// Won jobs from the last 90 days that Dispatch has not scheduled. Matched by GoHighLevel opportunity ID, never by name.
+// null means a source is missing, not that the list is empty. Containers run as moves and change orders attach to a
+// job that already exists, so neither is listed.
+export const FOLLOWUP_LIMIT = 50;
+export const WON_DAYS = 90, BID_DAYS = 7;
+export function unscheduledWins(ghl, dispatch, today, { containerId, exclude = [] } = {}) {
+  if (!ghl || !dispatch) return null;
+  const skip = new Set((ghl.pipelines || []).filter(p => excludedPipeline(p, exclude) || /change\s*orders?/i.test(p.name || '')).map(p => p.id).concat(containerId, exclude));
+  const since = addDays(today, -WON_DAYS);
+  const done = new Set([...(dispatch.jobDays || []), ...(dispatch.eodSheets || [])].map(r => String(r.jobId)));
+  const booked = new Set((dispatch.bookings || []).map(b => String(b.opportunityId)));
+  const board = new Map();
+  for (const job of dispatch.jobs || []) for (const id of [job.jobId, job.opportunityId]) if (id) board.set(String(id), [...(board.get(String(id)) || []), job]);
+  const reason = id => {
+    if (done.has(id)) return null;
+    const jobs = board.get(id);
+    if (!jobs) return booked.has(id) ? null : 'Not on Dispatch';
+    if (jobs.some(j => j.active === false || /complete|cancel|closed/i.test(String(j.status || j.stage || '')))) return null;
+    const dated = jobs.filter(j => jobDate(j) || j.scheduleSavedAt);
+    if (!dated.length) return 'No date';
+    return dated.some(j => crewOf(j).length) ? null : 'No crew';
+  };
+  const rows = unique(ghl.opportunities, 'id')
+    .filter(r => r.status?.toLowerCase() === 'won' && !skip.has(r.pipelineId) && day(r.at) >= since && day(r.at) <= today)
+    .map(r => ({ id: r.id, name: r.name || 'Untitled opportunity', value: number(r.value), at: day(r.at), reason: reason(String(r.id)) }))
+    .filter(r => r.reason).sort((a, b) => a.at.localeCompare(b.at) || a.name.localeCompare(b.name));
+  return { count: rows.length, days: WON_DAYS, jobs: rows.slice(0, FOLLOWUP_LIMIT) };
+}
+
+// Bids still open in Proposal Sent for BID_DAYS or more, oldest first. openDeals only adds names and values.
+export function staleBids(estimating, openDeals, today) {
+  if (!estimating) return null;
+  const sent = new Set(estimating.pipelines.flatMap(p => p.stages.filter(s => s.name.toLowerCase().trim() === 'proposal sent').map(s => p.id + ':' + s.id)));
+  const deals = new Map((openDeals || []).map(d => [d.id, d]));
+  const rows = unique(estimating.opportunities, 'id')
+    .filter(r => r.status?.toLowerCase() === 'open' && sent.has(r.pipelineId + ':' + r.stageId) && day(r.stageAt))
+    .map(r => ({ id: r.id, name: deals.get(r.id)?.name || null, value: number(deals.get(r.id)?.value), at: day(r.stageAt),
+      days: Math.round((Date.parse(today) - Date.parse(day(r.stageAt))) / 86400000) }))
+    .filter(r => r.days >= BID_DAYS).sort((a, b) => b.days - a.days || String(a.name).localeCompare(String(b.name)));
+  return { count: rows.length, days: BID_DAYS, jobs: rows.slice(0, FOLLOWUP_LIMIT) };
+}
+
 export function runway(ledger, cashFeed, env, today) {
   const cash = number(cashFeed?.balance);
   const verified = number(env.MONTHLY_CASH_BURN_USD);
@@ -295,7 +337,7 @@ export function netlifyCreditBalance(env, today, billing = {}) {
 }
 
 // Short, rule-based signals for the HQ overview and the model. tone: good, watch, act.
-export function signals(k, s) {
+export function signals(k, s, f2 = {}) {
   const out = [];
   const usd = v => '$' + Math.round(v).toLocaleString('en-US');
   const add = (tone, area, text) => out.push({ tone, area, text });
@@ -313,7 +355,10 @@ export function signals(k, s) {
     add(total ? 'good' : 'watch', 'pipelines', usd(total) + ' won' + (top?.amount ? ', led by ' + top.name + ' ' + Math.round(top.amount / total * 100) + '%' : ''));
     if (missing) add('watch', 'pipelines', missing + ' won deal' + (missing === 1 ? '' : 's') + ' missing a dollar value');
   }
-  if (k.labor) add(k.labor.count ? 'good' : 'watch', 'labor', usd(k.labor.amount) + ' labor won across ' + k.labor.count + ' job' + (k.labor.count === 1 ? '' : 's'));
+  if (k.labor) add(k.labor.count ? 'good' : 'watch', 'pipelines', usd(k.labor.amount) + ' labor won across ' + k.labor.count + ' job' + (k.labor.count === 1 ? '' : 's'));
+  const late = f2.unscheduled, waiting = f2.staleBids;
+  if (late?.count) add('watch', 'wins', late.count + ' won job' + (late.count === 1 ? '' : 's') + ' not scheduled in Dispatch');
+  if (waiting?.count) add('watch', 'proposals', waiting.count + ' proposal' + (waiting.count === 1 ? '' : 's') + ' waiting ' + waiting.days + ' days or more');
   const w = k.workforce;
   if (w) {
     const pool = w.available == null ? null : w.booked + w.available;
