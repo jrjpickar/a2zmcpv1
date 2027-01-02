@@ -87,6 +87,35 @@ export async function wonSalesCached(env, signal) {
   return data;
 }
 
+// Names and values for open bids in the estimating pipelines. Same pipeline IDs and defaults as the Desk export.
+const openReads = new Map();
+export async function openDeals(env, signal) {
+  const token = required(env, 'GHL_PIT_TOKEN');
+  const location = env.GHL_LOCATION_ID || 'QUcu2PEAxPV1sQm1GQCq';
+  const multi = env.GHL_MULTI_GC_PIPELINE_ID || 'pgu2dM3qt2Ibf9VXDwSz';
+  const ids = [env.GHL_PIPELINE_ID || 'd5Ix1SlN3YpZ5gQewZUo', ...(multi === 'off' ? [] : [multi])];
+  const key = createHash('sha1').update([token, location, ...ids].join('|')).digest('hex');
+  const hit = openReads.get(key), ttl = ghlTtl(env);
+  if (ttl && hit && Date.now() - hit.at < ttl) return hit.data;
+  const headers = { Authorization: 'Bearer ' + token, Version: '2021-07-28', Accept: 'application/json' };
+  const rows = new Map();
+  await Promise.all(ids.map(async pipeline => {
+    const params = new URLSearchParams({ location_id: location, pipeline_id: pipeline, status: 'open', limit: '100' });
+    for (let page = 0; page < 30; page++) {
+      const data = await readJson('https://services.leadconnectorhq.com/opportunities/search?' + params, { headers, signal });
+      if (!Array.isArray(data?.opportunities)) throw new Error('Invalid opportunities');
+      for (const row of data.opportunities) rows.set(row.id, { id: row.id, name: String(row.name || row.contact?.name || '').trim() || null, value: number(row.monetaryValue) });
+      const cursor = data.meta?.startAfterId;
+      if (data.opportunities.length < 100 || !cursor || cursor === params.get('startAfterId')) break;
+      params.set('startAfterId', cursor);
+      params.set('startAfter', String(data.meta.startAfter));
+    }
+  }));
+  const data = [...rows.values()];
+  if (ttl) openReads.set(key, { at: Date.now(), data });
+  return data;
+}
+
 export async function twilioBalance(env, signal) {
   const sid = required(env, 'TWILIO_ACCOUNT_SID');
   if (!/^AC[a-f0-9]{32}$/i.test(sid)) throw new Error('Invalid Twilio account ID');

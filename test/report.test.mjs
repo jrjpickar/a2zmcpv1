@@ -67,7 +67,8 @@ test('sample is explicit, while absent live sources stay unavailable', async () 
   assert.equal(demo.kpis.workforce.available, 8);
   assert.equal(demo.system.twilio.balance, 48.72);
   assert.equal(demo.kpis.containers.amount, 7250);
-  assert.equal(demo.kpis.pipelines.length, 2);
+  assert.equal(demo.kpis.pipelines.length, 3);
+  assert.deepEqual(demo.kpis.pipelines.filter(p => p.labor).map(p => p.name), ['Labor']);
   assert.deepEqual([demo.kpis.labor.amount, demo.kpis.labor.count, demo.kpis.labor.missingValue], [9200, 2, 1]);
   assert.ok(!demo.kpis.pipelines.some(p => /multiple/i.test(p.name)));
   const demoJobs = demo.kpis.pipelines.find(p => p.name === 'Demolition Bids').jobs;
@@ -130,9 +131,9 @@ test('live pulls are authenticated, cached, and isolate Twilio failure from the 
   // Labor comes from the GHL Labor pipeline only, once per opportunity, never from Dispatch bookings.
   assert.equal(response.kpis.labor.amount, 700);
   assert.equal(response.kpis.labor.count, 1);
-  assert.ok(!response.kpis.pipelines.some(p => p.name === 'Labor'));
+  assert.ok(response.kpis.pipelines.find(p => p.name === 'Labor').labor);
   assert.equal(response.kpis.containers.amount, 400);
-  assert.deepEqual(response.kpis.pipelines.map(p => [p.name, p.count, p.amount]), [['Demolition', 1, 1500], ['Containers', 1, 400]]);
+  assert.deepEqual(response.kpis.pipelines.filter(p => !p.labor).map(p => [p.name, p.count, p.amount]), [['Demolition', 1, 1500], ['Containers', 1, 400]]);
   assert.deepEqual(response.kpis.pipelines[0].jobs, [{ id: '2', name: 'Untitled opportunity', value: 1500, at: today }]);
   assert.equal(response.system.sources.twilio.detail, 'Upstream HTTP 403');
   assert.equal(response.system.deploys.Estimating.state, 'ready');

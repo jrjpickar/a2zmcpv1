@@ -5,8 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { openFor, sealFor } from './data-seal.mjs';
 import { recordMetrics } from './metric-history.mjs';
 import { ExposedError, number } from './http.mjs';
-import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
-import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace, laborRosterEntries } from './metrics.mjs';
+import { cashBalance, containerPipelineId, exportFeed, makeAccount, netlifyDeploy, openDeals, siteKeys, source, twilioBalance, wonSalesCached } from './sources.mjs';
+import { containerSales as summarizeContainers, day, funnel, pipelineSales, signals, staleBids, unscheduledWins, WON_DAYS, makeCreditBalance, netlifyCreditBalance, rangeFor, runway, workforce, workforceTrace, laborRosterEntries } from './metrics.mjs';
 import { appStore, SETTINGS_KEY } from './store.mjs';
 import { HISTORY_KEY, sourceState } from './source-history.mjs';
 import { coreEnabled, coreSql, wonSalesForRange } from './core-store.mjs';
@@ -95,12 +95,16 @@ function sample(today) {
       { id: 'con2', name: '20 yd roll off, Baker St.', pipelineId: 'F8i8hB7E5xHrJbJUXFr4', status: 'won', value: 1850, at: salesDay },
       { id: 'l1', name: 'Labor crew, Anaheim warehouse', pipelineId: 'labor', status: 'won', value: 9200, at: today },
       { id: 'l2', name: 'Labor crew, Tustin school', pipelineId: 'labor', status: 'won', at: today },
-    ] },
+    ], openDeals: [{ id: '3', name: 'Anaheim warehouse gut', value: 28400 }, { id: '4', name: 'Costa Mesa suite demo', value: 7900 },
+      { id: '5', name: 'Orange tile removal', value: 3200 }, { id: '6', name: 'Irvine lab strip out', value: 15600 }] },
     twilio: { balance: 48.72, currency: 'USD', asOf: today },
     make: { usage: [{ date: today, credits: 296 }], org: { allowance: 5500, consumed: 296, lastReset: today.slice(0, 8) + '01T00:00:00Z', nextReset: null, fields: [] } },
     builds: Object.fromEntries(Object.keys(siteKeys).map(name => [name, { state: 'ready', publishedAt: today, latestState: 'ready' }])),
   };
 }
+
+// The won-jobs to-do list looks back 90 days whatever the date picker says.
+const recentRange = today => ({ from: new Date(Date.parse(today) - WON_DAYS * 86400000).toISOString().slice(0, 10), to: today });
 
 async function readSources(env, today) {
   if (env.DATA_MODE === 'sample') {
@@ -113,8 +117,9 @@ async function readSources(env, today) {
   const budget = Number(env.SOURCE_BUDGET_MS) || (env.A2Z_STORE_DIR ? 16000 : 9000);
   const signal = AbortSignal.timeout(Math.min(Math.max(budget, 2000), 25000));
   const ledger = source(() => exportFeed(env, 'LEDGER', ['bills'], signal));
+  const estimating = source(() => exportFeed(env, 'ESTIMATING', ['opportunities', 'pipelines'], signal));
   const tasks = {
-    estimating: source(() => exportFeed(env, 'ESTIMATING', ['opportunities', 'pipelines'], signal)),
+    estimating,
     dispatch: source(() => exportFeed(env, 'DISPATCH', ['jobs', 'bookings'], signal)),
     cash: ledger.then(async result => {
       const bank = result.data?.cashBalance;
@@ -130,7 +135,12 @@ async function readSources(env, today) {
     }),
     ledger,
     // Flag on: core read for the default month-to-date range. report() reads the requested range the same way.
-    ghl: useCore(env) ? coreSales(env, today, { from: today.slice(0, 7) + '-01', to: today }) : source(() => wonSalesCached(env, signal)),
+    ghl: useCore(env) ? coreSales(env, today, { from: today.slice(0, 7) + '-01', to: today }) : source(async () => {
+      // Open-bid names are extra: asked for only when a bid is waiting, and a failed read never takes won sales down.
+      const names = estimating.then(r => staleBids(r.data, null, today)?.count ? openDeals(env, signal) : null).catch(() => null);
+      const [won, open] = await Promise.all([wonSalesCached(env, signal), names]);
+      return { ...won, openDeals: open };
+    }),
     twilio: source(() => twilioBalance(env, signal)),
     make: source(() => makeAccount(env, signal)),
     // Billing inputs saved on the Alerts page. Read with the other sources, so once per cache window.
@@ -288,7 +298,7 @@ export async function refreshReport(env = process.env, now = new Date()) {
   const read = startRead(key, env, today, usable ? base : null).promise;
   // Core reads per range are cached on their own. Warm every preset so no voice turn waits on the database.
   if (!useCore(env)) return read;
-  const presets = ['today', 'wtd', 'mtd', '30d', 'ytd'].map(preset => coreSales(env, today, rangeFor({ preset }, now)));
+  const presets = [...['today', 'wtd', 'mtd', '30d', 'ytd'].map(preset => rangeFor({ preset }, now)), recentRange(today)].map(range => coreSales(env, today, range));
   return Promise.all([read, ...presets]).then(([result]) => result);
 }
 
@@ -337,6 +347,9 @@ export async function report(input = {}, env = process.env, now = new Date()) {
   return result;
 }
 
+const salesExclude = config => [config.GHL_MULTI_GC_PIPELINE_ID, ...(config.SALES_EXCLUDE_PIPELINE_IDS || '').split(',')]
+  .map(x => x?.trim()).filter(x => x && x !== 'off');
+
 async function build(sources, range, today, env, now) {
   const { estimating, dispatch, ledger, cash, twilio, make, builds } = sources;
   const ghl = useCore(env) ? await coreSales(env, today, range) : sources.ghl;
@@ -347,15 +360,15 @@ async function build(sources, range, today, env, now) {
     MAKE_CYCLE_START: today, MAKE_CYCLE_CREDITS: '5500', NETLIFY_CREDITS_REMAINING: '232', NETLIFY_CREDITS_AS_OF: today,
   } : env;
   const status = ({ status, detail, checkedAt, stale, lastSuccessAt }) => ({ status, detail, checkedAt: checkedAt || null, ...(stale && { stale: true, lastSuccessAt }) });
-  // All sales values come from GoHighLevel won opportunities. The Labor pipeline is Labor sales; the rest are pipeline sales.
+  // All sales values come from GoHighLevel won opportunities. Labor is one of the pipelines (marked labor: true) and
+  // is also reported on its own for saved alerts.
   const sales = { pipelines: null, labor: null };
   if (ghl.data) {
-    const all = pipelineSales(ghl.data, range, containerPipelineId(config),
-      [config.GHL_MULTI_GC_PIPELINE_ID, ...(config.SALES_EXCLUDE_PIPELINE_IDS || '').split(',')].map(x => x?.trim()).filter(x => x && x !== 'off'));
+    const all = pipelineSales(ghl.data, range, containerPipelineId(config), salesExclude(config));
     const laborId = config.LABOR_PIPELINE_ID?.trim();
     const isLabor = p => laborId ? p.id === laborId : /\blabou?r\b/i.test(p.name);
     const labor = all.find(isLabor);
-    sales.pipelines = all.filter(p => p !== labor);
+    sales.pipelines = all.map(p => p === labor ? { ...p, labor: true } : p);
     sales.labor = labor ? { pipelineId: labor.id, name: labor.name, count: labor.count, amount: labor.amount, missingValue: labor.missingValue,
       missingDate: labor.missingDate, jobs: labor.jobs, jobsMore: labor.jobsMore } : null;
   }
@@ -390,12 +403,20 @@ async function build(sources, range, today, env, now) {
       wins: 'One per awarded job opportunity. Uses saved award events and current primary-pipeline win or award timestamps.',
       labor: 'GoHighLevel Labor pipeline opportunities currently marked Won, dated by status change. Won value, before collections.',
       containers: 'GoHighLevel Container pipeline opportunities currently marked Won. Won value, before collections.',
-      pipelines: 'GoHighLevel opportunities currently marked Won, grouped by pipeline and dated by status change. Multiple GCs Bidding, Hiring and New Customer are excluded. Won value, before collections. The Labor pipeline is shown as Labor sales instead.',
+      pipelines: 'Includes Labor. GoHighLevel opportunities currently marked Won, grouped by pipeline and dated by status change. Multiple GCs Bidding, Hiring and New Customer are excluded. Won value, before collections.',
       workforce: 'Read the same way as the Dispatch board. Booked: workers on open jobs that hold today, including multi-day jobs started earlier and undated open jobs, minus anyone sent home. Available: the board labor roster (plus manual workers, minus hidden) not booked today.',
       runway: 'Cash on hand divided by monthly cash burn. The Ledger estimate covers recorded bill payments only.',
     },
   };
-  result.signals = signals(result.kpis, result.system);
+  // To-do lists do not follow the date picker: won jobs look back 90 days, bids show everything still open.
+  const recent = useCore(env)
+    ? await coreSales(env, today, recentRange(today)) : ghl;
+  result.followups = {
+    unscheduled: unscheduledWins(recent.data, dispatch.data, today, { containerId: containerPipelineId(config), exclude: salesExclude(config) }),
+    staleBids: staleBids(estimating.data, sources.ghl?.data?.openDeals, today),
+  };
+  result.links = { opportunity: 'https://app.gohighlevel.com/v2/location/' + encodeURIComponent(env.GHL_LOCATION_ID || 'QUcu2PEAxPV1sQm1GQCq') + '/opportunities/' };
+  result.signals = signals(result.kpis, result.system, result.followups);
   return result;
 }
 

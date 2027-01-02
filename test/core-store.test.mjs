@@ -263,10 +263,10 @@ test('report: flag on reads won sales from core with no GoHighLevel call and the
     assert.deepEqual(coreMtd.kpis[key], legacyMtd.kpis[key], key + ' mtd');
   }
   assert.equal(core.system.sources.ghl.status, 'ok');
-  // MTD is read once (shared by the source read and the report), YTD once: two transactions.
-  assert.equal(log.modes.length, 2);
+  // MTD is read once (shared by the source read and the report), YTD once, and the 90-day to-do list once.
+  assert.equal(log.modes.length, 3);
   await report({}, env, now);
-  assert.equal(log.modes.length, 2, 'cached for the report window');
+  assert.equal(log.modes.length, 3, 'cached for the report window');
 });
 
 test('report: a core failure is reported and never falls back to GoHighLevel', async t => {

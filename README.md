@@ -112,6 +112,12 @@ Click A2Z HQ in the city. It shows rule-based signals (Act, Watch, Good) at once
 
 The Diagnostics tab (`GET /api/diagnostics`, dashboard key) lists every data source, deploy and service with status, the exact error, response time, last check and record counts, plus which variables are set (never their values). It reads the shared 90 second cache. Run fresh check re-reads everything once and verifies the Groq key with Groq's free models endpoint. The alert scheduler records each run so a stalled schedule shows as failing.
 
+## To-do lists
+
+- **Not scheduled yet** (Jobs won): jobs won in the last 90 days with no date, no crew or no record on Dispatch. Matched by GoHighLevel opportunity ID. Containers and change orders are left out.
+- **Waiting on an answer** (Proposals sent): open bids in Proposal Sent for 7 days or more, oldest first. Names come from GoHighLevel and are blank with core storage on.
+- **Add a dollar value** (Pipeline sales): won jobs in the selected dates with no value.
+
 ## Pipeline sales
 
 Multiple GCs Bidding, Hiring and New Customer are excluded from sales by name and by `GHL_MULTI_GC_PIPELINE_ID` when set. Add more pipeline IDs or exact names with `SALES_EXCLUDE_PIPELINE_IDS` (comma separated). Proposal counts still include Multiple GCs bids.
@@ -196,7 +202,7 @@ For user onboarding, scoped MCP credentials, performance targets, backup and sta
 
 1. Open the dashboard and enter its access key. A GHL Custom Page can use the dashboard origin and prompt for the key.
 2. Confirm System Health shows Estimating, Dispatch and Ledger data sources and deploys. Check Twilio and Make against billing.
-3. Compare a known labor job, container sale, and assigned worker with their sources. All sales values come from GHL opportunities marked Won, once per opportunity, dated by status change. Labor sales is the Labor pipeline (by name, or set `LABOR_PIPELINE_ID`). Pipeline sales is every other sales pipeline. Dispatch is used for crew only.
+3. Compare a known labor job, container sale, and assigned worker with their sources. All sales values come from GHL opportunities marked Won, once per opportunity, dated by status change. Labor sales is the Labor pipeline (by name, or set `LABOR_PIPELINE_ID`). Pipeline sales is every other sales pipeline. Dispatch is used for crew only. Labor is one building inside Pipeline sales and counts in its total.
 4. Test one proposal and one award transition. Verify the counts persist after the records advance.
 5. Connect MCP using `https://YOUR-A2Z-DASHBOARD/mcp` with `Authorization: Bearer <MCP_KEY>`. Discover the read-only `a2z_operating_report` tool.
 6. Validate locally with `npm test`. The dashboard and MCP share a short per-instance cache and the same Pacific-date metric definitions.

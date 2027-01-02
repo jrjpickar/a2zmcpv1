@@ -181,12 +181,12 @@ function tiles() {
   const pipelines = kpis.pipelines;
   const won = pipelines?.reduce((t, p) => t + p.count, 0);
   const proposals = kpis.funnel?.proposals;
+  const late = report.followups?.unscheduled?.count, waiting = report.followups?.staleBids?.count;
   return [
     { key: 'leads', title: 'New leads', short: 'Leads', value: number(kpis.funnel?.leads), sub: 'Primary pipeline' },
-    { key: 'proposals', title: 'Proposals sent', short: 'Proposals', value: number(proposals), sub: 'Bids out the door' },
-    { key: 'wins', title: 'Jobs won', short: 'Jobs won', value: number(kpis.funnel?.wins),
+    { key: 'proposals', title: 'Proposals sent', short: 'Proposals', value: number(proposals), sub: 'Bids out the door', badge: waiting ? waiting + ' waiting' : '' },
+    { key: 'wins', title: 'Jobs won', short: 'Jobs won', value: number(kpis.funnel?.wins), badge: late ? late + ' not scheduled' : '',
       sub: proposals ? Math.round(kpis.funnel.wins / proposals * 100) + '% of proposals' : 'Awarded jobs' },
-    { key: 'labor', title: 'Labor sales', short: 'Labor', value: whole(kpis.labor?.amount), sub: kpis.labor ? plural(kpis.labor.count, 'job') + ' won' : 'GoHighLevel' },
     { key: 'pipelines', title: 'Pipeline sales', short: 'Pipelines', value: whole(pipelines?.reduce((t, p) => t + p.amount, 0)),
       sub: pipelines ? plural(won, 'win') + ' · ' + plural(pipelines.filter(p => p.count).length, 'pipeline') : 'GoHighLevel' },
     { key: 'workforce', title: 'Workforce', short: 'Workforce', value: kpis.workforce ? number(kpis.workforce.workers) + ' booked' + (kpis.workforce.available == null ? '' : ' · ' + number(kpis.workforce.available) + ' available') : '-',
@@ -303,6 +303,53 @@ async function runAsk(out, question, button, stamp) {
 }
 
 // Jobs won: one dropdown per pipeline, won opportunities sorted by value.
+// A job name that opens the opportunity in GoHighLevel. Stand-in rows have no real ID, so they stay plain text.
+function jobName(job) {
+  const base = report.links?.opportunity, name = job.name || 'Open bid';
+  if (!base || report.mode !== 'live' || !job.id || String(job.id).startsWith('core-')) return node('span', name);
+  const link = node('a', name, 'job-link');
+  link.href = base + encodeURIComponent(job.id) + '?tab=Opportunity+details';
+  link.target = '_blank'; link.rel = 'noopener noreferrer';
+  return link;
+}
+
+// "Jan 1", with the year only when it is not this year.
+function shortDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return value || '';
+  const at = new Date(value + 'T00:00:00Z');
+  return at.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric',
+    ...(value.slice(0, 4) !== String(new Date().getFullYear()) && { year: 'numeric' }) });
+}
+
+function jobRows(jobs, note) {
+  const ol = node('ol', undefined, 'won-list');
+  for (const job of jobs) {
+    const age = job.days >= 30 ? 'age-late' : job.days >= 14 ? 'age-warn' : '';
+    const li = node('li', undefined, [job.value == null && 'no-value', age].filter(Boolean).join(' ') || undefined);
+    li.append(jobName(job), node('strong', job.value == null ? 'No value' : whole(job.value)), node('small', note(job)));
+    ol.append(li);
+  }
+  return ol;
+}
+
+// A to-do list: open when it has work in it. A missing feed says so, it never reads as zero.
+function followList(panel, title, list, note, empty, missing) {
+  if (!list || !list.count) { panel.append(node('h3', title, 'crew-title'), node('p', list ? empty : missing, 'muted')); return; }
+  const box = node('details', undefined, 'won follow');
+  box.open = true;
+  const summary = node('summary');
+  summary.append(node('span', title, 'bar-name'), node('small', ''), node('strong', String(list.count)));
+  box.append(summary, jobRows(list.jobs, note));
+  if (list.count > list.jobs.length) box.append(node('p', '+ ' + (list.count - list.jobs.length) + ' more not listed', 'muted'));
+  panel.append(box);
+}
+
+function noValueList(panel, items) {
+  const jobs = (items || []).flatMap(p => (p.jobs || []).filter(j => j.value == null).map(j => ({ ...j, pipeline: p.name })));
+  if (!jobs.length) return;
+  followList(panel, 'Add a dollar value', { count: jobs.length, jobs }, job => job.pipeline + ' · won ' + shortDate(job.at), '', '');
+}
+
 function wonByPipeline(panel, items, title = 'Won by pipeline') {
   panel.append(node('h3', title, 'crew-title'));
   if (!items) { panel.append(node('p', 'GoHighLevel sales unavailable.', 'muted')); return; }
@@ -315,13 +362,7 @@ function wonByPipeline(panel, items, title = 'Won by pipeline') {
     const summary = node('summary');
     summary.append(node('span', p.name, 'bar-name'), node('small', plural(p.count, 'win')), node('strong', whole(p.amount)));
     box.append(summary);
-    const ol = node('ol', undefined, 'won-list');
-    for (const job of p.jobs || []) {
-      const li = node('li');
-      li.append(node('span', job.name), node('strong', job.value == null ? 'No value' : whole(job.value), job.value == null ? 'muted' : ''), node('small', job.at || ''));
-      ol.append(li);
-    }
-    box.append(ol);
+    box.append(jobRows(p.jobs || [], job => shortDate(job.at)));
     if (p.jobsMore) box.append(node('p', '+ ' + plural(p.jobsMore, 'more win') + ' not listed', 'muted'));
     panel.append(box);
   });
@@ -377,14 +418,23 @@ function details(tile) {
     ]));
     return;
   }
-  panel.append(node('div', tile.value, 'detail-value'), node('p', report.definitions[tile.key], 'muted'));
+  // The long explanation stays folded so the numbers come first.
+  const about = node('details', undefined, 'about');
+  about.append(node('summary', 'About this number'), node('p', report.definitions[tile.key], 'muted'));
+  panel.append(node('div', tile.value, 'detail-value'), about);
   if (tile.key === 'proposals' || tile.key === 'wins') {
     const history = kpis.funnel?.eventHistory;
-    panel.append(node('p', history === 'enabled'
+    about.append(node('p', history === 'enabled'
       ? 'Event history begins when the workflow is enabled. Earlier stage moves may be missing.'
       : history === 'unavailable' ? 'Event history unavailable. Counts use current pipeline data only.'
         : 'Counts use current pipeline data. Enable event capture to retain future stage changes.', 'muted'));
-    if (tile.key === 'wins') wonByPipeline(panel, kpis.pipelines && [...kpis.pipelines, ...(kpis.labor ? [kpis.labor] : [])].sort((a, b) => b.amount - a.amount));
+    if (tile.key === 'proposals') followList(panel, 'Waiting on an answer', report.followups?.staleBids, job => job.days + ' days since sent',
+      'No bid has waited ' + (report.followups?.staleBids?.days ?? 7) + ' days.', 'Estimating Desk feed unavailable.');
+    if (tile.key === 'wins') {
+      followList(panel, 'Not scheduled yet', report.followups?.unscheduled, job => job.reason + ' · won ' + shortDate(job.at),
+        'Every job won in the last ' + (report.followups?.unscheduled?.days ?? 90) + ' days is scheduled.', 'Needs both GoHighLevel and Dispatch. One is unavailable.');
+      wonByPipeline(panel, kpis.pipelines);
+    }
   } else if (tile.key === 'workforce') {
     const wf = kpis.workforce;
     const people = roster();
@@ -421,14 +471,12 @@ function details(tile) {
     panel.append(rows([['Cash on hand', money(r.cash), r.asOf ? 'As of ' + new Date(r.asOf).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'short' })
         : system.sources.cash?.status === 'setup' ? 'Connect a live cash balance feed' : 'Live cash balance unavailable'],
       ['Monthly cash burn', money(r.monthlyBurn), r.basis]]));
-  } else if (tile.key === 'labor') {
-    if (!kpis.labor) { panel.append(node('p', report.system.sources.ghl?.status === 'ok' ? 'No Labor pipeline found in GoHighLevel. Set LABOR_PIPELINE_ID.' : 'GoHighLevel sales unavailable.', 'muted')); return; }
-    panel.append(rows([['Jobs won', number(kpis.labor.count)], ['Won jobs missing value', number(kpis.labor.missingValue)], ['Pipeline', kpis.labor.name]]));
-    wonByPipeline(panel, [kpis.labor], 'Labor jobs won');
   } else if (tile.key === 'pipelines') {
     const box = node('div', undefined, 'compact');
     pipelineList(box, kpis.pipelines);
     panel.append(box);
+    noValueList(panel, kpis.pipelines);
+    wonByPipeline(panel, kpis.pipelines);
   }
 }
 
@@ -693,7 +741,7 @@ const AGENTS = [
   { id: 'main', name: 'Jose', color: '#ffb547', greeting: 'Jose online. Ask anything. I hand it to Email, Systems, Development or one of your bots.' },
   { id: 'email', name: 'Email', color: '#e8aa79', greeting: 'Email agent. Ask about unread mail, bid invitations, invoices and deadlines.', watch: ['mail'] },
   { id: 'systems', name: 'Systems', color: '#7fb2ff', greeting: 'Systems and KPIs. Ask about leads, wins, pipelines, crews, runway or system health.',
-    watch: ['leads', 'proposals', 'wins', 'pipelines', 'labor', 'workforce', 'runway', 'system'] },
+    watch: ['leads', 'proposals', 'wins', 'pipelines', 'workforce', 'runway', 'system'] },
   { id: 'build', name: 'Development', color: '#46e08a', greeting: 'Development. Describe a dashboard change. I draft a sandbox plan and QC checks it.' },
   { id: 'qc', name: 'QC', color: '#ff6fa8', greeting: 'QC. Ask me to review a plan or a change.' },
   { id: 'gemini', name: 'Gemini', color: '#4f8cff', greeting: 'Gemini. Second opinions, longer writing and general questions, with A2Z numbers as context.' },
@@ -1131,7 +1179,7 @@ function askAbout(tile) {
 }
 
 // Morning briefing: Systems writes one line per district, then the camera tours them while the robot reads each line.
-const TOUR = ['hq', 'leads', 'proposals', 'wins', 'pipelines', 'labor', 'workforce', 'runway', 'system', 'mail'];
+const TOUR = ['hq', 'leads', 'proposals', 'wins', 'pipelines', 'workforce', 'runway', 'system', 'mail'];
 let briefing = null;
 async function runBriefing() {
   if (briefing) { briefing.stop = true; return; }

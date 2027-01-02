@@ -1,3 +1,4 @@
+import { declutter } from './declutter.mjs';
 import { frames } from '../public/animation-frame.mjs';
 // A2Z city: a live, clickable 3D operations map built with Three.js.
 // Bundled into public/city3d.js by scripts/build-city.mjs (global A2ZCity). public/map.js stays as the 2D fallback.
@@ -31,7 +32,7 @@ const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
 // Districts on a ring around A2Z HQ.
 const R = 14.5;
-const DISTRICTS = ['proposals', 'wins', 'pipelines', 'labor', 'mail', 'workforce', 'runway', 'system', 'leads'];
+const DISTRICTS = ['proposals', 'wins', 'pipelines', 'mail', 'workforce', 'runway', 'system', 'leads'];
 const SPOTS = Object.fromEntries(DISTRICTS.map((key, index) => {
   const angle = Math.PI - index * 2 * Math.PI / DISTRICTS.length;
   return [key, [Math.sin(angle) * R, Math.cos(angle) * R]];
@@ -225,6 +226,7 @@ function scenery(scene) {
 function update(report, tiles, palette = [], alerts = [], agents = []) {
   if (!S) return;
   if (S.city) { S.scene.remove(S.city); S.city.traverse(dispose); }
+  S.badges = Object.fromEntries((tiles || []).filter(x => x.badge).map(x => [x.key, x.badge]));
   S.labels.replaceChildren(); S.clickables = []; S.labelList = []; S.anim = []; S.hovered = null; S.workers = [];
   S.report = report; S.palette = palette; S.alerts = new Set(alerts);
   const city = new THREE.Group(); S.city = city;
@@ -236,7 +238,6 @@ function update(report, tiles, palette = [], alerts = [], agents = []) {
   proposals(city, report.kpis.funnel?.proposals, tile.proposals);
   wins(city, report.kpis.funnel?.wins, tile.wins);
   pipelines(city, report.kpis.pipelines, tile.pipelines);
-  labor(city, report.kpis.labor, tile.labor);
   workforce(city, report.kpis.workforce, tile.workforce);
   runway(city, report.kpis.runway, tile.runway);
   system(city, report.system, tile.system);
@@ -328,6 +329,8 @@ function label(key, anchor, title, value, small, always) {
   el.dataset.key = key;
   const b = document.createElement('b'); b.textContent = title;
   el.append(b);
+  const badge = !small && S.badges?.[key];
+  if (badge) { const em = document.createElement('em'); em.textContent = badge; el.append(em); }
   if (value != null && small) { const s = document.createElement('span'); s.textContent = value; el.append(s); }
   if (!small && S.alerts.has(key)) { el.classList.add('alert'); el.setAttribute('aria-label', title + ', alert triggered'); }
   el.style.setProperty('--c', '#' + (COLORS[key] ?? S.agentColors[key] ?? 0xffffff).toString(16).padStart(6, '0'));
@@ -377,7 +380,7 @@ function hq(city, report) {
 // agents: [{ id, name, color }]. Key is 'agent:<id>'. agentState(id, 'idle' | 'busy' | 'done' | 'error') drives the animation.
 const AGENT_R = 7.6;
 // Which districts each agent watches. On an alert there, the agent walks to that district and raises a flag.
-const AGENT_WATCH = { email: ['mail'], systems: ['leads', 'proposals', 'wins', 'pipelines', 'labor', 'workforce', 'runway', 'system'] };
+const AGENT_WATCH = { email: ['mail'], systems: ['leads', 'proposals', 'wins', 'pipelines', 'workforce', 'runway', 'system'] };
 // White-collar staff: each agent is an office worker. Jose is the sombrero-wearing lead.
 const OFFICE_LOOKS = [
   { skin: 0xf1c9a5, hair: 0x3b2a20, suit: 0x5a6fa8 },
@@ -699,12 +702,15 @@ function wins(city, n, tile) {
 // Demo sales: one commercial building per pipeline. Height follows won value.
 function pipelines(city, items, tile) {
   const g = district(city, 'pipelines', 0x2a2848);
-  const list = (items || []).slice(0, 6), max = Math.max(1, ...list.map(p => p.amount));
-  const slots = [[-1.9, -1.6], [1.9, -1.6], [-1.9, 1.7], [1.9, 1.7], [0, -0.1], [0, 2.6]];
-  if (!list.length) g.add(at(box(2, 0.6, 2, mat(0x3a3f5c)), 0, 0.45, 0));
+  const all = items || [], sale = all.find(p => p.labor);
+  const list = all.filter(p => !p.labor).slice(0, sale ? 4 : 6), max = Math.max(1, ...all.map(p => p.amount));
+  // With Labor on the lot, the towers take the back and right side and the construction site takes the front left.
+  const slots = sale ? [[-1.9, -1.9], [0.6, -2.1], [2.2, 0], [2.0, 2.3]] : [[-1.9, -1.6], [1.9, -1.6], [-1.9, 1.7], [1.9, 1.7], [0, -0.1], [0, 2.6]];
+  if (!list.length && !sale) g.add(at(box(2, 0.6, 2, mat(0x3a3f5c)), 0, 0.45, 0));
+  if (sale) laborSite(g, sale);
   list.forEach((p, i) => {
     const color = new THREE.Color(S.palette[i % S.palette.length] || '#b57bff').getHex();
-    const h = 1.2 + 6.2 * Math.sqrt(p.amount / max), w = i > 3 ? 1.3 : 1.7, [x, z] = slots[i];
+    const h = 1.2 + 6.2 * Math.sqrt(p.amount / max), w = sale || i > 3 ? 1.3 : 1.7, [x, z] = slots[i];
     const b = new THREE.Group(); b.position.set(x, 0.14, z); g.add(b);
     b.add(at(box(w, h, w, mat(new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.55), { roughness: 0.5 })), 0, h / 2, 0));
     b.add(at(box(w + 0.12, 0.18, w + 0.12, mat(color)), 0, h + 0.09, 0));
@@ -724,17 +730,20 @@ function pipelines(city, items, tile) {
       blink.visible = Math.sin(t * 3 + i) > 0;
       panes.forEach((m, k) => { m.material.emissiveIntensity = 0.45 + 0.5 * (Math.sin(t * 0.9 + k * 2.3 + i) > -0.6 ? 1 : 0.1); });
     });
+    if (p.amount > 0 && p.amount === max) b.add(at(box(w + 0.3, 0.07, w + 0.3, glow(COLORS.wins, 0.9)), 0, h + 0.24, 0));
     label('pipelines', world(g, x, h + 1.1, z), p.name, money(p.amount), true);
   });
   const top = list.length ? 1.2 + 6.2 + 2.8 : 2;
   label('pipelines', world(g, 0, top, 0), tile?.title || 'Pipeline sales', tile?.value);
 }
 
-// Labor: a construction site. The build rises with won labor value, up to LABOR_GOAL: staked lot, foundation,
-// steel frame, walls floor by floor, then a finished tower. A tower crane and a crew work the site.
+// Labor: a construction site inside Pipeline sales. The build rises with won labor value, up to LABOR_GOAL: staked
+// lot, foundation, steel frame, walls floor by floor, then a finished tower. A tower crane and a crew work the site.
 const LABOR_GOAL = 100000, LABOR_FLOORS = 6, LEVEL = 0.62;
-function labor(city, sale, tile) {
-  const g = district(city, 'labor', 0x3a3226);
+function laborSite(parent, sale) {
+  const g = new THREE.Group(); g.position.set(-1.2, 0, 1.2); g.scale.setScalar(0.7); parent.add(g);
+  // Lift the scaled lot so it sits on the district pad.
+  g.position.y = 0.17 * (1 - 0.7);
   const amount = Number(sale?.amount) || 0, count = Math.max(0, Math.round(sale?.count || 0));
   const p = clamp(amount > 0 ? amount / LABOR_GOAL : count / 9, 0, 1);
   const started = count > 0 || amount > 0;
@@ -840,7 +849,8 @@ function labor(city, sale, tile) {
       S.anim.push(t => { w.position.y = 0.19 + Math.max(0, Math.sin(t * 3 + i * 1.7)) * 0.04; w.rotation.y = Math.sin(t * 0.8 + i) * 0.8; });
     }
   }
-  label('labor', world(g, 0, Math.max(3.4, topY + 3.1), 0), tile?.title || 'Labor sales', tile?.value);
+  // The label helper ignores scale, so place it from the district group.
+  label('pipelines', world(parent, g.position.x, g.position.y + g.scale.y * Math.max(3.4, topY + 3.1), g.position.z), sale.name || 'Labor', money(amount), true);
 }
 
 // Workforce: booked crew (hi-vis, working) on the left, available crew (blue, waiting) on the right.
@@ -1132,7 +1142,7 @@ function system(city, sys, tile) {
 // Packets flow from every district into HQ. More activity means more packets.
 function flows(city, report) {
   const k = report.kpis, total = (k.pipelines || []).reduce((a, p) => a + p.amount, 0);
-  const vol = { leads: k.funnel?.leads, proposals: k.funnel?.proposals, wins: k.funnel?.wins, labor: k.labor?.count,
+  const vol = { leads: k.funnel?.leads, proposals: k.funnel?.proposals, wins: k.funnel?.wins,
     pipelines: total / 10000, workforce: k.workforce?.workers, runway: k.runway?.months, system: 3 };
   const geo = new THREE.SphereGeometry(0.14, 10, 10);
   for (const [key, [x, z]] of Object.entries(SPOTS)) {
@@ -1202,6 +1212,22 @@ function placeOverlay(item, x, y, hidden) {
   item.el.style.transform = `translate(-50%, -100%) translate(${left}px, ${top}px)`;
 }
 
+// When the side panel is open, shift the picture left by half its width. Labels and clicks follow the camera.
+function clearPanel() {
+  const panel = S.container.parentElement?.querySelector('#detail');
+  const open = panel && !panel.hidden && panel.offsetWidth < S.width * 0.6;
+  const inset = open ? Math.round(panel.offsetWidth / 2) : 0;
+  if (inset === S.inset && S.insetWidth === S.width && S.insetHeight === S.height) return;
+  Object.assign(S, { inset, insetWidth: S.width, insetHeight: S.height });
+  if (inset) S.camera.setViewOffset(S.width, S.height, inset, 0, S.width, S.height);
+  else S.camera.clearViewOffset();
+}
+// The buttons that float over the map, as boxes the labels must avoid.
+function controlBoxes() {
+  const base = S.container.getBoundingClientRect();
+  return [...(S.container.parentElement?.querySelectorAll('.float') || [])].map(el => el.getBoundingClientRect())
+    .filter(r => r.width && r.height).map(r => ({ left: r.left - base.left, right: r.right - base.left, top: r.top - base.top, bottom: r.bottom - base.top }));
+}
 function loop() {
   if (!S) return;
   S.frame = 0;
@@ -1233,6 +1259,7 @@ function loop() {
     S.camera.zoom = S.focus.fromZoom + (S.focus.zoom - S.focus.fromZoom) * e; S.camera.updateProjectionMatrix();
     if (q >= 1) S.focus = null;
   }
+  clearPanel();
   S.controls.update(step);
   for (const f of S.anim) f(t);
   traffic(t);
@@ -1240,12 +1267,23 @@ function loop() {
   packets(t);
   S.renderer.render(S.scene, S.camera);
   const { width: w, height: h } = S;
+  const shown = [];
   for (const l of S.labelList) {
     v3.copy(l.anchor).project(S.camera);
     const x = (v3.x + 1) / 2 * w, y = (1 - v3.y) / 2 * h;
-    placeOverlay(l, x, y, x < -60 || x > w + 60 || y < -20 || y > h + 60
-      || Boolean(l.tag && l.key !== S.selected && l.key !== S.hovered?.key));
+    const hidden = x < -60 || x > w + 60 || y < -20 || y > h + 60
+      || Boolean(l.tag && l.key !== S.selected && l.key !== S.hovered?.key);
+    if (hidden) placeOverlay(l, x, y, true);
+    else { if (l.el.hidden) l.el.hidden = false; shown.push({ l, x, y }); }
   }
+  // District names keep their place first, then the dollar tags. Sizes are read once per label.
+  shown.sort((a, b) => Number(a.l.tag) - Number(b.l.tag) || b.y - a.y);
+  if (!S.controlsAt || S.frameCount % 15 === 0) S.controlsAt = controlBoxes();
+  const boxes = shown.map(({ l, x, y }) => {
+    l.w ||= l.el.offsetWidth; l.h ||= l.el.offsetHeight;
+    return { x, y, w: l.w, h: l.h };
+  });
+  declutter(boxes, S.controlsAt).forEach((at, i) => placeOverlay(shown[i].l, at.x, at.y, false));
   bubbles();
 }
 

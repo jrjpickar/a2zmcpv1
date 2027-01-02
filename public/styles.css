@@ -53,6 +53,19 @@ body { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
 .won-list li { display: grid; grid-template-columns: 1fr auto; gap: 1px 10px; padding: 7px 0; border-top: 1px solid #2a2c52; font-size: .8rem; }
 .won-list li strong { font-variant-numeric: tabular-nums; text-align: right; }
 .won-list li small { grid-column: 1 / -1; color: var(--dim); font-size: .7rem; }
+.job-link { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.job-link:hover, .job-link:focus-visible { text-decoration-color: var(--accent); color: var(--accent); }
+.won.follow { --c: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.won-list li.no-value strong { color: var(--accent); }
+.won-list li.age-warn { box-shadow: inset 3px 0 0 #ff9f43; padding-left: 8px; }
+.won-list li.age-late { box-shadow: inset 3px 0 0 #ff4d5e; padding-left: 8px; }
+.won-list li.age-warn small { color: #ff9f43; }
+.won-list li.age-late small { color: #ff7b87; font-weight: 650; }
+.c3-label em, .station em { font-style: normal; font-size: .66rem; font-weight: 700; color: #1c1309; background: var(--accent); border-radius: 999px; padding: 0 6px; justify-self: center; }
+.about { margin: 2px 0 10px; font-size: .75rem; }
+.about summary { cursor: pointer; color: var(--dim); list-style: none; }
+.about summary::-webkit-details-marker { display: none; }
+.about summary::before { content: "i"; display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 6px; border: 1px solid currentColor; border-radius: 50%; font-size: .66rem; }
 .won > p { padding: 0 12px 10px; font-size: .75rem; }
 .health-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .health-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
